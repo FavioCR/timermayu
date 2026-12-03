@@ -32,6 +32,8 @@ export type Pendiente = {
   aprobaciones: string[]
   // Pedidos de revisión abiertos, del más viejo al más nuevo.
   revisiones: Revision[]
+  // Perfiles a los que se les pide revisarlo cada vez que llega a Hecho.
+  revisores: string[]
   creado_en: string
   actualizado_en: string
   // Cuándo pasó a Hecho; null si no está hecho. El tablero solo muestra los hechos de la última semana.
@@ -48,7 +50,7 @@ export type Pendiente = {
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
 
 export type CambiosPendiente = Partial<
-  Pick<Pendiente, "texto" | "proyecto_id" | "estado" | "tipo" | "perfil_id" | "etiquetas"> & { descripcion: string | null }
+  Pick<Pendiente, "texto" | "proyecto_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores"> & { descripcion: string | null }
 >
 
 // Etiquetas de todo el equipo: el sprint, por ejemplo.
@@ -163,6 +165,7 @@ export type TipoActividad =
   | "aprobacion_quitada"
   | "rebotado"
   | "revision"
+  | "revisores"
   | "revisado"
 
 // Lo que se anota según el tipo: de/a en los cambios, extracto y menciones (ids de perfil) en los mensajes, etc.
@@ -190,6 +193,10 @@ export type DatosActividad = {
   // A quiénes se les pidió revisar (nombres e ids).
   revisores?: string[]
   revisores_ids?: string[]
+  // A quiénes se puso o quitó como revisores del pendiente (nombres; de los puestos, también sus ids).
+  agregados?: string[]
+  agregados_ids?: string[]
+  quitados?: string[]
 }
 
 // Una entrada del historial. Guarda nombres (no solo ids) para leerse aunque el perfil o el proyecto ya no existan.
@@ -695,6 +702,7 @@ export const api = {
       tipo?: TipoTrabajo | null
       perfil_id: string | null
       etiquetas?: string[]
+      revisores?: string[]
       descripcion?: string
     }
   ) =>

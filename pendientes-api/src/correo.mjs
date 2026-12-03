@@ -54,6 +54,11 @@ export function describir(actividad, yo) {
       return `rebotó ${titulo} a Haciendo`;
     case 'revision':
       return datos.revisores_ids?.includes(yo) ? `te pidió revisar ${titulo}` : `le pidió revisar ${titulo} a ${unir(datos.revisores)}`;
+    case 'revisores': {
+      if (datos.agregados_ids?.includes(yo)) return `te puso como revisor de ${titulo}`;
+      const partes = [datos.agregados?.length && `puso a ${unir(datos.agregados)}`, datos.quitados?.length && `quitó a ${unir(datos.quitados)}`];
+      return `${partes.filter(Boolean).join(' y ')} como revisores de ${titulo}`;
+    }
     case 'revisado':
       return `revisó ${titulo}`;
     case 'borrado':

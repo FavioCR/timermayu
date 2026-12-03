@@ -90,6 +90,7 @@ import { Siguiendo } from "@/components/siguiendo"
 import { PasarDialog } from "@/components/pasar-dialog"
 import { PorRevisar } from "@/components/por-revisar"
 import { AvisoRebote, RebotarDialog } from "@/components/rebotar-dialog"
+import { RevisoresSelector } from "@/components/revisores-selector"
 import { DerivarDialog, type Derivado } from "@/components/derivar-dialog"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { RecordatorioEvidencia, type Recordatorio } from "@/components/recordatorio-evidencia"
@@ -455,6 +456,7 @@ export function Tablero({
   const [texto, setTexto] = useState("")
   const [proyectoId, setProyectoId] = useState(guardadas.proyectoNuevo)
   const [responsable, setResponsable] = useState(guardadas.responsableNuevo)
+  const [revisoresNuevos, setRevisoresNuevos] = useState<string[]>([])
   const [compacto, setCompacto] = useState(guardadas.compacto)
   // Columna donde cae lo que se agrega; se elige desde el menú de cada columna.
   const [destino, setDestino] = useState<Estado>("pendiente")
@@ -842,8 +844,11 @@ export function Tablero({
   // Lo guardado puede apuntar a algo borrado o que esta cuenta no ve: entonces el campo queda vacío.
   const proyectoDelFormulario = proyectoId && proyectosPorId.has(proyectoId) ? proyectoId : null
   // En el formulario, como en los filtros, se asigna a los involucrados de la organización del proyecto elegido.
-  const personasDelFormulario = involucrados(perfiles, organizacionDe(catalogo, proyectoDelFormulario))
+  const organizacionDelFormulario = organizacionDe(catalogo, proyectoDelFormulario)
+  const privadoDelFormulario = organizacionDelFormulario !== null && !organizacionDelFormulario.compartida
+  const personasDelFormulario = involucrados(perfiles, organizacionDelFormulario)
   const responsableDelFormulario = personasDelFormulario.some((perfil) => perfil.id === responsable) ? responsable : NADIE
+  const revisoresDelFormulario = privadoDelFormulario ? [] : revisoresNuevos.filter((id) => perfilesPorId.has(id))
 
   function etiquetaDeProyecto(id: string | null) {
     const proyecto = id ? proyectosPorId.get(id) : undefined
@@ -919,6 +924,7 @@ export function Tablero({
         tipo: separado.tipo ?? tipoDelFiltro ?? undefined,
         perfil_id: responsableDelFormulario === NADIE ? null : responsableDelFormulario,
         etiquetas: marcaFiltrada && !marcaFiltrada.startsWith(PREFIJO_TIPO) ? [marcaFiltrada] : [],
+        revisores: revisoresDelFormulario,
       })
       // Sin responsable entra arriba; con responsable, al final de su cola (como lo ordena el servidor).
       setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
@@ -928,6 +934,7 @@ export function Tablero({
         dejarDeElegir(nuevo.id, 65_000)
       }
       setTexto("")
+      setRevisoresNuevos([])
       setDestino("pendiente")
       setError("")
       avisarPorWhatsApp(nuevo)
@@ -1343,9 +1350,16 @@ export function Tablero({
         return null
       }
       setPerfiles((actuales) => actuales.filter((p) => p.id !== perfil.id))
-      setTarjetas((actuales) => actuales.map((t) => (t.perfil_id === perfil.id ? { ...t, perfil_id: null } : t)))
+      setTarjetas((actuales) =>
+        actuales.map((t) =>
+          t.perfil_id === perfil.id || t.revisores.includes(perfil.id)
+            ? { ...t, perfil_id: t.perfil_id === perfil.id ? null : t.perfil_id, revisores: t.revisores.filter((id) => id !== perfil.id) }
+            : t
+        )
+      )
       if (filtroPerfil === perfil.id) setFiltroPerfil(null)
       if (responsable === perfil.id) setResponsable(NADIE)
+      setRevisoresNuevos((actuales) => actuales.filter((id) => id !== perfil.id))
       return null
     } catch (err) {
       if (esNoAutorizado(err)) onSalir()
@@ -1396,10 +1410,22 @@ export function Tablero({
         return
       }
       try {
-        await api.ordenar(credenciales, finales.map((tarjeta) => ({ id: tarjeta.id, estado: tarjeta.column as Estado })))
-        // Lo que salió de Hecho vuelve a trabajarse: el servidor ya le quitó las aprobaciones y los pedidos de revisión.
+        const actualizados = await api.ordenar(credenciales, finales.map((tarjeta) => ({ id: tarjeta.id, estado: tarjeta.column as Estado })))
+        // Lo que salió de Hecho vuelve a trabajarse (sin aprobaciones ni pedidos); lo que llegó con revisores ya tiene los pedidos y su mensaje.
         const salieron = new Set(finales.filter((t) => t.column !== "hecho" && columnasAlEmpezar.current.get(t.id) === "hecho").map((t) => t.id))
-        if (salieron.size > 0) setTarjetas((actuales) => actuales.map((t) => (salieron.has(t.id) ? { ...t, aprobaciones: [], revisiones: [] } : t)))
+        const llegaron = new Set(
+          finales.filter((t) => t.column === "hecho" && columnasAlEmpezar.current.get(t.id) !== "hecho" && t.revisores.length > 0).map((t) => t.id)
+        )
+        if (salieron.size > 0 || llegaron.size > 0) {
+          const porId = new Map(actualizados.map((p) => [p.id, p]))
+          setTarjetas((actuales) =>
+            actuales.map((t) => {
+              if (salieron.has(t.id)) return { ...t, aprobaciones: [], revisiones: [] }
+              const nuevo = llegaron.has(t.id) ? porId.get(t.id) : undefined
+              return nuevo ? { ...t, revisiones: nuevo.revisiones, num_comentarios: nuevo.num_comentarios } : t
+            })
+          )
+        }
         if (pendienteDeRecarga) recargar()
         for (const tarjeta of finales) {
           if (tarjeta.column === "hecho" && columnasAlEmpezar.current.get(tarjeta.id) !== "hecho") revisarEvidencia(tarjeta)
@@ -1629,6 +1655,14 @@ export function Tablero({
               </SelectItem>
             </SelectContent>
           </Select>
+          {!privadoDelFormulario && perfiles.length > 0 && (
+            <RevisoresSelector
+              personas={perfiles}
+              seleccionados={revisoresDelFormulario}
+              onCambiar={setRevisoresNuevos}
+              className="col-span-2 h-11 w-full min-w-0 sm:col-span-1 sm:w-44"
+            />
+          )}
           </div>
           <div className="flex gap-3">
             <Button type="submit" className="h-11 flex-1 px-5 sm:flex-none">

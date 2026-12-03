@@ -11,6 +11,7 @@ import { HistorialPendiente } from "@/components/historial"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { AvisoRebote } from "@/components/rebotar-dialog"
+import { RevisoresSelector } from "@/components/revisores-selector"
 import { TipoSelect } from "@/components/tipo-select"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -515,6 +516,21 @@ function Contenido({
               </Button>
             )}
           </dd>
+
+          {!privado && perfiles.length > 0 && (
+            <>
+              <dt className="text-muted-foreground">Revisores</dt>
+              <dd className="min-w-0">
+                <RevisoresSelector
+                  etiqueta="Revisores del pendiente"
+                  personas={perfiles}
+                  seleccionados={pendiente.revisores}
+                  onCambiar={(ids) => onCambiar(id, { revisores: ids })}
+                  className="h-8 w-full sm:w-64"
+                />
+              </dd>
+            </>
+          )}
 
           <dt className="text-muted-foreground">Proyecto</dt>
           <dd>

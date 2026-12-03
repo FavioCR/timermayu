@@ -42,6 +42,7 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   aprobacion_quitada: BadgeX,
   rebotado: TriangleAlert,
   revision: ScanEye,
+  revisores: ScanEye,
   revisado: CheckCheck,
 }
 

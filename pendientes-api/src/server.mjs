@@ -57,6 +57,8 @@ const MAX_NOTA = 500;
 // Lo que se sube para un mensaje y no se llega a enviar se borra pasado un día.
 const VIDA_BORRADOR_MS = 24 * 60 * 60 * 1000;
 const MAX_MIEMBROS = 100;
+// A cuántos se les pide revisar un pendiente de una vez (y cuántos revisores puede tener).
+const MAX_REVISORES = 10;
 // Lo que se guarda de un mensaje en el historial y en los avisos.
 const MAX_EXTRACTO = 140;
 const MAX_DESCRIPCION = 400 * 1024;
@@ -204,7 +206,8 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, estado, tipo, perfil
   (SELECT json_group_array(pe.etiqueta_id) FROM pendiente_etiquetas pe WHERE pe.pendiente_id = pendientes.id) AS etiquetas,
   (SELECT json_group_array(ap.perfil_id ORDER BY ap.creado_en, ap.rowid) FROM aprobaciones ap WHERE ap.pendiente_id = pendientes.id) AS aprobaciones,
   (SELECT json_group_array(json_object('revisor_id', r.revisor_id, 'pedido_por', r.pedido_por, 'pedido_en', r.pedido_en, 'abierto_en', r.abierto_en)
-    ORDER BY r.pedido_en, r.rowid) FROM revisiones r WHERE r.pendiente_id = pendientes.id) AS revisiones`;
+    ORDER BY r.pedido_en, r.rowid) FROM revisiones r WHERE r.pendiente_id = pendientes.id) AS revisiones,
+  (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores`;
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
@@ -361,7 +364,8 @@ const MIGRACIONES = [
         SELECT o.id, p.id FROM organizaciones o JOIN perfiles p ON o.compartida = 1 OR p.id = o.duenio_id;
     `);
   },
-  // Archivos adjuntos (PDF y cualquier otro) en cada pendiente o en un mensaje de su chat. Viven en DATA_DIR/archivos.
+  // Archivos adjuntos (PDF y cualquier otro) en cada pendiente o en un mensaje de su chat. Vivían en DATA_DIR/archivos;
+  // desde v10, en DATA_DIR/blobs/<sha256> (ver adoptarArchivosSueltos).
   // `borrador` marca lo subido para un mensaje que todavía no se envía.
   (db) => {
     db.exec(`
@@ -560,6 +564,17 @@ const MIGRACIONES = [
   // Aprobar un pendiente también deja un mensaje en su chat (aprobacion = 1); quitar la aprobación lo borra, y borrarlo la quita.
   (db) => {
     db.exec('ALTER TABLE comentarios ADD COLUMN aprobacion INTEGER NOT NULL DEFAULT 0');
+  },
+  // Revisores de un pendiente: se eligen al crearlo o en su detalle y, cada vez que llega a Hecho, se les pide revisarlo.
+  (db) => {
+    db.exec(`
+      CREATE TABLE pendiente_revisores (
+        pendiente_id TEXT NOT NULL REFERENCES pendientes(id) ON DELETE CASCADE,
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        PRIMARY KEY (pendiente_id, perfil_id)
+      );
+      CREATE INDEX pendiente_revisores_perfil ON pendiente_revisores (perfil_id);
+    `);
   },
 ];
 
@@ -868,6 +883,14 @@ export function parsePendiente(input, { partial = false } = {}) {
     }
     changes.etiquetas = [...new Set(etiquetas)];
   }
+  // A quienes se les pide revisarlo cada vez que llega a Hecho.
+  if ('revisores' in input) {
+    const { revisores } = input;
+    if (!Array.isArray(revisores) || revisores.length > MAX_REVISORES || revisores.some((id) => typeof id !== 'string' || !id || id.length > 64)) {
+      throw httpError(422, 'revisores_invalidos');
+    }
+    changes.revisores = [...new Set(revisores)];
+  }
   if ('descripcion' in input) {
     if (input.descripcion !== null) {
       if (typeof input.descripcion !== 'string' || input.descripcion.length > MAX_DESCRIPCION) throw httpError(422, 'descripcion_invalida');
@@ -936,7 +959,7 @@ export function parseTraspaso(input) {
 // Pedir revisión: a quiénes (1 a 10 perfiles) y, si se quiere, una nota de qué mirar.
 export function parseRevision(input) {
   const revisores = input.revisores;
-  if (!Array.isArray(revisores) || revisores.length === 0 || revisores.length > 10 || revisores.some((id) => typeof id !== 'string' || !id)) {
+  if (!Array.isArray(revisores) || revisores.length === 0 || revisores.length > MAX_REVISORES || revisores.some((id) => typeof id !== 'string' || !id)) {
     throw httpError(422, 'revisores_invalidos');
   }
   return { revisores: [...new Set(revisores)], nota: parseRebote(input).nota };
@@ -1223,7 +1246,8 @@ const perfilFila = (row) => (row ? { ...row, tiene_contrasena: Boolean(row.tiene
 const organizacionFila = (row) => (row ? { ...row, compartida: Boolean(row.compartida), miembros: JSON.parse(row.miembros).sort() } : null);
 const actividadFila = (row) => (row ? { ...row, datos: row.datos ? JSON.parse(row.datos) : null } : null);
 const pendienteFila = (row) => (row
-  ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones) }
+  ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones),
+    revisores: JSON.parse(row.revisores) }
   : null);
 // revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo.
 const comentarioFila = (row) => (row ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion) } : null);
@@ -1411,6 +1435,52 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const nombres = (ids) => ids.map((id) => etiqueta(id)?.nombre).filter(Boolean);
       registrar(quien, despues, 'etiquetas', { agregadas: nombres(agregadas), quitadas: nombres(quitadas) }, interesados);
     }
+    anotarRevisores(quien, despues, antes.revisores);
+  }
+
+  // Elegir revisores queda en el historial; a quien se suma le llega el aviso, para que sepa que le tocará revisarlo.
+  function anotarRevisores(quien, item, antes = []) {
+    const agregados = item.revisores.filter((id) => !antes.includes(id));
+    const quitados = antes.filter((id) => !item.revisores.includes(id));
+    if (!agregados.length && !quitados.length) return;
+    registrar(quien, item, 'revisores', {
+      agregados: agregados.map(nombreDePerfil),
+      agregados_ids: agregados,
+      quitados: quitados.map(nombreDePerfil),
+    }, [...agregados, item.creado_por]);
+  }
+
+  // Los revisores se reemplazan completos. Tienen que ser perfiles que existen.
+  function ponerRevisores(pendienteId, revisores) {
+    if (revisores.some((id) => !perfil(id))) throw httpError(422, 'revisores_invalidos');
+    db.prepare('DELETE FROM pendiente_revisores WHERE pendiente_id = ?').run(pendienteId);
+    const insertar = db.prepare('INSERT INTO pendiente_revisores (pendiente_id, perfil_id) VALUES (?, ?)');
+    for (const perfilId of revisores) insertar.run(pendienteId, perfilId);
+  }
+
+  // Deja los pedidos de revisión (uno por revisor) y el mensaje del chat que los menciona; avisa a cada uno.
+  function pedirRevisionA(quien, item, revisores, nota) {
+    const ahora = new Date().toISOString();
+    const pedir = db.prepare(`INSERT INTO revisiones (pendiente_id, revisor_id, pedido_por, pedido_en) VALUES (?, ?, ?, ?)
+      ON CONFLICT (pendiente_id, revisor_id) DO UPDATE SET pedido_por = excluded.pedido_por, pedido_en = excluded.pedido_en, abierto_en = NULL`);
+    for (const revisor of revisores) pedir.run(item.id, revisor, quien.perfil_id, ahora);
+    const nombres = revisores.map(nombreDePerfil);
+    const texto = `${nombres.map((nombre) => `@${nombre}`).join(' ')} ¿lo ${revisores.length > 1 ? 'revisan' : 'revisas'}?${nota ? `\n${nota}` : ''}`;
+    // El mensaje lleva la misma hora que los pedidos: borrarlo los cancela.
+    const comentarioId = randomUUID();
+    db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, texto, respuesta_a, revision, creado_en) VALUES (?, ?, ?, ?, ?, NULL, 1, ?)')
+      .run(comentarioId, item.id, quien.perfil_id, quien.nombre, texto, ahora);
+    registrar(quien, item, 'revision', { revisores: nombres, revisores_ids: revisores, comentario_id: comentarioId, ...(nota && { nota }) }, revisores);
+  }
+
+  // Al llegar a Hecho (desde el detalle, arrastrándolo o al crearlo ahí) se les pide revisarlo a sus revisores, a nombre
+  // de quien lo movió: a todos menos a él mismo y a quien no lo puede ver. Cada vez que vuelve a Hecho, de nuevo.
+  function pedirRevisionAlTerminar(quien, pendienteId) {
+    const item = pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(pendienteId));
+    if (!item || item.estado !== 'hecho') return;
+    const loVe = db.prepare(`SELECT 1 FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`);
+    const revisores = item.revisores.filter((id) => id !== quien.perfil_id && loVe.get(pendienteId, id));
+    if (revisores.length) pedirRevisionA(quien, item, revisores, null);
   }
 
   // Las etiquetas de un pendiente se reemplazan completas. Los ids deben ser de etiquetas que existen.
@@ -1949,6 +2019,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           .run(id, changes.texto, changes.proyecto_id ?? null, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
             estado === 'hecho' ? now : null, descripcion, resumen, numImagenes);
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
+        if (changes.revisores) ponerRevisores(id, changes.revisores);
         const creado = pendiente(yo, id);
         registrar(quien, creado, 'creado', {
           estado: creado.estado,
@@ -1957,6 +2028,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           proyecto: etiquetaDeProyecto(creado.proyecto_id),
         }, [creado.perfil_id]);
         if (descripcion && mencionesDeDescripcion(descripcion).size > 0) anotarDescripcion(quien, creado, null, descripcion);
+        anotarRevisores(quien, creado);
+        if (estado === 'hecho') {
+          pedirRevisionAlTerminar(quien, id);
+          return pendiente(yo, id);
+        }
         return creado;
       });
     },
@@ -1966,11 +2042,12 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, creado_por, descripcion FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`)
         .get(id, yo);
       if (!filaAntes) return null;
-      const antes = { ...filaAntes, etiquetas: pendiente(yo, id).etiquetas };
+      const { etiquetas: etiquetasAntes, revisores: revisoresAntes } = pendiente(yo, id);
+      const antes = { ...filaAntes, etiquetas: etiquetasAntes, revisores: revisoresAntes };
       verificarPerfil(changes.perfil_id);
       verificarProyecto(yo, changes.proyecto_id);
       const now = new Date().toISOString();
-      const { etiquetas, ...columnas } = changes;
+      const { etiquetas, revisores, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
       if ('descripcion' in changes) {
         Object.assign(columnas, changes.descripcion === null
@@ -1985,8 +2062,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         db.prepare(`UPDATE pendientes SET ${[...campos.map((campo) => `${campo} = ?`), 'actualizado_en = ?'].join(', ')} WHERE id = ?`)
           .run(...campos.map((campo) => columnas[campo]), now, id);
         if (etiquetas) ponerEtiquetas(id, etiquetas);
+        if (revisores) ponerRevisores(id, revisores);
         const despues = pendiente(yo, id);
         anotarCambios(quien, antes, despues, changes);
+        if (despues.estado === 'hecho' && antes.estado !== 'hecho') {
+          pedirRevisionAlTerminar(quien, id);
+          return pendiente(yo, id);
+        }
         return despues;
       });
       if ('descripcion' in changes) await limpiarImagenes(id);
@@ -2131,17 +2213,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         && db.prepare(`SELECT 1 FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, revisor);
       if (!revisores.every(valido)) throw httpError(422, 'revisor_invalido');
       return transaction(db, () => {
-        const ahora = new Date().toISOString();
-        const pedir = db.prepare(`INSERT INTO revisiones (pendiente_id, revisor_id, pedido_por, pedido_en) VALUES (?, ?, ?, ?)
-          ON CONFLICT (pendiente_id, revisor_id) DO UPDATE SET pedido_por = excluded.pedido_por, pedido_en = excluded.pedido_en, abierto_en = NULL`);
-        for (const revisor of revisores) pedir.run(id, revisor, yo, ahora);
-        const nombres = revisores.map(nombreDePerfil);
-        const texto = `${nombres.map((nombre) => `@${nombre}`).join(' ')} ¿lo ${revisores.length > 1 ? 'revisan' : 'revisas'}?${nota ? `\n${nota}` : ''}`;
-        // El mensaje lleva la misma hora que los pedidos: borrarlo los cancela.
-        const comentarioId = randomUUID();
-        db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, texto, respuesta_a, revision, creado_en) VALUES (?, ?, ?, ?, ?, NULL, 1, ?)')
-          .run(comentarioId, id, yo, quien.nombre, texto, ahora);
-        registrar(quien, actual, 'revision', { revisores: nombres, revisores_ids: revisores, comentario_id: comentarioId, ...(nota && { nota }) }, revisores);
+        pedirRevisionA(quien, actual, revisores, nota);
         return pendiente(yo, id);
       });
     },
@@ -2167,6 +2239,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           const previo = antes.get(id);
           if (previo && previo.estado !== estado) {
             registrar(quien, previo, 'estado', { de: previo.estado, a: estado }, [previo.creado_por]);
+            if (estado === 'hecho') pedirRevisionAlTerminar(quien, id);
           }
         }
       });
@@ -3464,7 +3537,13 @@ export function createApp(options = {}) {
         return enviar(200, 'pendiente', repo.detallePendiente(yo, id));
       }
       if (id && req.method === 'PATCH') {
-        return enviar(200, 'pendiente', await repo.actualizarPendiente(usuario, id, parsePendiente(await readJson(req), { partial: true })));
+        const cambios = parsePendiente(await readJson(req), { partial: true });
+        // Pasarlo a Hecho puede pedirles la revisión a sus revisores, que deja un mensaje en su chat.
+        if (cambios.estado === 'hecho') {
+          const cliente = String(req.headers['x-cliente'] ?? '').slice(0, 64);
+          res.on('finish', () => res.statusCode < 400 && avisarCambio({ tipo: 'comentarios', pendiente_id: id }, cliente));
+        }
+        return enviar(200, 'pendiente', await repo.actualizarPendiente(usuario, id, cambios));
       }
       if (id && req.method === 'DELETE') return listo(await repo.borrarPendiente(usuario, id));
 

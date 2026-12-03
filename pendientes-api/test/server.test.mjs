@@ -2232,6 +2232,61 @@ test('revisiones: pedirle a un compañero que revise un pendiente hecho; queda s
   assert.equal((await avisos(junior, 'revision')).length, antes - 1);
 });
 
+test('revisores: se eligen al crear o en el detalle y se les pide revisarlo cada vez que llega a Hecho', async (t) => {
+  const { call, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const leer = async () => (await diego.data('GET')).pendientes.find((p) => p.id === pendiente.id);
+  const pedidos = async () => (await leer()).revisiones.map((r) => [r.revisor_id, r.pedido_por]);
+  const avisos = async (quien, tipo) => (await quien.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === tipo);
+
+  // Se validan: una lista de perfiles que existen.
+  assert.equal((await diego.call('POST', '', { texto: 'x', revisores: 'Favio' })).status, 422);
+  assert.equal((await diego.call('POST', '', { texto: 'x', revisores: [crypto.randomUUID()] })).status, 422);
+
+  // Al crearlo: quedan en el pendiente, en el historial y al revisor le llega el aviso.
+  const { pendiente } = await diego.data('POST', '', { texto: 'Login', perfil_id: diego.perfil.id, revisores: [favio.perfil.id, favio.perfil.id] });
+  assert.deepEqual(pendiente.revisores, [favio.perfil.id]);
+  assert.deepEqual(pendiente.revisiones, [], 'todavía no está hecho');
+  assert.deepEqual((await avisos(favio, 'revisores')).map((n) => n.actividad.datos.agregados_ids), [[favio.perfil.id]]);
+
+  // Pasarlo a Hecho desde el detalle se lo pide, a nombre de quien lo movió, con su mensaje en el chat.
+  await diego.data('PATCH', `/${pendiente.id}`, { estado: 'hecho' });
+  assert.deepEqual(await pedidos(), [[favio.perfil.id, diego.perfil.id]]);
+  const [mensaje] = (await diego.data('GET', `/${pendiente.id}/comentarios`)).comentarios;
+  assert.deepEqual([mensaje.autor, mensaje.texto, mensaje.revision], ['Diego', '@Favio ¿lo revisas?', true]);
+  assert.equal((await avisos(favio, 'revision')).length, 1);
+
+  // Editarlo ya hecho no lo vuelve a pedir.
+  await diego.data('PATCH', `/${pendiente.id}`, { texto: 'Login con Google', estado: 'hecho' });
+  assert.equal((await avisos(favio, 'revision')).length, 1);
+
+  // En el detalle se suma Junior (no a quien lo mueve: Junior lo arrastra a Hecho y solo se le pide a Favio).
+  const conJunior = (await diego.data('PATCH', `/${pendiente.id}`, { revisores: [favio.perfil.id, junior.perfil.id] })).pendiente;
+  assert.deepEqual(conJunior.revisores, [favio.perfil.id, junior.perfil.id]);
+  await favio.data('POST', `/${pendiente.id}/rebote`, { nota: 'Falta el logout' });
+  assert.deepEqual(await pedidos(), [], 'el rebote cierra los pedidos');
+  await junior.data('PUT', '/orden', { items: [{ id: pendiente.id, estado: 'hecho' }] });
+  assert.deepEqual(await pedidos(), [[favio.perfil.id, junior.perfil.id]]);
+  assert.equal((await avisos(favio, 'revision')).length, 2, 'cada vez que vuelve a Hecho');
+
+  // La cuenta del equipo también lo pide al moverlo; quitar a todos los revisores ya no pide nada.
+  await call('PATCH', `/${pendiente.id}`, { estado: 'haciendo' });
+  await call('PATCH', `/${pendiente.id}`, { estado: 'hecho' });
+  assert.deepEqual(await pedidos(), [[favio.perfil.id, null], [junior.perfil.id, null]]);
+  await diego.data('PATCH', `/${pendiente.id}`, { revisores: [], estado: 'haciendo' });
+  await diego.data('PATCH', `/${pendiente.id}`, { estado: 'hecho' });
+  assert.deepEqual(await pedidos(), []);
+  const historial = (await diego.data('GET', `/${pendiente.id}/actividad`)).actividad.filter((a) => a.tipo === 'revisores');
+  assert.deepEqual(historial.map((a) => [a.datos.agregados, a.datos.quitados]).sort(),
+    [[['Favio'], []], [['Junior'], []], [[], ['Favio', 'Junior']]].sort());
+
+  // Creado directamente en Hecho, también.
+  const hecho = (await diego.data('POST', '', { texto: 'Ya estaba', estado: 'hecho', revisores: [junior.perfil.id] })).pendiente;
+  assert.deepEqual(hecho.revisiones.map((r) => r.revisor_id), [junior.perfil.id]);
+});
+
 test('equipo: quién está en línea (con el tablero a la vista) y su última conexión', async (t) => {
   const { call, data, entrarComo } = await startServer(t, { enLineaMs: 300 });
   const diego = await entrarComo('Diego');
