@@ -1,0 +1,860 @@
+// Servidor MCP de Pendientes (POST /api/pendientes/mcp): para que Claude Code, Claude, ChatGPT u otro cliente MCP lean y
+// muevan los pendientes como la persona que se conectó. Es MCP por HTTP sin sesión (Streamable HTTP que contesta en JSON):
+// cada POST trae un mensaje JSON-RPC y se contesta ahí mismo.
+//
+// Las herramientas no tocan la base: llaman al mismo API que usa el tablero (`api`), así que validan, avisan en tiempo
+// real a las pestañas abiertas, dejan historial y piden revisiones igual que si lo hiciera la persona desde la página.
+// Borrar no está a propósito: eso se hace desde el tablero.
+
+import { randomUUID } from 'node:crypto';
+
+import { adjuntar, comandoDeSubida, DONDE, ErrorDeHerramienta, MAX_IMAGEN_DESCRIPCION } from './adjuntos.mjs';
+
+export const VERSIONES_MCP = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
+const TIPOS = ['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'style', 'chore', 'ci'];
+const ES_UUID = /^[0-9a-f-]{36}$/;
+const MAX_LISTA = 200;
+
+const INSTRUCCIONES = `Pendientes es el tablero de tareas del equipo. Cada pendiente tiene un número corto (#12), un título, una descripción, un
+estado (pendiente = "Por hacer", haciendo, hecho), un responsable, un proyecto (dentro de una organización), un tipo
+(feat, fix, refactor…), etiquetas y un chat. Al llegar a Hecho se les pide revisión a sus revisores, que lo aprueban o lo
+rebotan (vuelve a Haciendo con una nota de lo que falta).
+Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
+Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
+saber qué le toca a la persona, usa mi_bandeja. En los mensajes y la descripción, @Nombre menciona (y avisa) a esa persona.
+Imágenes y archivos: ver_archivo muestra una imagen o lee un archivo de texto (o da un enlace para descargarlo). Para
+adjuntar, el contenido nunca pasa por ti: adjuntar_desde_url si está en internet (o si el usuario lo adjuntó en ChatGPT), o
+preparar_subida si es un archivo local y tienes una terminal (Claude Code): te da un comando curl que lo sube.`;
+
+const MAX_DESDE_URL = 50 * 1024 * 1024;
+// Lo que se muestra o se lee en la conversación; lo más grande va con un enlace.
+const MAX_IMAGEN_VISIBLE = 5 * 1024 * 1024;
+const MAX_TEXTO_LEGIBLE = 2 * 1024 * 1024;
+const IMAGENES_VISIBLES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const EXTENSIONES_DE_TEXTO = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|cfg|conf|log|env|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|cs|php|sql|sh|bash|zsh|ps1|html?|css|scss|svg|srt|vtt|diff|patch)$/i;
+
+// Lo que devuelve una herramienta cuando no es JSON: una imagen, por ejemplo.
+class Contenido {
+  constructor(partes) { this.partes = partes; }
+}
+
+// Sin tildes ni mayúsculas, para comparar nombres.
+const normal = (texto) => String(texto ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
+
+// ---------- La descripción: documento del editor (bloques de BlockNote, en JSON) ↔ texto tipo Markdown ----------
+
+function inlineATexto(contenido) {
+  if (!Array.isArray(contenido)) return '';
+  return contenido.map((pieza) => {
+    if (pieza?.type === 'text') {
+      const { bold, italic, code, strike } = pieza.styles ?? {};
+      let texto = pieza.text ?? '';
+      if (!texto.trim()) return texto;
+      if (code) texto = `\`${texto}\``;
+      if (bold) texto = `**${texto}**`;
+      if (italic) texto = `_${texto}_`;
+      if (strike) texto = `~~${texto}~~`;
+      return texto;
+    }
+    if (pieza?.type === 'link') return `[${inlineATexto(pieza.content)}](${pieza.href})`;
+    if (pieza?.type === 'mencion') return `@${pieza.props?.nombre ?? ''}`;
+    return typeof pieza?.text === 'string' ? pieza.text : '';
+  }).join('');
+}
+
+function celdaATexto(celda) {
+  return inlineATexto(Array.isArray(celda) ? celda : celda?.content).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+}
+
+// El documento del editor como texto que un modelo lee bien: títulos con #, listas con - y 1., tareas con [ ] / [x].
+export function descripcionATexto(descripcion) {
+  if (!descripcion) return '';
+  let bloques;
+  try { bloques = JSON.parse(descripcion); } catch { return ''; }
+  const lineas = [];
+  const visitar = (lista, nivel) => {
+    let numero = 0;
+    for (const bloque of Array.isArray(lista) ? lista : []) {
+      const sangria = '  '.repeat(nivel);
+      const props = bloque.props ?? {};
+      // El código va tal cual; el resto sin espacios en los bordes (no se ven en el editor).
+      const texto = bloque.type === 'codeBlock' ? inlineATexto(bloque.content) : inlineATexto(bloque.content).trim();
+      numero = bloque.type === 'numberedListItem' ? numero + 1 : 0;
+      switch (bloque.type) {
+        case 'heading': lineas.push(`${sangria}${'#'.repeat(Math.min(Math.max(props.level ?? 1, 1), 6))} ${texto}`); break;
+        case 'bulletListItem': lineas.push(`${sangria}- ${texto}`); break;
+        case 'numberedListItem': lineas.push(`${sangria}${numero}. ${texto}`); break;
+        case 'checkListItem': lineas.push(`${sangria}- [${props.checked ? 'x' : ' '}] ${texto}`); break;
+        case 'codeBlock': lineas.push(`${sangria}\`\`\`${props.language ?? ''}`, ...texto.split('\n').map((l) => sangria + l), `${sangria}\`\`\``); break;
+        case 'quote': lineas.push(`${sangria}> ${texto}`); break;
+        case 'image': lineas.push(`${sangria}![${props.caption || props.name || 'imagen'}](${props.url ?? ''})`); break;
+        case 'table': {
+          const filas = bloque.content?.rows ?? [];
+          filas.forEach((fila, i) => {
+            lineas.push(`${sangria}| ${(fila.cells ?? []).map(celdaATexto).join(' | ')} |`);
+            if (i === 0) lineas.push(`${sangria}|${(fila.cells ?? []).map(() => ' --- ').join('|')}|`);
+          });
+          break;
+        }
+        default:
+          if (props.url) lineas.push(`${sangria}[${props.name || bloque.type}](${props.url})`);
+          else lineas.push(sangria + texto);
+      }
+      if (bloque.children?.length) visitar(bloque.children, nivel + 1);
+    }
+  };
+  visitar(bloques, 0);
+  return lineas.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const ESTILO_EN_LINEA = /(\*\*[^*\n]+\*\*|`[^`\n]+`|~~[^~\n]+~~|\[[^\]\n]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*\n]*\*(?!\w)|(?<!\w)_[^_\s][^_\n]*_(?!\w))/;
+
+// Texto con **negrita**, _cursiva_, `código`, ~~tachado~~, [enlaces](url) y @menciones → contenido en línea del editor.
+function textoAInline(texto, perfiles) {
+  const piezas = [];
+  const conMenciones = (crudo, estilos) => {
+    // Los nombres más largos primero, para que "Ana María" gane a "Ana".
+    const nombres = [...perfiles].sort((a, b) => b.nombre.length - a.nombre.length);
+    let resto = crudo;
+    while (resto) {
+      let donde = -1;
+      let perfil = null;
+      for (let i = resto.indexOf('@'); i >= 0 && !perfil; i = resto.indexOf('@', i + 1)) {
+        if (i > 0 && /\w/.test(resto[i - 1])) continue;
+        perfil = nombres.find((p) => normal(resto.slice(i + 1, i + 1 + p.nombre.length)) === normal(p.nombre)
+          && !/[\p{L}\p{N}]/u.test(resto[i + 1 + p.nombre.length] ?? ''));
+        if (perfil) donde = i;
+      }
+      if (!perfil) {
+        piezas.push({ type: 'text', text: resto, styles: estilos });
+        return;
+      }
+      if (donde > 0) piezas.push({ type: 'text', text: resto.slice(0, donde), styles: estilos });
+      piezas.push({ type: 'mencion', props: { id: perfil.id, nombre: perfil.nombre } });
+      resto = resto.slice(donde + 1 + perfil.nombre.length);
+    }
+  };
+  for (const trozo of texto.split(ESTILO_EN_LINEA)) {
+    if (!trozo) continue;
+    // Un estilo sobre puros espacios no se ve: va como texto.
+    if (/^(\*\*|~~|`|\*|_)\s+\1$/.test(trozo)) {
+      conMenciones(trozo.replace(/[*~`_]/g, ''), {});
+      continue;
+    }
+    const enlace = trozo.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+    if (enlace) piezas.push({ type: 'link', href: enlace[2], content: [{ type: 'text', text: enlace[1], styles: {} }] });
+    else if (/^\*\*.+\*\*$/.test(trozo)) piezas.push({ type: 'text', text: trozo.slice(2, -2), styles: { bold: true } });
+    else if (/^~~.+~~$/.test(trozo)) piezas.push({ type: 'text', text: trozo.slice(2, -2), styles: { strike: true } });
+    else if (/^`.+`$/.test(trozo)) piezas.push({ type: 'text', text: trozo.slice(1, -1), styles: { code: true } });
+    else if (/^(\*[^*].*\*|_.+_)$/.test(trozo)) piezas.push({ type: 'text', text: trozo.slice(1, -1), styles: { italic: true } });
+    else conMenciones(trozo, {});
+  }
+  return piezas;
+}
+
+const PROPS_BASE = { textColor: 'default', backgroundColor: 'default', textAlignment: 'left' };
+const bloque = (type, content, props = {}) => ({ id: randomUUID(), type, props: { ...PROPS_BASE, ...props }, content, children: [] });
+
+// Texto tipo Markdown → documento del editor (JSON). Las listas con sangría quedan anidadas.
+export function textoADescripcion(texto, perfiles = []) {
+  const bloques = [];
+  const pila = []; // [{ sangria, bloque }] de los elementos de lista abiertos, para anidar los que vienen con más sangría
+  const lineas = String(texto).replace(/\r\n?/g, '\n').split('\n');
+  const agregar = (nuevo, sangria) => {
+    while (pila.length && pila.at(-1).sangria >= sangria) pila.pop();
+    (pila.length ? pila.at(-1).bloque.children : bloques).push(nuevo);
+  };
+  for (let i = 0; i < lineas.length; i++) {
+    const linea = lineas[i];
+    if (!linea.trim()) continue;
+    const sangria = linea.match(/^\s*/)[0].replace(/\t/g, '  ').length;
+    const limpia = linea.trim();
+    const codigo = limpia.match(/^```\s*([\w+-]*)/);
+    if (codigo) {
+      const dentro = [];
+      for (i++; i < lineas.length && !lineas[i].trim().startsWith('```'); i++) dentro.push(lineas[i]);
+      pila.length = 0;
+      bloques.push(bloque('codeBlock', [{ type: 'text', text: dentro.join('\n'), styles: {} }], { language: codigo[1] || 'text' }));
+      continue;
+    }
+    const titulo = limpia.match(/^(#{1,6})\s+(.*)$/);
+    const tarea = limpia.match(/^[-*+]\s+\[([ xX])\]\s+(.*)$/);
+    const vineta = limpia.match(/^[-*+]\s+(.*)$/);
+    const numerado = limpia.match(/^\d+[.)]\s+(.*)$/);
+    let nuevo;
+    if (titulo) nuevo = bloque('heading', textoAInline(titulo[2], perfiles), { level: Math.min(titulo[1].length, 3) });
+    else if (tarea) nuevo = bloque('checkListItem', textoAInline(tarea[2], perfiles), { checked: tarea[1] !== ' ' });
+    else if (vineta) nuevo = bloque('bulletListItem', textoAInline(vineta[1], perfiles));
+    else if (numerado) nuevo = bloque('numberedListItem', textoAInline(numerado[1], perfiles));
+    if (nuevo) {
+      agregar(nuevo, sangria);
+      pila.push({ sangria, bloque: nuevo });
+      continue;
+    }
+    pila.length = 0;
+    const cita = limpia.match(/^>\s?(.*)$/);
+    bloques.push(bloque('paragraph', textoAInline(cita ? cita[1] : limpia, perfiles)));
+  }
+  return JSON.stringify(bloques);
+}
+
+// ---------- Las herramientas ----------
+
+const pendienteParam = { type: 'string', description: 'El pendiente: su número (#12 o 12) o su id.' };
+const perfilParam = (que) => ({ type: 'string', description: `${que}: nombre o correo de un perfil, "yo", o "nadie" para dejarlo sin asignar.` });
+const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 500 caracteres).` });
+const campos = {
+  estado: { type: 'string', enum: ESTADOS, description: 'pendiente = Por hacer, haciendo, hecho.' },
+  proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre; "ninguno" lo deja sin proyecto.' },
+  tipo: { type: ['string', 'null'], enum: [...TIPOS, null], description: 'Tipo de trabajo, como en los commits convencionales; null es sin tipo.' },
+  etiquetas: { type: 'array', items: { type: 'string' }, description: 'Nombres de etiquetas que ya existen (reemplaza las que tenga).' },
+  revisores: { type: 'array', items: { type: 'string' }, description: 'Nombres de los perfiles a los que se les pide revisarlo cada vez que llega a Hecho (reemplaza los que tenga).' },
+};
+const descripcionParam = {
+  type: 'string',
+  description: 'Descripción en Markdown simple: # títulos, - listas, 1. listas numeradas, - [ ] tareas, ``` código, **negrita**, _cursiva_, [enlaces](url) y @Nombre para mencionar.',
+};
+
+const LECTURA = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const ESCRITURA = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+
+export const HERRAMIENTAS = [
+  {
+    name: 'ver_contexto',
+    title: 'Ver el equipo, proyectos y etiquetas',
+    description: 'Quién eres en Pendientes, los perfiles del equipo, las organizaciones con sus proyectos y las etiquetas. Úsalo para saber qué nombres usar en las demás herramientas.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: LECTURA,
+  },
+  {
+    name: 'mi_bandeja',
+    title: 'Mi bandeja',
+    description: 'Lo que le toca a la persona conectada: sus pendientes sin terminar, lo que le pidieron revisar y sus avisos sin leer.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: LECTURA,
+  },
+  {
+    name: 'listar_pendientes',
+    title: 'Listar pendientes',
+    description: 'Lista pendientes del tablero, en el orden del tablero, con filtros. Sin estado ni incluir_hechos, solo trae los de Por hacer y Haciendo.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        estado: campos.estado,
+        responsable: perfilParam('Solo los de este responsable'),
+        proyecto: campos.proyecto,
+        etiqueta: { type: 'string', description: 'Solo los que tengan esta etiqueta.' },
+        buscar: { type: 'string', description: 'Texto a buscar en el título y el inicio de la descripción, o un número (#12).' },
+        incluir_hechos: { type: 'boolean', description: 'Incluir también los de Hecho (los más recientes primero).' },
+        limite: { type: 'integer', minimum: 1, maximum: MAX_LISTA, description: 'Cuántos como mucho (50 si no se dice).' },
+      },
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'ver_pendiente',
+    title: 'Ver un pendiente',
+    description: 'Todo de un pendiente: sus datos, la descripción completa, su chat y sus archivos. Abrirlo cuenta como visto (deja de figurar como no leído).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        mensajes: { type: 'integer', minimum: 0, maximum: 200, description: 'Cuántos de los últimos mensajes del chat traer (30 si no se dice).' },
+      },
+      required: ['pendiente'],
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'crear_pendiente',
+    title: 'Crear un pendiente',
+    description: 'Crea un pendiente. Si no se dice el tipo, la IA del equipo lo elige (si está configurada). Sin responsable, queda arriba de Por hacer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        titulo: { type: 'string', description: 'El título, corto (hasta 500 caracteres).' },
+        descripcion: descripcionParam,
+        estado: campos.estado,
+        responsable: perfilParam('Responsable'),
+        proyecto: campos.proyecto,
+        tipo: campos.tipo,
+        etiquetas: campos.etiquetas,
+        revisores: campos.revisores,
+      },
+      required: ['titulo'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'actualizar_pendiente',
+    title: 'Actualizar un pendiente',
+    description: 'Cambia lo que se indique de un pendiente: título, estado (moverlo de columna), responsable, proyecto, tipo, etiquetas, revisores o descripción. Pasarlo a hecho les pide la revisión a sus revisores.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        titulo: { type: 'string', description: 'Nuevo título.' },
+        estado: campos.estado,
+        responsable: perfilParam('Nuevo responsable'),
+        proyecto: campos.proyecto,
+        tipo: campos.tipo,
+        etiquetas: campos.etiquetas,
+        revisores: campos.revisores,
+        descripcion: { ...descripcionParam, description: `Reemplaza TODA la descripción. ${descripcionParam.description} Una cadena vacía la borra.` },
+        agregar_a_descripcion: { ...descripcionParam, description: `Se agrega al final de la descripción, sin tocar lo que ya tiene. ${descripcionParam.description}` },
+      },
+      required: ['pendiente'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'comentar_pendiente',
+    title: 'Escribir en el chat de un pendiente',
+    description: 'Deja un comentario en el chat de un pendiente, o responde a un mensaje. @Nombre menciona y avisa a esa persona. Para un mensaje con un archivo, usa adjuntar_desde_url o preparar_subida con donde "chat".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        texto: { type: 'string', description: 'El mensaje (hasta 2000 caracteres).' },
+        responde_a: { type: 'string', description: 'Id de un mensaje del chat (de ver_pendiente) al que responde (opcional).' },
+      },
+      required: ['pendiente', 'texto'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'traspasar_pendiente',
+    title: 'Pasarle un pendiente a otra persona',
+    description: 'Le pasa el pendiente a otra persona: vuelve a Por hacer con ella de responsable y, si se quiere, una nota de lo que le toca.',
+    inputSchema: {
+      type: 'object',
+      properties: { pendiente: pendienteParam, a: { type: 'string', description: 'Nombre o correo del nuevo responsable.' }, nota: nota('Qué le toca') },
+      required: ['pendiente', 'a'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'pedir_revision',
+    title: 'Pedir revisión',
+    description: 'Les pide a una o más personas (no a uno mismo) que revisen el pendiente; deja el pedido en su chat.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        revisores: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 10, description: 'Nombres de quienes lo revisan.' },
+        nota: nota('Qué mirar'),
+      },
+      required: ['pendiente', 'revisores'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'aprobar_pendiente',
+    title: 'Aprobar un pendiente',
+    description: 'Aprueba el pendiente (deja 👍 en su chat), o quita la aprobación con quitar: true.',
+    inputSchema: {
+      type: 'object',
+      properties: { pendiente: pendienteParam, quitar: { type: 'boolean', description: 'Quitar la aprobación en vez de darla.' } },
+      required: ['pendiente'],
+    },
+    annotations: { ...ESCRITURA, idempotentHint: true },
+  },
+  {
+    name: 'marcar_revisado',
+    title: 'Marcar como revisado',
+    description: 'Cierra el pedido de revisión que te hicieron sobre el pendiente, sin aprobarlo ni rebotarlo.',
+    inputSchema: { type: 'object', properties: { pendiente: pendienteParam }, required: ['pendiente'] },
+    annotations: { ...ESCRITURA, idempotentHint: true },
+  },
+  {
+    name: 'rebotar_pendiente',
+    title: 'Rebotar un pendiente',
+    description: 'Devuelve un pendiente hecho a Haciendo porque le falta algo, con una nota para su responsable. No se puede rebotar lo propio.',
+    inputSchema: { type: 'object', properties: { pendiente: pendienteParam, nota: nota('Qué falta') }, required: ['pendiente'] },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'ver_archivo',
+    title: 'Ver una imagen o un archivo',
+    description: 'Muestra una imagen (adjunta o de la descripción) o lee un archivo de texto (código, CSV, Markdown, JSON…). Los PDF, videos, '
+      + 'otros archivos y lo muy grande vuelven como un enlace de descarga de 4 horas, con un comando curl para bajarlo sin pasar por la conversación. '
+      + 'Con modo "enlace" siempre da el enlace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        archivo: { type: 'string', description: 'El id de un archivo (de ver_pendiente) o la dirección de una imagen de la descripción (/api/pendientes/imagenes/…).' },
+        modo: { type: 'string', enum: ['ver', 'enlace'], description: 'ver (por defecto): la imagen o el texto aquí mismo. enlace: solo el enlace de descarga.' },
+        max_caracteres: { type: 'integer', minimum: 1000, maximum: 200000, description: 'De un archivo de texto, cuántos caracteres traer (20000 si no se dice).' },
+      },
+      required: ['archivo'],
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'adjuntar_desde_url',
+    title: 'Adjuntar un archivo desde una dirección',
+    description: 'El servidor descarga un archivo de internet (hasta 50 MB) y lo adjunta al pendiente, a su chat (con un mensaje) o, si es una imagen, '
+      + 'al final de su descripción. El contenido no pasa por la conversación. En ChatGPT sirve también para un archivo que el usuario adjuntó.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        url: { type: 'string', description: 'Dirección http(s) pública del archivo.' },
+        archivo: {
+          type: 'object',
+          description: 'Un archivo que el usuario adjuntó en ChatGPT (en vez de url).',
+          properties: { download_url: { type: 'string' }, file_id: { type: 'string' } },
+        },
+        nombre: { type: 'string', description: 'Nombre con que se guarda (si no, el de la dirección).' },
+        donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes, hasta 8 MB).' },
+        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+      },
+      required: ['pendiente'],
+    },
+    annotations: { ...ESCRITURA, openWorldHint: true },
+    _meta: { 'openai/fileParams': ['archivo'] },
+  },
+  {
+    name: 'preparar_subida',
+    title: 'Preparar la subida de un archivo local',
+    description: 'Para subir un archivo del computador sin pasarlo por la conversación (por ejemplo desde Claude Code): devuelve un enlace de un solo uso '
+      + 'y un comando bash con curl que lo sube por partes (hasta 500 MB; una imagen para la descripción, hasta 8 MB). Reemplaza RUTA_DEL_ARCHIVO y '
+      + 'ejecútalo en la terminal: la última respuesta dice "listo": true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        nombre: { type: 'string', description: 'Nombre del archivo con su extensión (informe.pdf).' },
+        donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes).' },
+        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+      },
+      required: ['pendiente', 'nombre'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'actividad_reciente',
+    title: 'Actividad reciente',
+    description: 'El historial reciente del tablero: quién creó, movió, asignó, comentó o aprobó qué, lo más nuevo primero.',
+    inputSchema: {
+      type: 'object',
+      properties: { limite: { type: 'integer', minimum: 1, maximum: 100, description: 'Cuántas entradas (30 si no se dice).' } },
+    },
+    annotations: LECTURA,
+  },
+];
+
+// Las herramientas, sobre `api(method, ruta, body)`: el API de Pendientes como la persona conectada.
+function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario }) {
+  const enlace = (id) => `${urlTablero}?p=${id}`;
+  let cache;
+  async function catalogo() {
+    cache ??= await Promise.all([api('GET', '/perfiles'), api('GET', '/proyectos'), api('GET', '/organizaciones'), api('GET', '/etiquetas')])
+      .then(([{ perfiles }, { proyectos }, { organizaciones }, { etiquetas }]) => ({ perfiles, proyectos, organizaciones, etiquetas }));
+    return cache;
+  }
+  const nombreDe = (cat, id) => (id ? cat.perfiles.find((p) => p.id === id)?.nombre ?? id : null);
+  const proyectoEtiqueta = (cat, id) => {
+    const proyecto = cat.proyectos.find((p) => p.id === id);
+    if (!proyecto) return null;
+    const organizacion = cat.organizaciones.find((o) => o.id === proyecto.organizacion_id);
+    return organizacion ? `${organizacion.nombre} / ${proyecto.nombre}` : proyecto.nombre;
+  };
+
+  function perfilDe(cat, valor) {
+    const buscado = normal(valor);
+    if (['yo', 'mi', 'me'].includes(buscado)) {
+      if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no es un perfil: indica el nombre.');
+      return yo;
+    }
+    if (['', 'nadie', 'ninguno', 'sin asignar'].includes(buscado)) return null;
+    const perfil = cat.perfiles.find((p) => p.id === valor || normal(p.nombre) === buscado || (p.correo && normal(p.correo) === buscado));
+    if (!perfil) throw new ErrorDeHerramienta(`No hay un perfil "${valor}". Perfiles: ${cat.perfiles.map((p) => p.nombre).join(', ')}.`);
+    return perfil.id;
+  }
+  function proyectoDe(cat, valor) {
+    const buscado = normal(valor);
+    if (['', 'ninguno', 'sin proyecto'].includes(buscado)) return null;
+    const opciones = cat.proyectos.filter((p) => p.id === valor || normal(p.nombre) === buscado || normal(proyectoEtiqueta(cat, p.id)) === buscado);
+    if (opciones.length === 1) return opciones[0].id;
+    if (opciones.length > 1) {
+      throw new ErrorDeHerramienta(`Hay varios proyectos "${valor}": ${opciones.map((p) => proyectoEtiqueta(cat, p.id)).join('; ')}. Indica "Organización / Proyecto".`);
+    }
+    throw new ErrorDeHerramienta(`No hay un proyecto "${valor}". Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
+  }
+  function etiquetaDe(cat, valor) {
+    const etiqueta = cat.etiquetas.find((e) => e.id === valor || normal(e.nombre) === normal(valor));
+    if (!etiqueta) throw new ErrorDeHerramienta(`No hay una etiqueta "${valor}". Etiquetas: ${cat.etiquetas.map((e) => e.nombre).join(', ') || 'ninguna'}.`);
+    return etiqueta.id;
+  }
+
+  async function idDePendiente(valor) {
+    const texto = String(valor ?? '').trim();
+    if (ES_UUID.test(texto)) return texto;
+    const numero = texto.match(/^#?(\d+)$/)?.[1];
+    if (!numero) throw new ErrorDeHerramienta('Indica el pendiente por su número (#12) o su id.');
+    const { pendientes } = await api('GET', '');
+    const encontrado = pendientes.find((p) => p.numero === Number(numero));
+    if (!encontrado) throw new ErrorDeHerramienta(`No encontré el pendiente #${numero} (o no lo puedes ver).`);
+    return encontrado.id;
+  }
+
+  // Lo de un pendiente con nombres en vez de ids.
+  function resumen(cat, p) {
+    return {
+      numero: p.numero,
+      id: p.id,
+      titulo: p.texto,
+      estado: p.estado,
+      responsable: nombreDe(cat, p.perfil_id),
+      proyecto: proyectoEtiqueta(cat, p.proyecto_id),
+      tipo: p.tipo,
+      etiquetas: p.etiquetas.map((id) => cat.etiquetas.find((e) => e.id === id)?.nombre ?? id),
+      ...(p.resumen && { inicio_de_descripcion: p.resumen }),
+      ...(p.revisores.length > 0 && { revisores: p.revisores.map((id) => nombreDe(cat, id)) }),
+      ...(p.revisiones.length > 0 && { revision_pedida_a: p.revisiones.map((r) => nombreDe(cat, r.revisor_id)) }),
+      ...(p.aprobaciones.length > 0 && { aprobado_por: p.aprobaciones.map((id) => nombreDe(cat, id)) }),
+      ...(p.rebotado_en && { rebotado: { por: nombreDe(cat, p.rebotado_por), nota: p.rebote_nota, en: p.rebotado_en } }),
+      mensajes: p.num_comentarios,
+      archivos: p.num_archivos,
+      creado_por: nombreDe(cat, p.creado_por),
+      creado_en: p.creado_en,
+      actualizado_en: p.actualizado_en,
+      ...(p.hecho_en && { hecho_en: p.hecho_en }),
+      enlace: enlace(p.id),
+    };
+  }
+
+  // Los campos que se pueden poner al crear o actualizar, ya como los pide el API.
+  async function cambiosDe(args, { crear }) {
+    const cat = await catalogo();
+    const cambios = {};
+    if ('titulo' in args) cambios.texto = args.titulo;
+    if ('estado' in args) cambios.estado = args.estado;
+    if ('responsable' in args) cambios.perfil_id = perfilDe(cat, args.responsable);
+    if ('proyecto' in args) cambios.proyecto_id = proyectoDe(cat, args.proyecto);
+    if ('tipo' in args) cambios.tipo = args.tipo;
+    if ('etiquetas' in args) cambios.etiquetas = (args.etiquetas ?? []).map((e) => etiquetaDe(cat, e));
+    if ('revisores' in args) cambios.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
+    if (args.descripcion !== undefined) {
+      cambios.descripcion = String(args.descripcion).trim() ? textoADescripcion(args.descripcion, cat.perfiles) : null;
+      if (crear && cambios.descripcion === null) delete cambios.descripcion;
+    }
+    return { cat, cambios };
+  }
+
+  return {
+    async ver_contexto() {
+      const [{ usuario }, cat] = await Promise.all([api('GET', '/yo'), catalogo()]);
+      return {
+        yo: { perfil_id: usuario.perfil_id, nombre: usuario.nombre },
+        perfiles: cat.perfiles.map((p) => ({ id: p.id, nombre: p.nombre, ...(p.correo && { correo: p.correo }) })),
+        organizaciones: cat.organizaciones.map((o) => ({
+          id: o.id,
+          nombre: o.nombre,
+          compartida: o.compartida,
+          proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre })),
+        })),
+        proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),
+        etiquetas: cat.etiquetas.map((e) => ({ id: e.id, nombre: e.nombre })),
+        estados: { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' },
+        tipos: TIPOS,
+        tablero: urlTablero,
+      };
+    },
+
+    async mi_bandeja() {
+      if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene bandeja: conéctate con tu perfil.' };
+      const [{ pendientes }, avisos, cat] = await Promise.all([api('GET', ''), api('GET', '/notificaciones'), catalogo()]);
+      return {
+        mis_pendientes: pendientes.filter((p) => p.perfil_id === yo && p.estado !== 'hecho').map((p) => resumen(cat, p)),
+        me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === yo)).map((p) => resumen(cat, p)),
+        avisos_sin_leer: avisos.notificaciones.filter((n) => !n.leida).map(({ actividad: a }) => ({
+          de: a.autor, que: a.tipo, pendiente: a.texto_pendiente, pendiente_id: a.pendiente_id, datos: a.datos, en: a.creado_en,
+        })),
+      };
+    },
+
+    async listar_pendientes(args) {
+      const [{ pendientes }, cat] = await Promise.all([api('GET', ''), catalogo()]);
+      let lista = pendientes;
+      if (args.estado) lista = lista.filter((p) => p.estado === args.estado);
+      else if (!args.incluir_hechos) lista = lista.filter((p) => p.estado !== 'hecho');
+      if (args.responsable !== undefined) {
+        const perfil = perfilDe(cat, args.responsable);
+        lista = lista.filter((p) => p.perfil_id === perfil);
+      }
+      if (args.proyecto !== undefined) {
+        const proyecto = proyectoDe(cat, args.proyecto);
+        lista = lista.filter((p) => p.proyecto_id === proyecto);
+      }
+      if (args.etiqueta) {
+        const etiqueta = etiquetaDe(cat, args.etiqueta);
+        lista = lista.filter((p) => p.etiquetas.includes(etiqueta));
+      }
+      if (args.buscar?.trim()) {
+        const numero = args.buscar.trim().match(/^#(\d+)$/)?.[1];
+        const buscado = normal(args.buscar);
+        lista = numero ? lista.filter((p) => p.numero === Number(numero))
+          : lista.filter((p) => normal(p.texto).includes(buscado) || normal(p.resumen).includes(buscado) || String(p.numero) === buscado);
+      }
+      // Los hechos, del más reciente al más antiguo (como "Hechos anteriores"); el resto en el orden del tablero.
+      const orden = (p) => ESTADOS.indexOf(p.estado);
+      lista = lista.map((p, i) => ({ p, i })).sort((a, b) => orden(a.p) - orden(b.p)
+        || (a.p.estado === 'hecho' ? String(b.p.hecho_en).localeCompare(String(a.p.hecho_en)) : a.i - b.i)).map(({ p }) => p);
+      const limite = Math.min(Math.max(Number(args.limite) || 50, 1), MAX_LISTA);
+      return { total: lista.length, mostrados: Math.min(lista.length, limite), pendientes: lista.slice(0, limite).map((p) => resumen(cat, p)) };
+    },
+
+    async ver_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, { comentarios }, { archivos }, cat] = await Promise.all([
+        api('GET', `/${id}`), api('GET', `/${id}/comentarios`), api('GET', `/${id}/archivos`), catalogo(),
+      ]);
+      const cuantos = Math.min(Math.max(Number.isInteger(args.mensajes) ? args.mensajes : 30, 0), 200);
+      return {
+        ...resumen(cat, pendiente),
+        descripcion: descripcionATexto(pendiente.descripcion) || null,
+        chat: {
+          total: comentarios.length,
+          mensajes: (cuantos ? comentarios.slice(-cuantos) : []).map((c) => ({
+            id: c.id,
+            autor: c.autor,
+            texto: c.texto,
+            en: c.creado_en,
+            ...(c.respuesta_a && { responde_a: c.respuesta_a }),
+            ...(c.revision && { pedido_de_revision: true }),
+            ...(c.aprobacion && { aprobacion: true }),
+            ...(c.archivos?.length > 0 && { archivos: c.archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo })) }),
+          })),
+        },
+        archivos: archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo, bytes: a.tamano, de: a.autor, en: a.creado_en })),
+        ...(archivos.length > 0 || /!\[[^\]]*\]\(/.test(pendiente.descripcion ?? '') ? { nota: 'Para ver una imagen o leer un archivo: ver_archivo con su id o su dirección.' } : {}),
+      };
+    },
+
+    async crear_pendiente(args) {
+      const { cat, cambios } = await cambiosDe(args, { crear: true });
+      const { pendiente, eligiendo_tipo: eligiendoTipo } = await api('POST', '', cambios);
+      return { creado: resumen(cat, pendiente), ...(eligiendoTipo && { nota: 'La IA del equipo está eligiendo su tipo.' }) };
+    },
+
+    async actualizar_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      if (args.descripcion !== undefined && args.agregar_a_descripcion !== undefined) {
+        throw new ErrorDeHerramienta('Usa descripcion (reemplaza) o agregar_a_descripcion (agrega al final), no las dos.');
+      }
+      const { cat, cambios } = await cambiosDe(args, { crear: false });
+      if (args.agregar_a_descripcion?.trim()) {
+        const { pendiente: actual } = await api('GET', `/${id}`);
+        let antes = [];
+        try { antes = actual.descripcion ? JSON.parse(actual.descripcion) : []; } catch { antes = []; }
+        cambios.descripcion = JSON.stringify([...antes, ...JSON.parse(textoADescripcion(args.agregar_a_descripcion, cat.perfiles))]);
+      }
+      if (Object.keys(cambios).length === 0) throw new ErrorDeHerramienta('No indicaste nada que cambiar.');
+      const { pendiente } = await api('PATCH', `/${id}`, cambios);
+      return { actualizado: resumen(cat, pendiente) };
+    },
+
+    async comentar_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      const { comentario } = await api('POST', `/${id}/comentarios`, { texto: args.texto, ...(args.responde_a && { respuesta_a: args.responde_a }) });
+      return { mensaje: { id: comentario.id, autor: comentario.autor, texto: comentario.texto, en: comentario.creado_en }, enlace: enlace(id) };
+    },
+
+    async traspasar_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      const cat = await catalogo();
+      const perfil = perfilDe(cat, args.a);
+      if (!perfil) throw new ErrorDeHerramienta('Indica a quién se lo pasas.');
+      const { pendiente } = await api('POST', `/${id}/traspaso`, { perfil_id: perfil, nota: args.nota ?? null });
+      return { traspasado: resumen(cat, pendiente) };
+    },
+
+    async pedir_revision(args) {
+      const id = await idDePendiente(args.pendiente);
+      const cat = await catalogo();
+      const revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
+      const { pendiente } = await api('POST', `/${id}/revision`, { revisores, nota: args.nota ?? null });
+      return { revision_pedida: resumen(cat, pendiente) };
+    },
+
+    async aprobar_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, cat] = await Promise.all([api(args.quitar ? 'DELETE' : 'POST', `/${id}/aprobacion`), catalogo()]);
+      return { [args.quitar ? 'aprobacion_quitada' : 'aprobado']: resumen(cat, pendiente) };
+    },
+
+    async marcar_revisado(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, cat] = await Promise.all([api('POST', `/${id}/revisado`), catalogo()]);
+      return { revisado: resumen(cat, pendiente) };
+    },
+
+    async rebotar_pendiente(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, cat] = await Promise.all([api('POST', `/${id}/rebote`, { nota: args.nota ?? null }), catalogo()]);
+      return { rebotado: resumen(cat, pendiente) };
+    },
+
+    async ver_archivo(args) {
+      const texto = String(args.archivo ?? '').trim();
+      const imagenId = texto.match(/imagenes\/([0-9a-f-]{36})/)?.[1];
+      const archivoId = imagenId ? null : texto.match(/archivos\/([0-9a-f-]{36})/)?.[1] ?? (ES_UUID.test(texto) ? texto : null);
+      if (!imagenId && !archivoId) {
+        throw new ErrorDeHerramienta('Indica el archivo por su id (de ver_pendiente) o la dirección de una imagen de la descripción (/api/pendientes/imagenes/…).');
+      }
+      const respuesta = await api('GET', imagenId ? `/imagenes/${imagenId}` : `/archivos/${archivoId}`, undefined, { respuesta: true });
+      const tipo = (respuesta.headers.get('content-type') ?? 'application/octet-stream').split(';')[0];
+      const bytes = Number(respuesta.headers.get('content-length')) || null;
+      const disposicion = respuesta.headers.get('content-disposition') ?? '';
+      let nombre = imagenId ? `imagen-${imagenId.slice(0, 8)}` : 'archivo';
+      try { nombre = decodeURIComponent(disposicion.match(/filename\*=UTF-8''([^;]+)/i)?.[1] ?? nombre); } catch { /* se queda el de antes */ }
+      const datos = { nombre, tipo, bytes };
+
+      const conEnlace = async (nota) => {
+        await respuesta.body?.cancel();
+        if (!archivoId) throw new ErrorDeHerramienta('Esta imagen de la descripción es demasiado grande para mostrarla aquí; ábrela desde el tablero.');
+        const { url } = await api('GET', `/archivos/${archivoId}/enlace`);
+        const enlace = `${urlPublica}${url}`;
+        const comillas = (valor) => `'${valor.replace(/'/g, "'\\''")}'`;
+        return {
+          ...datos,
+          ...(nota && { nota }),
+          enlace,
+          vence: 'en 4 horas',
+          descargar: `curl -sSfL -o ${comillas(nombre)} ${comillas(`${enlace}&descargar`)}`,
+        };
+      };
+
+      if (args.modo === 'enlace') return conEnlace();
+      if (IMAGENES_VISIBLES.includes(tipo)) {
+        if (bytes && bytes > MAX_IMAGEN_VISIBLE) return conEnlace('Es una imagen de más de 5 MB: descárgala para verla.');
+        const contenido = Buffer.from(await respuesta.arrayBuffer());
+        return new Contenido([
+          { type: 'text', text: JSON.stringify(datos) },
+          { type: 'image', data: contenido.toString('base64'), mimeType: tipo },
+        ]);
+      }
+      const pareceTexto = tipo.startsWith('text/') || /^application\/(json|xml|javascript|x-yaml|yaml|sql)/.test(tipo)
+        || (tipo === 'application/octet-stream' && EXTENSIONES_DE_TEXTO.test(nombre));
+      if (!pareceTexto) return conEnlace(tipo === 'application/pdf' ? 'Es un PDF: descárgalo con el comando para leerlo (Claude Code lo lee desde el disco) o ábrelo con el enlace.' : null);
+      if (bytes && bytes > MAX_TEXTO_LEGIBLE) return conEnlace('Es un archivo de texto de más de 2 MB: descárgalo para leerlo entero.');
+      let contenido;
+      try {
+        contenido = new TextDecoder('utf-8', { fatal: true }).decode(await respuesta.arrayBuffer());
+      } catch {
+        return conEnlace('No es texto UTF-8: descárgalo para abrirlo.');
+      }
+      const maximo = Math.min(Math.max(Number(args.max_caracteres) || 20000, 1000), 200000);
+      return {
+        ...datos,
+        ...(contenido.length > maximo && { nota: `Muestra los primeros ${maximo} de ${contenido.length} caracteres; pide más con max_caracteres o descárgalo con modo "enlace".` }),
+        contenido: contenido.slice(0, maximo),
+      };
+    },
+
+    async adjuntar_desde_url(args) {
+      const id = await idDePendiente(args.pendiente);
+      const donde = args.donde ?? 'pendiente';
+      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const direccion = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : args.archivo?.download_url;
+      if (typeof direccion !== 'string' || !direccion) throw new ErrorDeHerramienta('Indica la dirección del archivo (url).');
+      const maximo = donde === 'descripcion' ? MAX_IMAGEN_DESCRIPCION : MAX_DESDE_URL;
+      let descargado;
+      try {
+        descargado = await traerExterno(direccion, { maximo });
+      } catch (error) {
+        const motivo = {
+          imagen_externa_invalida: 'la dirección no es válida, o es de una red interna',
+          imagen_externa_no_disponible: 'no respondió con el archivo',
+          imagen_externa_tardo: 'tardó demasiado',
+          archivo_muy_grande: `pesa más de ${maximo / 1024 / 1024} MB${donde === 'descripcion' ? '' : '; para algo más grande usa preparar_subida'}`,
+          archivo_vacio: 'está vacío',
+        }[error.message];
+        if (motivo) throw new ErrorDeHerramienta(`No se pudo traer el archivo: ${motivo}.`);
+        throw error;
+      }
+      const nombre = String(args.nombre ?? '').trim() || descargado.nombre;
+      const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido: descargado.contenido, tipo: descargado.tipo, mensaje: args.mensaje });
+      return { ...hecho, enlace: enlace(id) };
+    },
+
+    async preparar_subida(args) {
+      const id = await idDePendiente(args.pendiente);
+      const donde = args.donde ?? 'pendiente';
+      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const nombre = String(args.nombre ?? '').split(/[\\/]/).pop().trim();
+      if (!nombre) throw new ErrorDeHerramienta('Indica el nombre del archivo, con su extensión.');
+      const { url, vence_en: venceEn } = subidas.preparar(usuario, { pendienteId: id, donde, nombre, mensaje: args.mensaje ?? null });
+      return {
+        comando: comandoDeSubida(url),
+        instrucciones: 'Reemplaza RUTA_DEL_ARCHIVO por la ruta del archivo y ejecútalo en la terminal. Sube por partes de 8 MB; cada parte responde '
+          + 'con JSON y la última dice "listo": true. El enlace es de un solo uso.',
+        vence_en: venceEn,
+        pendiente: enlace(id),
+      };
+    },
+
+    async actividad_reciente(args) {
+      const limite = Math.min(Math.max(Number(args.limite) || 30, 1), 100);
+      const { actividad } = await api('GET', `/actividad?limite=${limite}`);
+      return {
+        actividad: actividad.map((a) => ({ quien: a.autor, que: a.tipo, pendiente: a.texto_pendiente, pendiente_id: a.pendiente_id, datos: a.datos, en: a.creado_en })),
+      };
+    },
+  };
+}
+
+// ---------- El protocolo ----------
+
+const respuesta = (id, result) => ({ jsonrpc: '2.0', id, result });
+const fallo = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+
+// Un mensaje JSON-RPC → su respuesta, o null si era una notificación (no lleva respuesta).
+// `api(method, ruta, body)` llama al API como la persona; si el API contesta con error, lanza un Error con status y codigo.
+export async function atenderMensaje(mensaje, contexto) {
+  if (!mensaje || typeof mensaje !== 'object' || mensaje.jsonrpc !== '2.0' || typeof mensaje.method !== 'string') {
+    return fallo(mensaje?.id, -32600, 'Invalid Request');
+  }
+  const { id, method, params = {} } = mensaje;
+  const esNotificacion = !('id' in mensaje);
+  if (esNotificacion) return null;
+
+  switch (method) {
+    case 'initialize': {
+      const pedida = params?.protocolVersion;
+      return respuesta(id, {
+        protocolVersion: VERSIONES_MCP.includes(pedida) ? pedida : VERSIONES_MCP[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'pendientes', title: 'Pendientes', version: '1.0.0' },
+        instructions: INSTRUCCIONES,
+      });
+    }
+    case 'ping':
+      return respuesta(id, {});
+    case 'tools/list':
+      return respuesta(id, { tools: HERRAMIENTAS });
+    case 'tools/call': {
+      const nombre = params?.name;
+      const herramientas = crearHerramientas(contexto);
+      if (!HERRAMIENTAS.some((h) => h.name === nombre)) return fallo(id, -32602, `Unknown tool: ${nombre}`);
+      const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+      try {
+        const resultado = await herramientas[nombre](args);
+        if (resultado instanceof Contenido) return respuesta(id, { content: resultado.partes, isError: false });
+        return respuesta(id, { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }], isError: false });
+      } catch (error) {
+        // Un error de la herramienta (un nombre que no existe, el API que dijo que no) se le cuenta al modelo para que
+        // corrija; uno inesperado se anota y va genérico.
+        const texto = error instanceof ErrorDeHerramienta ? error.message
+          : error.codigo ? `El API de Pendientes respondió ${error.status}: ${error.codigo}`
+            : (console.error(`MCP ${nombre}:`, error), 'Error interno al ejecutar la herramienta.');
+        return respuesta(id, { content: [{ type: 'text', text: texto }], isError: true });
+      }
+    }
+    default:
+      return fallo(id, -32601, `Method not found: ${method}`);
+  }
+}

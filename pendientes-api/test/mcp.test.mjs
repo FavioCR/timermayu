@@ -1,0 +1,455 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { createApp } from '../src/server.mjs';
+import { descripcionATexto, textoADescripcion } from '../src/mcp.mjs';
+import { redireccionValida } from '../src/oauth.mjs';
+
+const password = 'test-password';
+const basic = (usuario, contrasena) => `Basic ${Buffer.from(`${usuario}:${contrasena}`).toString('base64')}`;
+const equipo = basic('pendientes', password);
+const PUBLICA = 'https://pendientes.example.com';
+
+async function startServer(t, opciones = {}) {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'timermayu-mcp-test-'));
+  const server = createApp({ dataDir, authPassword: password, urlPublica: PUBLICA, urlTablero: `${PUBLICA}/pendientes/`, ...opciones });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (method, ruta, body, headers = { Authorization: equipo }) => {
+    const respuesta = await fetch(`${base}/api/pendientes${ruta}`, {
+      method, headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: respuesta.status, datos: await respuesta.json().catch(() => null) };
+  };
+  // Le pone contraseña a un perfil desde la cuenta del equipo.
+  const conContrasena = async (nombre) => {
+    const { datos } = await api('GET', '/perfiles');
+    const perfil = datos.perfiles.find((p) => p.nombre === nombre);
+    const contrasena = `clave-de-${nombre}`;
+    assert.equal((await api('PUT', `/perfiles/${perfil.id}/contrasena`, { contrasena })).status, 200);
+    return { perfil, contrasena, auth: basic(nombre, contrasena) };
+  };
+  let siguiente = 1;
+  const mcp = async (autorizacion, method, params, { notificacion = false } = {}) => fetch(`${base}/api/pendientes/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(autorizacion && { Authorization: autorizacion }) },
+    body: JSON.stringify({ jsonrpc: '2.0', method, ...(params && { params }), ...(!notificacion && { id: siguiente++ }) }),
+  });
+  // Llama a una herramienta y devuelve { error, datos } (datos: el JSON que devolvió, o el texto si fue un error).
+  const herramienta = async (autorizacion, name, args = {}) => {
+    const respuesta = await mcp(autorizacion, 'tools/call', { name, arguments: args });
+    assert.equal(respuesta.status, 200);
+    const { result } = await respuesta.json();
+    const texto = result.content[0].text;
+    return { error: result.isError, datos: result.isError ? texto : JSON.parse(texto), contenido: result.content };
+  };
+  return { base, api, conContrasena, mcp, herramienta };
+}
+
+test('la descripción va y vuelve entre Markdown y el documento del editor', () => {
+  const perfiles = [{ id: 'p1', nombre: 'Ana' }, { id: 'p2', nombre: 'Ana María' }];
+  const texto = [
+    '# Objetivo',
+    'Que **funcione** con _cuidado_ y `código`, ver [la guía](https://ejemplo.com). Avísale a @Ana María y a @ana.',
+    '- uno',
+    '  - uno punto uno',
+    '- [x] hecho',
+    '- [ ] por hacer',
+    '1. primero',
+    '2. segundo',
+    '```js',
+    'const a = 1;',
+    '```',
+  ].join('\n');
+  const bloques = JSON.parse(textoADescripcion(texto, perfiles));
+  assert.equal(bloques[0].type, 'heading');
+  assert.equal(bloques[0].props.level, 1);
+  const parrafo = bloques[1].content;
+  assert.deepEqual(parrafo.filter((p) => p.type === 'mencion').map((p) => p.props.id), ['p2', 'p1']);
+  assert.ok(parrafo.some((p) => p.type === 'link' && p.href === 'https://ejemplo.com'));
+  assert.ok(parrafo.some((p) => p.styles?.bold && p.text === 'funcione'));
+  assert.equal(bloques[2].type, 'bulletListItem');
+  assert.equal(bloques[2].children[0].content[0].text, 'uno punto uno');
+  assert.deepEqual(bloques.filter((b) => b.type === 'checkListItem').map((b) => b.props.checked), [true, false]);
+  assert.equal(bloques.at(-1).type, 'codeBlock');
+  assert.ok(bloques.every((b) => typeof b.id === 'string'));
+  // Y de vuelta, igual (salvo la mención en minúsculas, que queda con el nombre del perfil).
+  assert.equal(descripcionATexto(JSON.stringify(bloques)), texto.replace('@ana.', '@Ana.'));
+  assert.equal(descripcionATexto(null), '');
+  assert.equal(descripcionATexto('no es json'), '');
+});
+
+test('solo se aceptan redirecciones https, o http a la propia máquina', () => {
+  assert.ok(redireccionValida('https://chatgpt.com/connector_platform_oauth_redirect'));
+  assert.ok(redireccionValida('http://localhost:33418/callback'));
+  assert.ok(redireccionValida('http://127.0.0.1:5000/cb'));
+  assert.ok(!redireccionValida('http://ejemplo.com/cb'));
+  assert.ok(!redireccionValida('javascript:alert(1)'));
+  assert.ok(!redireccionValida('https://ejemplo.com/cb#x'));
+  assert.ok(!redireccionValida(42));
+});
+
+test('el MCP pide credenciales y dice dónde conseguirlas', async (t) => {
+  const { base, mcp } = await startServer(t);
+  const sin = await mcp(null, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } });
+  assert.equal(sin.status, 401);
+  assert.equal(sin.headers.get('www-authenticate'), `Bearer resource_metadata="${PUBLICA}/api/pendientes/.well-known/oauth-protected-resource"`);
+  assert.equal((await mcp('Bearer token-que-no-existe', 'ping')).status, 401);
+  assert.equal((await mcp(basic('pendientes', 'otra'), 'ping')).status, 401);
+
+  // Los metadatos, bajo /api/pendientes y en la raíz (como los buscan los clientes).
+  for (const ruta of ['/api/pendientes/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/api/pendientes/mcp']) {
+    const recurso = await (await fetch(`${base}${ruta}`)).json();
+    assert.equal(recurso.resource, `${PUBLICA}/api/pendientes/mcp`);
+    assert.deepEqual(recurso.authorization_servers, [`${PUBLICA}/api/pendientes`]);
+  }
+  for (const ruta of ['/api/pendientes/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/api/pendientes']) {
+    const servidor = await (await fetch(`${base}${ruta}`)).json();
+    assert.equal(servidor.issuer, `${PUBLICA}/api/pendientes`);
+    assert.equal(servidor.token_endpoint, `${PUBLICA}/api/pendientes/oauth/token`);
+    assert.equal(servidor.registration_endpoint, `${PUBLICA}/api/pendientes/oauth/registro`);
+    assert.deepEqual(servidor.code_challenge_methods_supported, ['S256']);
+  }
+  // Sin flujo por GET.
+  assert.equal((await fetch(`${base}/api/pendientes/mcp`, { headers: { Authorization: equipo } })).status, 405);
+});
+
+test('las llamadas internas del MCP no se pueden hacer desde afuera', async (t) => {
+  const { base } = await startServer(t);
+  const respuesta = await fetch(`${base}/api/pendientes`, { headers: { 'X-Interno': 'a'.repeat(64), 'X-Interno-Perfil': '' } });
+  assert.equal(respuesta.status, 401);
+});
+
+test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la persona', async (t) => {
+  const { api, conContrasena, mcp, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const favio = await conContrasena('Favio');
+
+  const inicio = await mcp(diego.auth, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prueba', version: '1' } });
+  assert.equal(inicio.status, 200);
+  const { result } = await inicio.json();
+  assert.equal(result.protocolVersion, '2025-06-18');
+  assert.equal(result.serverInfo.name, 'pendientes');
+  assert.ok(result.capabilities.tools);
+  // Una versión que no conoce: contesta con la última.
+  const otra = await (await mcp(diego.auth, 'initialize', { protocolVersion: '1999-01-01' })).json();
+  assert.equal(otra.result.protocolVersion, '2025-11-25');
+
+  const notificacion = await mcp(diego.auth, 'notifications/initialized', undefined, { notificacion: true });
+  assert.equal(notificacion.status, 202);
+  assert.equal((await (await mcp(diego.auth, 'ping')).json()).result.constructor, Object);
+  assert.equal((await (await mcp(diego.auth, 'no/existe')).json()).error.code, -32601);
+
+  const { result: { tools } } = await (await mcp(diego.auth, 'tools/list')).json();
+  const nombres = tools.map((h) => h.name);
+  for (const nombre of ['ver_contexto', 'mi_bandeja', 'listar_pendientes', 'ver_pendiente', 'crear_pendiente', 'actualizar_pendiente', 'comentar_pendiente']) {
+    assert.ok(nombres.includes(nombre), nombre);
+  }
+  assert.ok(!nombres.some((n) => n.includes('borrar')));
+  assert.ok(tools.every((h) => h.inputSchema.type === 'object' && typeof h.annotations.readOnlyHint === 'boolean'));
+
+  const contexto = await herramienta(diego.auth, 'ver_contexto');
+  assert.equal(contexto.datos.yo.nombre, 'Diego');
+  assert.deepEqual(contexto.datos.perfiles.map((p) => p.nombre).sort(), ['Diego', 'Favio', 'Junior']);
+
+  const { datos: { proyecto } } = await api('POST', '/proyectos', { nombre: 'Web' });
+  assert.ok(proyecto);
+  await api('POST', '/etiquetas', { nombre: 'Urgente' });
+
+  const creado = await herramienta(diego.auth, 'crear_pendiente', {
+    titulo: 'Arreglar el login',
+    descripcion: '## Pasos\n- reproducir\n- arreglar\n\nRevisa esto @Favio',
+    responsable: 'yo',
+    proyecto: 'web',
+    tipo: 'fix',
+    etiquetas: ['urgente'],
+    revisores: ['Favio'],
+  });
+  assert.equal(creado.error, false);
+  const nuevo = creado.datos.creado;
+  assert.equal(nuevo.titulo, 'Arreglar el login');
+  assert.equal(nuevo.responsable, 'Diego');
+  assert.equal(nuevo.proyecto, 'Web');
+  assert.equal(nuevo.tipo, 'fix');
+  assert.deepEqual(nuevo.etiquetas, ['Urgente']);
+  assert.deepEqual(nuevo.revisores, ['Favio']);
+  assert.equal(nuevo.creado_por, 'Diego');
+  assert.equal(nuevo.enlace, `${PUBLICA}/pendientes/?p=${nuevo.id}`);
+
+  // Quedó a nombre de Diego en el historial, y la mención le avisó a Favio.
+  const { datos: { actividad } } = await api('GET', `/${nuevo.id}/actividad`, undefined, { Authorization: diego.auth });
+  assert.ok(actividad.some((a) => a.tipo === 'creado' && a.autor === 'Diego'));
+  const { datos: avisosFavio } = await api('GET', '/notificaciones', undefined, { Authorization: favio.auth });
+  assert.ok(avisosFavio.notificaciones.some((n) => n.actividad.pendiente_id === nuevo.id));
+
+  const lista = await herramienta(diego.auth, 'listar_pendientes', { responsable: 'Diego' });
+  assert.equal(lista.datos.total, 1);
+  assert.equal((await herramienta(diego.auth, 'listar_pendientes', { buscar: `#${nuevo.numero}` })).datos.pendientes[0].id, nuevo.id);
+  assert.equal((await herramienta(diego.auth, 'listar_pendientes', { buscar: 'LOGIN' })).datos.total, 1);
+  assert.equal((await herramienta(diego.auth, 'listar_pendientes', { responsable: 'nadie' })).datos.total, 0);
+
+  const visto = await herramienta(diego.auth, 'ver_pendiente', { pendiente: `#${nuevo.numero}` });
+  assert.equal(visto.datos.descripcion, '## Pasos\n- reproducir\n- arreglar\nRevisa esto @Favio');
+
+  const comentado = await herramienta(diego.auth, 'comentar_pendiente', { pendiente: String(nuevo.numero), texto: 'Ya casi @Favio' });
+  assert.equal(comentado.datos.mensaje.autor, 'Diego');
+
+  const agregado = await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: nuevo.id, agregar_a_descripcion: '- [ ] probar en el celular' });
+  assert.equal(agregado.error, false);
+  const conAgregado = await herramienta(diego.auth, 'ver_pendiente', { pendiente: nuevo.id });
+  assert.match(conAgregado.datos.descripcion, /- arreglar\nRevisa esto @Favio\n- \[ \] probar en el celular$/);
+  assert.equal(conAgregado.datos.chat.mensajes.at(-1).texto, 'Ya casi @Favio');
+
+  // A Hecho: se le pide la revisión a Favio, que la ve en su bandeja y lo aprueba.
+  const hecho = await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: nuevo.id, estado: 'hecho' });
+  assert.equal(hecho.datos.actualizado.estado, 'hecho');
+  assert.deepEqual(hecho.datos.actualizado.revision_pedida_a, ['Favio']);
+  const bandeja = await herramienta(favio.auth, 'mi_bandeja');
+  assert.deepEqual(bandeja.datos.me_piden_revisar.map((p) => p.id), [nuevo.id]);
+  const aprobado = await herramienta(favio.auth, 'aprobar_pendiente', { pendiente: nuevo.id });
+  assert.deepEqual(aprobado.datos.aprobado.aprobado_por, ['Favio']);
+  assert.equal((await herramienta(diego.auth, 'listar_pendientes', {})).datos.total, 0);
+  assert.equal((await herramienta(diego.auth, 'listar_pendientes', { incluir_hechos: true })).datos.total, 1);
+
+  // Rebotarlo lo devuelve a Haciendo; traspasarlo cambia el responsable.
+  const rebotado = await herramienta(favio.auth, 'rebotar_pendiente', { pendiente: nuevo.id, nota: 'Falta el celular' });
+  assert.equal(rebotado.datos.rebotado.estado, 'haciendo');
+  const traspasado = await herramienta(diego.auth, 'traspasar_pendiente', { pendiente: nuevo.id, a: 'junior', nota: 'Te toca' });
+  assert.equal(traspasado.datos.traspasado.responsable, 'Junior');
+
+  // Los errores vuelven como texto para que el modelo corrija.
+  const sinProyecto = await herramienta(diego.auth, 'crear_pendiente', { titulo: 'X', proyecto: 'No existe' });
+  assert.equal(sinProyecto.error, true);
+  assert.match(sinProyecto.datos, /No hay un proyecto "No existe"\. Proyectos: Web/);
+  const sinPendiente = await herramienta(diego.auth, 'ver_pendiente', { pendiente: '#9999' });
+  assert.match(sinPendiente.datos, /No encontré el pendiente #9999/);
+  const invalido = await herramienta(diego.auth, 'crear_pendiente', { titulo: '' });
+  assert.match(invalido.datos, /422: texto_invalido/);
+  const desconocida = await (await mcp(diego.auth, 'tools/call', { name: 'borrar_todo', arguments: {} })).json();
+  assert.equal(desconocida.error.code, -32602);
+
+  const actividadReciente = await herramienta(diego.auth, 'actividad_reciente', { limite: 5 });
+  assert.equal(actividadReciente.datos.actividad.length, 5);
+});
+
+test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PKCE, renovación y revocación', async (t) => {
+  const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect';
+  const post = (ruta, cuerpo, tipo = 'form') => fetch(`${base}/api/pendientes/oauth/${ruta}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': tipo === 'json' ? 'application/json' : 'application/x-www-form-urlencoded' },
+    body: tipo === 'json' ? JSON.stringify(cuerpo) : new URLSearchParams(cuerpo),
+  });
+
+  // Registro dinámico: solo clientes públicos con redirecciones https (o localhost).
+  assert.equal((await post('registro', { redirect_uris: ['http://malo.com/cb'] }, 'json')).status, 400);
+  assert.equal((await post('registro', { redirect_uris: [redirect], token_endpoint_auth_method: 'client_secret_basic' }, 'json')).status, 400);
+  const registro = await post('registro', { redirect_uris: [redirect], client_name: 'ChatGPT', token_endpoint_auth_method: 'none' }, 'json');
+  assert.equal(registro.status, 201);
+  const { client_id: clientId } = await registro.json();
+
+  const verificador = randomBytes(48).toString('base64url');
+  const reto = createHash('sha256').update(verificador).digest('base64url');
+  const pedido = {
+    response_type: 'code', client_id: clientId, redirect_uri: redirect, code_challenge: reto, code_challenge_method: 'S256',
+    state: 'estado-123', resource: `${PUBLICA}/api/pendientes/mcp`, scope: 'pendientes',
+  };
+
+  // La página de acceso dice qué app es; una redirección que no registró no se usa nunca.
+  const pagina = await fetch(`${base}/api/pendientes/oauth/autorizar?${new URLSearchParams(pedido)}`);
+  assert.equal(pagina.status, 200);
+  assert.equal(pagina.headers.get('x-frame-options'), 'DENY');
+  const html = await pagina.text();
+  assert.match(html, /ChatGPT/);
+  assert.match(html, /chatgpt\.com/);
+  const ajena = await fetch(`${base}/api/pendientes/oauth/autorizar?${new URLSearchParams({ ...pedido, redirect_uri: 'https://malo.com/cb' })}`, { redirect: 'manual' });
+  assert.equal(ajena.status, 400);
+  const sinPkce = await fetch(`${base}/api/pendientes/oauth/autorizar?${new URLSearchParams({ ...pedido, code_challenge_method: 'plain' })}`, { redirect: 'manual' });
+  assert.equal(sinPkce.status, 303);
+  assert.equal(new URL(sinPkce.headers.get('location')).searchParams.get('error'), 'invalid_request');
+
+  // Contraseña equivocada, cuenta del equipo, y por fin la buena.
+  assert.equal((await post('autorizar', { ...pedido, usuario: 'Diego', contrasena: 'mala' })).status, 401);
+  assert.equal((await post('autorizar', { ...pedido, usuario: 'pendientes', contrasena: password })).status, 403);
+  const permitido = await post('autorizar', { ...pedido, usuario: 'diego', contrasena: diego.contrasena });
+  assert.equal(permitido.status, 303);
+  const vuelta = new URL(permitido.headers.get('location'));
+  assert.equal(vuelta.origin + vuelta.pathname, redirect);
+  assert.equal(vuelta.searchParams.get('state'), 'estado-123');
+  assert.equal(vuelta.searchParams.get('iss'), `${PUBLICA}/api/pendientes`);
+  const codigo = vuelta.searchParams.get('code');
+
+  // El código solo con el verificador correcto, y una sola vez.
+  assert.equal((await post('token', { grant_type: 'authorization_code', code: codigo, client_id: clientId, redirect_uri: redirect, code_verifier: 'x'.repeat(43) })).status, 400);
+  const otroCodigo = new URL((await post('autorizar', { ...pedido, usuario: 'Diego', contrasena: diego.contrasena })).headers.get('location')).searchParams.get('code');
+  const token = await post('token', { grant_type: 'authorization_code', code: otroCodigo, client_id: clientId, redirect_uri: redirect, code_verifier: verificador });
+  assert.equal(token.status, 200);
+  const tokens = await token.json();
+  assert.equal(tokens.token_type, 'Bearer');
+  assert.equal(tokens.expires_in, 3600);
+  assert.equal((await post('token', { grant_type: 'authorization_code', code: otroCodigo, client_id: clientId, code_verifier: verificador })).status, 400);
+
+  // Con el token, el MCP es Diego.
+  const bearer = `Bearer ${tokens.access_token}`;
+  assert.equal((await herramienta(bearer, 'ver_contexto')).datos.yo.nombre, 'Diego');
+  // El token del MCP no sirve para el resto del API.
+  assert.equal((await api('GET', '', undefined, { Authorization: bearer })).status, 401);
+
+  // Renovar da tokens nuevos y gasta el de renovación.
+  const renovado = await post('token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId });
+  assert.equal(renovado.status, 200);
+  const nuevos = await renovado.json();
+  assert.notEqual(nuevos.access_token, tokens.access_token);
+  assert.equal((await post('token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId })).status, 400);
+  assert.equal((await herramienta(`Bearer ${nuevos.access_token}`, 'ver_contexto')).datos.yo.nombre, 'Diego');
+
+  // Cambiar la contraseña desconecta la app.
+  assert.equal((await api('PUT', `/perfiles/${diego.perfil.id}/contrasena`, { contrasena: 'otra-clave-nueva' }, { Authorization: diego.auth })).status, 200);
+  assert.equal((await mcp(`Bearer ${nuevos.access_token}`, 'ping')).status, 401);
+  assert.equal((await post('token', { grant_type: 'refresh_token', refresh_token: nuevos.refresh_token, client_id: clientId })).status, 400);
+});
+
+// Un sitio "de internet" con archivos para adjuntar.
+async function startSitio(t, archivos) {
+  const server = http.createServer((req, res) => {
+    const archivo = archivos[req.url];
+    if (!archivo) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': archivo.tipo ?? 'application/octet-stream', ...archivo.headers });
+    return res.end(archivo.contenido);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
+const GRANDE = Buffer.alloc(9 * 1024 * 1024, 7); // más de una parte de 8 MB
+
+test('el MCP adjunta desde una dirección y deja ver imágenes y archivos, sin pasar el contenido por el modelo', async (t) => {
+  const sitio = await startSitio(t, {
+    '/captura.png': { contenido: PNG, tipo: 'image/png' },
+    '/docs/notas.md': { contenido: Buffer.from('# Notas\nTodo bien ✅\n'), tipo: 'text/markdown' },
+    '/descarga': { contenido: GRANDE, headers: { 'Content-Disposition': "attachment; filename*=UTF-8''video%20largo.bin" } },
+  });
+  const { base, herramienta } = await startServer(t, { imagenesDeRedesInternas: true });
+  const { herramienta: sinRedesInternas } = await startServer(t);
+  const crear = async (h, auth) => (await h(auth, 'crear_pendiente', { titulo: 'Con archivos', tipo: null })).datos.creado;
+  const pendiente = await crear(herramienta, equipo);
+
+  // Un archivo de texto a la lista del pendiente; se lee con ver_archivo.
+  const md = await herramienta(equipo, 'adjuntar_desde_url', { pendiente: `#${pendiente.numero}`, url: `${sitio}/docs/notas.md` });
+  assert.equal(md.error, false, md.datos);
+  assert.equal(md.datos.archivo.nombre, 'notas.md');
+  assert.equal(md.datos.en, 'archivos del pendiente');
+  const leido = await herramienta(equipo, 'ver_archivo', { archivo: md.datos.archivo.id });
+  assert.equal(leido.datos.contenido, '# Notas\nTodo bien ✅\n');
+  assert.equal(leido.datos.nombre, 'notas.md');
+
+  // Uno grande (va en dos partes), con el nombre que dice el servidor.
+  const grande = await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/descarga` });
+  assert.equal(grande.error, false, grande.datos);
+  assert.equal(grande.datos.archivo.nombre, 'video largo.bin');
+  assert.equal(grande.datos.archivo.bytes, GRANDE.length);
+  // No se puede mostrar: vuelve un enlace firmado que descarga sin contraseña.
+  const enlace = await herramienta(equipo, 'ver_archivo', { archivo: grande.datos.archivo.id });
+  assert.ok(enlace.datos.enlace.startsWith(`${PUBLICA}/api/pendientes/archivos/${grande.datos.archivo.id}?t=`));
+  assert.match(enlace.datos.descargar, /^curl -sSfL -o 'video largo\.bin' '/);
+  const bajado = await fetch(enlace.datos.enlace.replace(PUBLICA, base));
+  assert.equal(bajado.status, 200);
+  assert.ok(Buffer.from(await bajado.arrayBuffer()).equals(GRANDE));
+
+  // Una imagen al final de la descripción, que el modelo puede ver.
+  const enDescripcion = await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/captura.png`, donde: 'descripcion' });
+  assert.equal(enDescripcion.error, false, enDescripcion.datos);
+  const conImagen = await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id });
+  const direccion = conImagen.datos.descripcion.match(/!\[captura\.png\]\((\/api\/pendientes\/imagenes\/[0-9a-f-]{36})\)/)?.[1];
+  assert.ok(direccion, conImagen.datos.descripcion);
+  const vista = await herramienta(equipo, 'ver_archivo', { archivo: direccion });
+  const imagen = vista.contenido.find((parte) => parte.type === 'image');
+  assert.equal(imagen.mimeType, 'image/png');
+  assert.ok(Buffer.from(imagen.data, 'base64').equals(PNG));
+  // En la descripción solo van imágenes.
+  const noImagen = await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/docs/notas.md`, donde: 'descripcion' });
+  assert.match(noImagen.datos, /solo van imágenes/);
+
+  // Al chat, en un mensaje; y un archivo adjuntado en ChatGPT llega como { download_url }.
+  const alChat = await herramienta(equipo, 'adjuntar_desde_url', {
+    pendiente: pendiente.id, archivo: { download_url: `${sitio}/captura.png`, file_id: 'file_1' }, donde: 'chat', mensaje: 'Mira esto',
+  });
+  assert.equal(alChat.datos.en, 'chat');
+  const chat = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos.chat.mensajes;
+  assert.equal(chat.at(-1).texto, 'Mira esto');
+  assert.deepEqual(chat.at(-1).archivos.map((a) => a.nombre), ['captura.png']);
+
+  // Responder a un mensaje.
+  const respuesta = await herramienta(equipo, 'comentar_pendiente', { pendiente: pendiente.id, texto: 'Visto', responde_a: chat.at(-1).id });
+  assert.equal(respuesta.error, false, respuesta.datos);
+  assert.equal((await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos.chat.mensajes.at(-1).responde_a, chat.at(-1).id);
+
+  // Sin el permiso de las pruebas, nunca descarga de la propia máquina ni de redes internas.
+  const otro = await crear(sinRedesInternas, equipo);
+  const interna = await sinRedesInternas(equipo, 'adjuntar_desde_url', { pendiente: otro.id, url: `${sitio}/captura.png` });
+  assert.match(interna.datos, /red interna/);
+});
+
+test('preparar_subida da un enlace de un solo uso y un comando que sube un archivo local por partes', async (t) => {
+  const { base, conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Subir cosas', tipo: null })).datos.creado;
+  const preparar = async (args) => (await herramienta(diego.auth, 'preparar_subida', { pendiente: pendiente.id, ...args })).datos;
+  const subirParte = (url, parte, { tamano, desde }) => fetch(url.replace(PUBLICA, base), {
+    method: 'PUT', headers: { 'X-Tamano': String(tamano), 'X-Desde': String(desde) }, body: parte,
+  });
+
+  // Por partes, a mano: en orden, y el enlace se gasta al terminar.
+  const subida = await preparar({ nombre: 'carpeta/datos.bin', donde: 'chat', mensaje: 'Los datos' });
+  assert.match(subida.comando, /^f='RUTA_DEL_ARCHIVO'/);
+  const url = subida.comando.match(/'(https:\/\/[^']+)'/)[1];
+  const parte = 8 * 1024 * 1024;
+  assert.equal((await subirParte(url, GRANDE.subarray(parte), { tamano: GRANDE.length, desde: parte })).status, 409);
+  const primera = await (await subirParte(url, GRANDE.subarray(0, parte), { tamano: GRANDE.length, desde: 0 })).json();
+  assert.deepEqual(primera, { listo: false, recibido: parte, tamano: GRANDE.length });
+  const ultima = await (await subirParte(url, GRANDE.subarray(parte), { tamano: GRANDE.length, desde: parte })).json();
+  assert.equal(ultima.listo, true);
+  assert.equal(ultima.archivo.nombre, 'datos.bin');
+  assert.equal(ultima.en, 'chat');
+  assert.equal((await subirParte(url, PNG, { tamano: PNG.length, desde: 0 })).status, 404);
+  const visto = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos;
+  assert.equal(visto.chat.mensajes.at(-1).texto, 'Los datos');
+  assert.equal(visto.chat.mensajes.at(-1).autor, 'Diego');
+
+  // Una imagen para la descripción, entera.
+  const imagen = await preparar({ nombre: 'pantalla.png', donde: 'descripcion' });
+  const urlImagen = imagen.comando.match(/'(https:\/\/[^']+)'/)[1];
+  const lista = await (await subirParte(urlImagen, PNG, { tamano: PNG.length, desde: 0 })).json();
+  assert.equal(lista.listo, true);
+  assert.match((await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.descripcion, /!\[pantalla\.png\]\(\/api\/pendientes\/imagenes\//);
+
+  // Un enlace que no existe.
+  assert.equal((await fetch(`${base}/api/pendientes/subidas/${'x'.repeat(43)}`, { method: 'PUT', body: 'hola', headers: { 'X-Tamano': '4' } })).status, 404);
+
+  // El comando de verdad, si hay bash y curl (en la imagen alpine del despliegue no hay).
+  const run = promisify(execFile);
+  const hay = await run('sh', ['-c', 'command -v bash && command -v curl']).then(() => true, () => false);
+  if (!hay) return t.diagnostic('sin bash o curl: no se prueba el comando');
+  const archivo = path.join(await mkdtemp(path.join(tmpdir(), 'timermayu-mcp-subida-')), 'grande.bin');
+  await writeFile(archivo, GRANDE);
+  const conComando = await preparar({ nombre: 'grande.bin' });
+  const comando = conComando.comando.replace('RUTA_DEL_ARCHIVO', archivo).replace(PUBLICA, base);
+  const { stdout } = await run('bash', ['-c', comando], { maxBuffer: 1024 * 1024 });
+  const respuestas = stdout.trim().split('\n').map((linea) => JSON.parse(linea));
+  assert.equal(respuestas.length, 2);
+  assert.equal(respuestas.at(-1).listo, true);
+  assert.equal(respuestas.at(-1).archivo.bytes, GRANDE.length);
+  const archivos = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.archivos;
+  assert.ok(archivos.some((a) => a.nombre === 'grande.bin' && a.bytes === GRANDE.length));
+});

@@ -26,6 +26,9 @@ import {
   PROVEEDORES_IA,
 } from './ia.mjs';
 import { armarResumen, crearCorreo } from './correo.mjs';
+import { crearSubidas, SUBIDA_PATH } from './adjuntos.mjs';
+import { atenderMensaje } from './mcp.mjs';
+import { crearOAuth } from './oauth.mjs';
 
 // Alcanza para el orden completo del tablero (hasta 5000 pendientes de ~60 bytes cada uno).
 const MAX_BODY_BYTES = 512 * 1024;
@@ -148,6 +151,8 @@ const IA_SUGERIR_PATH = '/api/pendientes/ia/sugerir';
 const IA_REDACTAR_PATH = '/api/pendientes/ia/redactar';
 const ETIQUETAS_PATH = '/api/pendientes/etiquetas';
 const EVENTOS_PATH = '/api/pendientes/eventos';
+// El servidor MCP (para Claude Code, Claude, ChatGPT…); ver mcp.mjs y, para entrar desde esas apps, oauth.mjs.
+const MCP_PATH = '/api/pendientes/mcp';
 const NOTAS_PATH = '/api/pendientes/notas';
 const TODOS_LOS_ARCHIVOS_PATH = '/api/pendientes/archivos';
 const NOTAS_BUSCAR_PATH = '/api/pendientes/notas/buscar';
@@ -576,6 +581,27 @@ const MIGRACIONES = [
       CREATE INDEX pendiente_revisores_perfil ON pendiente_revisores (perfil_id);
     `);
   },
+  // Las apps conectadas por OAuth al servidor MCP (ChatGPT, Claude…) y sus tokens (solo su hash).
+  (db) => {
+    db.exec(`
+      CREATE TABLE oauth_clientes (
+        id TEXT PRIMARY KEY,
+        nombre TEXT,
+        redirect_uris TEXT NOT NULL,
+        creado_en TEXT NOT NULL
+      );
+      CREATE TABLE oauth_tokens (
+        hash TEXT PRIMARY KEY,
+        tipo TEXT NOT NULL CHECK (tipo IN ('acceso', 'renovacion')),
+        cliente_id TEXT NOT NULL REFERENCES oauth_clientes(id) ON DELETE CASCADE,
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        vence_en TEXT NOT NULL,
+        creado_en TEXT NOT NULL
+      );
+      CREATE INDEX oauth_tokens_perfil ON oauth_tokens (perfil_id);
+      CREATE INDEX oauth_tokens_cliente ON oauth_tokens (cliente_id);
+    `);
+  },
 ];
 
 function json(res, status, body) {
@@ -681,7 +707,8 @@ function buscarSoloPublicas(nombre, opciones, listo) {
   });
 }
 
-function pedirImagenExterna(direccion, vence, redesInternas) {
+// Con `cualquiera`, trae cualquier archivo (para adjuntarlo), no solo imágenes, y hasta `maximo` bytes.
+function pedirImagenExterna(direccion, vence, redesInternas, { cualquiera = false, maximo = MAX_IMAGEN_EXTERNA_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     let url;
     try {
@@ -700,7 +727,7 @@ function pedirImagenExterna(direccion, vence, redesInternas) {
     const pedido = (url.protocol === 'https:' ? https : http).get(url, {
       agent: false,
       lookup: redesInternas ? undefined : buscarSoloPublicas,
-      headers: { Accept: 'image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1', 'User-Agent': 'Mozilla/5.0 (Pendientes)' },
+      headers: { Accept: cualquiera ? '*/*' : 'image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1', 'User-Agent': 'Mozilla/5.0 (Pendientes)' },
     }, (res) => {
       res.on('error', fallar);
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
@@ -716,12 +743,16 @@ function pedirImagenExterna(direccion, vence, redesInternas) {
       let tamano = 0;
       res.on('data', (parte) => {
         tamano += parte.length;
-        if (tamano > MAX_IMAGEN_EXTERNA_BYTES) pedido.destroy(httpError(413, 'imagen_muy_grande'));
+        if (tamano > maximo) pedido.destroy(httpError(413, cualquiera ? 'archivo_muy_grande' : 'imagen_muy_grande'));
         else partes.push(parte);
       });
       res.on('end', () => {
         clearTimeout(reloj);
         const contenido = Buffer.concat(partes);
+        if (cualquiera) {
+          if (contenido.length === 0) return reject(httpError(422, 'archivo_vacio'));
+          return resolve({ tipo: tipoDeArchivo(contenido), contenido, nombre: nombreDeDescarga(res.headers['content-disposition'], url) });
+        }
         const tipo = tipoDeImagen(contenido);
         if (tipo) resolve({ tipo, contenido });
         else reject(httpError(415, 'imagen_invalida'));
@@ -732,12 +763,27 @@ function pedirImagenExterna(direccion, vence, redesInternas) {
   });
 }
 
+// El nombre de un archivo descargado: el que dice el servidor (Content-Disposition) o el final de la dirección.
+function nombreDeDescarga(disposicion, url) {
+  const dicho = String(disposicion ?? '').match(/filename\*=UTF-8''([^;]+)/i)?.[1] ?? String(disposicion ?? '').match(/filename="?([^";]+)"?/i)?.[1];
+  const final = url.pathname.split('/').filter(Boolean).pop();
+  for (const candidato of [dicho, final]) {
+    if (!candidato) continue;
+    try {
+      return nombreDeArchivo(candidato);
+    } catch {
+      // Mal codificado: se prueba el siguiente.
+    }
+  }
+  return 'archivo';
+}
+
 // `redesInternas`: solo para las pruebas, que sirven las imágenes desde la propia máquina.
-export async function traerImagenExterna(direccion, { redesInternas = false } = {}) {
-  const vence = Date.now() + TIEMPO_IMAGEN_EXTERNA_MS;
+export async function traerImagenExterna(direccion, { redesInternas = false, cualquiera = false, maximo, tiempoMs = TIEMPO_IMAGEN_EXTERNA_MS } = {}) {
+  const vence = Date.now() + tiempoMs;
   let url = direccion;
   for (let salto = 0; salto <= MAX_REDIRECCIONES_IMAGEN; salto++) {
-    const respuesta = await pedirImagenExterna(url, vence, redesInternas);
+    const respuesta = await pedirImagenExterna(url, vence, redesInternas, { cualquiera, maximo });
     if (!respuesta.redireccion) return respuesta;
     url = respuesta.redireccion;
   }
@@ -2785,6 +2831,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (!actual) return null;
       if (actual.tiene_contrasena && id !== yo) throw httpError(403, 'solo_el_mismo');
       db.prepare('UPDATE perfiles SET password_hash = ? WHERE id = ?').run(await hashearContrasena(contrasena), id);
+      // Cambiar la contraseña desconecta las apps conectadas con ella (ChatGPT, Claude… por OAuth).
+      db.prepare('DELETE FROM oauth_tokens WHERE perfil_id = ?').run(id);
       return perfil(id);
     },
 
@@ -3094,25 +3142,24 @@ export function createApp(options = {}) {
     return Number(vence) > Date.now() ? perfil || null : undefined;
   }
 
-  // Devuelve { perfil_id, nombre } de quien llama, o null. La cuenta del equipo (AUTH_USER) no es un perfil.
-  async function autenticar(req) {
-    const credenciales = leerBasic(req);
-    if (!credenciales) return null;
-    const clave = credenciales.usuario.trim().toLowerCase();
+  // { perfil_id, nombre } si la contraseña es la de ese perfil (o la de la cuenta del equipo), o null. `huella` (la del
+  // encabezado Basic) evita correr scrypt de nuevo con las mismas credenciales.
+  async function entrar(nombre, contrasena, huella = null) {
+    const clave = nombre.trim().toLowerCase();
     const intento = fallos.get(clave);
     if (intento && Date.now() - intento.desde > VENTANA_FALLOS_MS) fallos.delete(clave);
     if ((fallos.get(clave)?.cantidad ?? 0) >= MAX_FALLOS) throw httpError(429, 'demasiados_intentos');
 
     let usuario = null;
     // Sin AUTH_PASSWORD la cuenta del equipo queda deshabilitada.
-    if (authPassword && safeEqual(credenciales.usuario, authUser) && safeEqual(credenciales.contrasena, authPassword)) {
+    if (authPassword && safeEqual(nombre, authUser) && safeEqual(contrasena, authPassword)) {
       usuario = { perfil_id: null, nombre: 'Equipo' };
     } else {
-      const perfil = repo.perfilPorUsuario(credenciales.usuario.trim());
-      if (perfil?.password_hash && (verificadas.get(credenciales.huella) === perfil.password_hash
-        || await verificarContrasena(credenciales.contrasena, perfil.password_hash))) {
+      const perfil = repo.perfilPorUsuario(nombre.trim());
+      if (perfil?.password_hash && ((huella && verificadas.get(huella) === perfil.password_hash)
+        || await verificarContrasena(contrasena, perfil.password_hash))) {
         if (verificadas.size > 1000) verificadas.clear();
-        verificadas.set(credenciales.huella, perfil.password_hash);
+        if (huella) verificadas.set(huella, perfil.password_hash);
         usuario = { perfil_id: perfil.id, nombre: perfil.nombre };
       }
     }
@@ -3120,6 +3167,99 @@ export function createApp(options = {}) {
     if (usuario) fallos.delete(clave);
     else fallos.set(clave, { cantidad: (fallos.get(clave)?.cantidad ?? 0) + 1, desde: fallos.get(clave)?.desde ?? Date.now() });
     return usuario;
+  }
+
+  // Devuelve { perfil_id, nombre } de quien llama, o null. La cuenta del equipo (AUTH_USER) no es un perfil.
+  async function autenticar(req) {
+    // Las herramientas del MCP llaman a este mismo API desde adentro, ya con la persona verificada: con el secreto de
+    // este proceso (nunca sale de él) y solo desde la propia máquina.
+    if (req.headers['x-interno'] !== undefined) {
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      if (!local || !safeEqual(req.headers['x-interno'], secretoInterno)) return null;
+      const perfilId = String(req.headers['x-interno-perfil'] ?? '');
+      if (!perfilId) return { perfil_id: null, nombre: 'Equipo' };
+      const perfil = db.prepare('SELECT id, nombre FROM perfiles WHERE id = ?').get(perfilId);
+      return perfil ? { perfil_id: perfil.id, nombre: perfil.nombre } : null;
+    }
+    const credenciales = leerBasic(req);
+    if (!credenciales) return null;
+    return entrar(credenciales.usuario, credenciales.contrasena, credenciales.huella);
+  }
+
+  // OAuth para las apps que se conectan al MCP, y el MCP mismo. `urlPublica` es el origen con el que se ve el API desde
+  // afuera (el emisor de OAuth y la dirección del MCP no pueden depender del Host de cada pedido).
+  const urlPublica = (options.urlPublica ?? process.env.URL_PUBLICA ?? new URL(urlTablero).origin).replace(/\/$/, '');
+  const oauth = crearOAuth({ db, urlPublica, entrar });
+  const secretoInterno = randomBytes(32).toString('hex');
+
+  // El API como `usuario`, para las herramientas del MCP: avisa en tiempo real a todas las pestañas (x-cliente "mcp" no
+  // es ninguna de ellas), deja historial y valida igual que si lo hiciera desde el tablero.
+  // Un Buffer va tal cual (archivos e imágenes); otra cosa, como JSON. Con `respuesta` devuelve la respuesta sin leerla (para
+  // mirar el tipo y el tamaño de un archivo antes de traerlo).
+  const apiComo = (usuario) => async (method, ruta, body, { headers = {}, respuesta: sinLeer = false } = {}) => {
+    const binario = Buffer.isBuffer(body);
+    const respuesta = await fetch(`http://127.0.0.1:${server.address().port}${API_PATH}${ruta}`, {
+      method,
+      headers: {
+        'X-Interno': secretoInterno,
+        'X-Interno-Perfil': usuario.perfil_id ?? '',
+        'X-Cliente': 'mcp',
+        ...(body && { 'Content-Type': binario ? 'application/octet-stream' : 'application/json' }),
+        ...headers,
+      },
+      body: binario ? body : body ? JSON.stringify(body) : undefined,
+    });
+    if (sinLeer && respuesta.ok) return respuesta;
+    const datos = await respuesta.json().catch(() => ({}));
+    if (!respuesta.ok) throw Object.assign(new Error(datos.error ?? 'error'), { status: respuesta.status, codigo: datos.error ?? 'error' });
+    return datos;
+  };
+  const subidas = crearSubidas({ apiComo, urlPublica });
+  // Lo que se adjunta desde una dirección: cualquier archivo, con el mismo cuidado que las imágenes pegadas.
+  const traerExterno = (direccion, { maximo }) => traerImagenExterna(direccion, {
+    redesInternas: imagenesDeRedesInternas, cualquiera: true, maximo, tiempoMs: 60_000,
+  });
+
+  async function atenderMcp(req, res) {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, MCP-Protocol-Version, Mcp-Session-Id',
+        'Access-Control-Expose-Headers': 'WWW-Authenticate',
+        'Access-Control-Max-Age': '86400',
+      });
+      return res.end();
+    }
+    // Sin sesiones ni avisos del servidor: no hay flujo por GET.
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST, OPTIONS');
+      return json(res, 405, { error: 'method_not_allowed' });
+    }
+    // Con OAuth (Bearer) o con las mismas credenciales que el tablero (Basic): sirve para Claude Code con un encabezado.
+    const bearer = String(req.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/i)?.[1];
+    const usuario = bearer ? oauth.usuarioDeToken(bearer) : await autenticar(req);
+    if (!usuario || req.headers['x-interno'] !== undefined) {
+      res.setHeader('WWW-Authenticate', `Bearer resource_metadata="${oauth.urlMetadatosRecurso}"`);
+      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate');
+      return json(res, 401, { error: 'authentication_required' });
+    }
+    let cuerpo;
+    try {
+      cuerpo = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8'));
+    } catch (error) {
+      if (error.statusCode) throw error;
+      return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    }
+    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas };
+    const mensajes = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
+    const respuestas = (await Promise.all(mensajes.map((mensaje) => atenderMensaje(mensaje, contexto)))).filter(Boolean);
+    // Solo notificaciones (o respuestas del cliente): 202 sin cuerpo.
+    if (respuestas.length === 0) {
+      res.writeHead(202);
+      return res.end();
+    }
+    return json(res, 200, Array.isArray(cuerpo) ? respuestas : respuestas[0]);
   }
 
   // Las rutas de las notas, ya con permiso. No avisan por los cambios en tiempo real: nadie más las ve.
@@ -3216,6 +3356,19 @@ export function createApp(options = {}) {
       if (url.pathname === '/health' && req.method === 'GET') {
         return json(res, 200, { ok: true, service: 'timermayu-pendientes-api', configured: Boolean(authPassword) });
       }
+      if (url.pathname === MCP_PATH) return await atenderMcp(req, res);
+      // Un enlace de subida (preparar_subida del MCP): el enlace mismo es el permiso, de un solo uso.
+      const subida = url.pathname.match(SUBIDA_PATH)?.[1];
+      if (subida) {
+        if (!['PUT', 'POST'].includes(req.method)) return json(res, 405, { error: 'method_not_allowed' });
+        const { status, cuerpo } = await subidas.recibir(subida, {
+          tamano: Number(req.headers['x-tamano']),
+          desde: Number(req.headers['x-desde'] ?? 0),
+          parte: await readBody(req, MAX_PARTE_BYTES),
+        });
+        return json(res, status, cuerpo);
+      }
+      if (await oauth.atender(req, res, url)) return;
 
       const known = RUTAS_FIJAS.includes(url.pathname) || RUTAS_CON_ID.some((ruta) => ruta.test(url.pathname));
       if (!known) return json(res, 404, { error: 'not_found' });

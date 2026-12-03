@@ -43,6 +43,7 @@ import {
   MonitorDown,
   MousePointer2,
   NotebookPen,
+  Plug,
   MoreVertical,
   Paperclip,
   Plus,
@@ -74,6 +75,7 @@ import { EstadoConexion } from "@/components/estado-conexion"
 import { porNombre, PuntoEtiqueta } from "@/components/etiquetas-selector"
 import { HechosAnteriores } from "@/components/hechos-anteriores"
 import { InstalarDialog } from "@/components/instalar-dialog"
+import { McpDialog } from "@/components/mcp-dialog"
 import { IlustracionColumna } from "@/components/ilustraciones"
 import { InvolucradosMenu } from "@/components/involucrados-menu"
 import {
@@ -280,6 +282,7 @@ type Ventana =
   | "ia"
   | "crear-ia"
   | "instalar"
+  | "mcp"
   | "apariencia"
   | "mis-pendientes"
   | "por-revisar"
@@ -1451,6 +1454,10 @@ export function Tablero({
               {abiertos} {abiertos === 1 ? "abierto" : "abiertos"}
             </span>
           )}
+          {/* Cómo conectar Claude o ChatGPT al tablero (el servidor MCP). */}
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => setVentana("mcp")} title="Conectar Claude o ChatGPT">
+            <Plug /> MCP
+          </Button>
           <EstadoConexion />
           {/* Hasta pantallas de laptop solo quedan los íconos y la cuenta; lo demás va en el menú de la cuenta. */}
           <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -2285,6 +2292,7 @@ export function Tablero({
         </Suspense>
       )}
       <InstalarDialog abierto={ventana === "instalar"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "instalar" : null)} />
+      <McpDialog abierto={ventana === "mcp"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "mcp" : null)} />
       <AparienciaDialog
         abierto={ventana === "apariencia"}
         onAbiertoChange={(siguiente) => setVentana(siguiente ? "apariencia" : null)}
