@@ -3221,12 +3221,14 @@ export function createApp(options = {}) {
   });
 
   async function atenderMcp(req, res) {
+    // Para los clientes MCP que corren en un navegador (el Inspector): la respuesta se puede leer desde cualquier origen.
+    // No da acceso a nada: sin credenciales no hay respuesta útil, y no se usan cookies.
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate, MCP-Protocol-Version');
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization, MCP-Protocol-Version, Mcp-Session-Id',
-        'Access-Control-Expose-Headers': 'WWW-Authenticate',
         'Access-Control-Max-Age': '86400',
       });
       return res.end();
@@ -3241,7 +3243,6 @@ export function createApp(options = {}) {
     const usuario = bearer ? oauth.usuarioDeToken(bearer) : await autenticar(req);
     if (!usuario || req.headers['x-interno'] !== undefined) {
       res.setHeader('WWW-Authenticate', `Bearer resource_metadata="${oauth.urlMetadatosRecurso}"`);
-      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate');
       return json(res, 401, { error: 'authentication_required' });
     }
     let cuerpo;
@@ -3361,6 +3362,9 @@ export function createApp(options = {}) {
       const subida = url.pathname.match(SUBIDA_PATH)?.[1];
       if (subida) {
         if (!['PUT', 'POST'].includes(req.method)) return json(res, 405, { error: 'method_not_allowed' });
+        if (!subidas.existe(subida)) {
+          return json(res, 404, { error: 'subida_no_encontrada', detalle: 'El enlace venció o ya se usó: pide otro con preparar_subida.' });
+        }
         const { status, cuerpo } = await subidas.recibir(subida, {
           tamano: Number(req.headers['x-tamano']),
           desde: Number(req.headers['x-desde'] ?? 0),

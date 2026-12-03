@@ -87,6 +87,12 @@ export function crearSubidas({ apiComo, urlPublica }) {
   };
 
   return {
+    // Para no leer el cuerpo de un pedido a un enlace que no existe o ya venció.
+    existe(token) {
+      const subida = subidas.get(token);
+      return Boolean(subida && subida.vence >= Date.now());
+    },
+
     preparar(usuario, { pendienteId, donde, nombre, mensaje }) {
       limpiar();
       if (subidas.size >= MAX_SUBIDAS) throw new ErrorDeHerramienta('Hay demasiadas subidas abiertas: prueba en un rato.');

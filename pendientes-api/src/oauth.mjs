@@ -39,7 +39,7 @@ async function leerCuerpo(req) {
   let total = 0;
   for await (const trozo of req) {
     total += trozo.length;
-    if (total > MAX_CUERPO) throw Object.assign(new Error('demasiado grande'), { status: 413 });
+    if (total > MAX_CUERPO) throw Object.assign(new Error('body_too_large'), { statusCode: 413 });
     trozos.push(trozo);
   }
   const crudo = Buffer.concat(trozos).toString('utf8');
@@ -164,7 +164,7 @@ export function crearOAuth({ db, urlPublica, entrar }) {
       return { ...pedido, error_app: 'invalid_request', descripcion: 'PKCE con S256 es obligatorio' };
     }
     if (datos.resource && datos.resource.replace(/\/$/, '') !== recurso) return { ...pedido, error_app: 'invalid_target' };
-    return { ...pedido, code_challenge: datos.code_challenge, scope: datos.scope };
+    return { ...pedido, code_challenge: datos.code_challenge, scope: datos.scope, redireccion_dicha: datos.redirect_uri !== undefined };
   }
 
   function volverALaApp(res, { redireccion, state }, parametros) {
@@ -208,7 +208,7 @@ export function crearOAuth({ db, urlPublica, entrar }) {
     try {
       quien = usuario && datos.contrasena ? await entrar(usuario, String(datos.contrasena)) : null;
     } catch (error) {
-      if (error.status === 429) return formulario(res, 429, datos, pedido, { usuario, error: 'Demasiados intentos. Espera unos minutos.' });
+      if (error.statusCode === 429) return formulario(res, 429, datos, pedido, { usuario, error: 'Demasiados intentos. Espera unos minutos.' });
       throw error;
     }
     if (!quien) return formulario(res, 401, datos, pedido, { usuario, error: 'El perfil o la contraseña no son correctos.' });
@@ -219,6 +219,7 @@ export function crearOAuth({ db, urlPublica, entrar }) {
     codigos.set(codigo, {
       cliente_id: pedido.app.id,
       redireccion: pedido.redireccion,
+      redireccion_dicha: pedido.redireccion_dicha,
       code_challenge: pedido.code_challenge,
       perfil_id: quien.perfil_id,
       vence: Date.now() + VIDA_CODIGO_MS,
@@ -239,7 +240,9 @@ export function crearOAuth({ db, urlPublica, entrar }) {
       const guardado = codigos.get(String(datos.code ?? ''));
       codigos.delete(String(datos.code ?? ''));
       if (!guardado || guardado.vence < Date.now() || guardado.cliente_id !== clienteId) return error('invalid_grant');
-      if (datos.redirect_uri !== undefined && datos.redirect_uri !== guardado.redireccion) return error('invalid_grant');
+      // Si la mandó al autorizar, tiene que volver a mandarla igual (OAuth 2.1).
+      if (guardado.redireccion_dicha ? datos.redirect_uri !== guardado.redireccion
+        : datos.redirect_uri !== undefined && datos.redirect_uri !== guardado.redireccion) return error('invalid_grant');
       const verificador = String(datos.code_verifier ?? '');
       if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verificador)
         || createHash('sha256').update(verificador).digest('base64url') !== guardado.code_challenge) return error('invalid_grant', 'PKCE');

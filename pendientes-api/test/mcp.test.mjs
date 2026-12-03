@@ -100,6 +100,8 @@ test('el MCP pide credenciales y dice dónde conseguirlas', async (t) => {
   const { base, mcp } = await startServer(t);
   const sin = await mcp(null, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } });
   assert.equal(sin.status, 401);
+  assert.equal(sin.headers.get('access-control-allow-origin'), '*');
+  assert.match(sin.headers.get('access-control-expose-headers'), /WWW-Authenticate/);
   assert.equal(sin.headers.get('www-authenticate'), `Bearer resource_metadata="${PUBLICA}/api/pendientes/.well-known/oauth-protected-resource"`);
   assert.equal((await mcp('Bearer token-que-no-existe', 'ping')).status, 401);
   assert.equal((await mcp(basic('pendientes', 'otra'), 'ping')).status, 401);
@@ -134,6 +136,7 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
 
   const inicio = await mcp(diego.auth, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prueba', version: '1' } });
   assert.equal(inicio.status, 200);
+  assert.equal(inicio.headers.get('access-control-allow-origin'), '*');
   const { result } = await inicio.json();
   assert.equal(result.protocolVersion, '2025-06-18');
   assert.equal(result.serverInfo.name, 'pendientes');
@@ -290,6 +293,9 @@ test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PK
 
   // El código solo con el verificador correcto, y una sola vez.
   assert.equal((await post('token', { grant_type: 'authorization_code', code: codigo, client_id: clientId, redirect_uri: redirect, code_verifier: 'x'.repeat(43) })).status, 400);
+  // Si mandó redirect_uri al autorizar, tiene que repetirla al cambiar el código.
+  const sinRedireccion = new URL((await post('autorizar', { ...pedido, usuario: 'Diego', contrasena: diego.contrasena })).headers.get('location')).searchParams.get('code');
+  assert.equal((await post('token', { grant_type: 'authorization_code', code: sinRedireccion, client_id: clientId, code_verifier: verificador })).status, 400);
   const otroCodigo = new URL((await post('autorizar', { ...pedido, usuario: 'Diego', contrasena: diego.contrasena })).headers.get('location')).searchParams.get('code');
   const token = await post('token', { grant_type: 'authorization_code', code: otroCodigo, client_id: clientId, redirect_uri: redirect, code_verifier: verificador });
   assert.equal(token.status, 200);
@@ -452,4 +458,41 @@ test('preparar_subida da un enlace de un solo uso y un comando que sube un archi
   assert.equal(respuestas.at(-1).archivo.bytes, GRANDE.length);
   const archivos = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.archivos;
   assert.ok(archivos.some((a) => a.nombre === 'grande.bin' && a.bytes === GRANDE.length));
+});
+
+test('OAuth: demasiados intentos muestran la página (no JSON) y un cuerpo enorme es 413', async (t) => {
+  const { base } = await startServer(t);
+  const post = (ruta, cuerpo) => fetch(`${base}/api/pendientes/oauth/${ruta}`, {
+    method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: cuerpo,
+  });
+  const registro = await fetch(`${base}/api/pendientes/oauth/registro`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'], client_name: 'Claude' }),
+  });
+  const { client_id: clientId } = await registro.json();
+  const pedido = new URLSearchParams({
+    response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+    code_challenge: createHash('sha256').update('v'.repeat(43)).digest('base64url'), code_challenge_method: 'S256',
+  });
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await post('autorizar', `${pedido}&usuario=Junior&contrasena=mala`)).status, 401);
+  }
+  const bloqueado = await post('autorizar', `${pedido}&usuario=Junior&contrasena=mala`);
+  assert.equal(bloqueado.status, 429);
+  assert.match(bloqueado.headers.get('content-type'), /^text\/html/);
+  assert.match(await bloqueado.text(), /Demasiados intentos/);
+
+  const enorme = await post('token', `grant_type=authorization_code&code=${'x'.repeat(70 * 1024)}`);
+  assert.equal(enorme.status, 413);
+});
+
+test('ver_pendiente avisa de ver_archivo cuando la descripción tiene imágenes aunque no haya adjuntos', async (t) => {
+  const sitio = await startSitio(t, { '/foto.png': { contenido: PNG, tipo: 'image/png' } });
+  const { herramienta } = await startServer(t, { imagenesDeRedesInternas: true });
+  const pendiente = (await herramienta(equipo, 'crear_pendiente', { titulo: 'Solo imagen', tipo: null })).datos.creado;
+  const sinNada = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos;
+  assert.equal(sinNada.nota, undefined);
+  await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/foto.png`, donde: 'descripcion' });
+  const conImagen = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos;
+  assert.deepEqual(conImagen.archivos, []);
+  assert.match(conImagen.nota, /ver_archivo/);
 });

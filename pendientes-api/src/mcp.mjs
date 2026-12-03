@@ -612,10 +612,11 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const [{ pendiente }, { comentarios }, { archivos }, cat] = await Promise.all([
         api('GET', `/${id}`), api('GET', `/${id}/comentarios`), api('GET', `/${id}/archivos`), catalogo(),
       ]);
+      const descripcion = descripcionATexto(pendiente.descripcion);
       const cuantos = Math.min(Math.max(Number.isInteger(args.mensajes) ? args.mensajes : 30, 0), 200);
       return {
         ...resumen(cat, pendiente),
-        descripcion: descripcionATexto(pendiente.descripcion) || null,
+        descripcion: descripcion || null,
         chat: {
           total: comentarios.length,
           mensajes: (cuantos ? comentarios.slice(-cuantos) : []).map((c) => ({
@@ -630,7 +631,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           })),
         },
         archivos: archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo, bytes: a.tamano, de: a.autor, en: a.creado_en })),
-        ...(archivos.length > 0 || /!\[[^\]]*\]\(/.test(pendiente.descripcion ?? '') ? { nota: 'Para ver una imagen o leer un archivo: ver_archivo con su id o su dirección.' } : {}),
+        ...(archivos.length > 0 || /!\[[^\]]*\]\(/.test(descripcion) ? { nota: 'Para ver una imagen o leer un archivo: ver_archivo con su id o su dirección.' } : {}),
       };
     },
 
