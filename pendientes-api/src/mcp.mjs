@@ -25,7 +25,9 @@ Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyec
 saber qué le toca a la persona, usa mi_bandeja. En los mensajes y la descripción, @Nombre menciona (y avisa) a esa persona.
 Imágenes y archivos: ver_archivo muestra una imagen o lee un archivo de texto (o da un enlace para descargarlo). Para
 adjuntar, el contenido nunca pasa por ti: adjuntar_desde_url si está en internet (o si el usuario lo adjuntó en ChatGPT), o
-preparar_subida si es un archivo local y tienes una terminal (Claude Code): te da un comando curl que lo sube.`;
+preparar_subida si es un archivo local y tienes una terminal (Claude Code): te da un comando curl que lo sube. En la
+descripción, [mm:ss] o un tramo [mm:ss–mm:ss] (con horas [h:mm:ss], o [00:51–02:04 · reunion.mp4] si hay varios adjuntos)
+abre el video o audio adjunto en ese momento.`;
 
 const MAX_DESDE_URL = 50 * 1024 * 1024;
 // Lo que se muestra o se lee en la conversación; lo más grande va con un enlace.
@@ -213,7 +215,7 @@ const campos = {
 };
 const descripcionParam = {
   type: 'string',
-  description: 'Descripción en Markdown simple: # títulos, - listas, 1. listas numeradas, - [ ] tareas, ``` código, **negrita**, _cursiva_, [enlaces](url) y @Nombre para mencionar.',
+  description: 'Descripción en Markdown simple: # títulos, - listas, 1. listas numeradas, - [ ] tareas, ``` código, **negrita**, _cursiva_, [enlaces](url), @Nombre para mencionar y marcas de tiempo de un video o audio adjunto: [mm:ss], [h:mm:ss], tramo [mm:ss–mm:ss], o con nombre si hay varios [00:51–02:04 · reunion.mp4].',
 };
 
 const LECTURA = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
