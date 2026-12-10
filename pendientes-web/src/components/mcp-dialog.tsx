@@ -6,12 +6,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
-type App = "claude-code" | "chatgpt" | "claude"
+type App = "claude-code" | "chatgpt" | "claude" | "otros"
 
 const APPS: { id: App; nombre: string }[] = [
   { id: "claude-code", nombre: "Claude Code" },
   { id: "chatgpt", nombre: "ChatGPT" },
   { id: "claude", nombre: "Claude" },
+  { id: "otros", nombre: "Otros" },
 ]
 
 // Un texto para copiar (la dirección o un comando), con su botón.
@@ -54,7 +55,7 @@ function Paso({ n, children }: { n: number; children: ReactNode }) {
   )
 }
 
-// Cómo conectar Claude Code, ChatGPT o Claude al servidor MCP de Pendientes (POST /api/pendientes/mcp): la IA ve y
+// Cómo conectar Claude Code, ChatGPT, Claude u otro cliente MCP (Codex, Cursor, Gemini CLI…) al servidor MCP de Pendientes (POST /api/pendientes/mcp): la IA ve y
 // mueve los pendientes como la persona que se conecta, que entra con su perfil y su contraseña.
 export function McpDialog({ abierto, onAbiertoChange }: { abierto: boolean; onAbiertoChange: (abierto: boolean) => void }) {
   const [app, setApp] = useState<App>("claude-code")
@@ -73,12 +74,12 @@ export function McpDialog({ abierto, onAbiertoChange }: { abierto: boolean; onAb
             <Plug className="size-5 text-primary" /> Conectar una IA (MCP)
           </DialogTitle>
           <DialogDescription>
-            Para pedirle a Claude o ChatGPT que vea, cree, mueva y comente pendientes, o que suba y vea imágenes y archivos. Actúa como tú: lo que haga
+            Para pedirle a una IA (Claude, ChatGPT, Codex, Cursor…) que vea, cree, mueva y comente pendientes, o que suba y vea imágenes y archivos. Actúa como tú: lo que haga
             queda a tu nombre.
           </DialogDescription>
         </DialogHeader>
 
-        <div role="tablist" aria-label="App" className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+        <div role="tablist" aria-label="App" className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
           {APPS.map(({ id, nombre }) => (
             <button
               key={id}
@@ -158,6 +159,27 @@ export function McpDialog({ abierto, onAbiertoChange }: { abierto: boolean; onAb
               </Paso>
             </Pasos>
           )}
+          {app === "otros" && (
+            <Pasos>
+              <Paso n={1}>
+                <span>
+                  Cualquier app con MCP por HTTP sirve. Agrega un servidor MCP remoto llamado <strong>pendientes</strong> con esta dirección:
+                </span>
+                <Copiable etiqueta="la dirección" texto={url} />
+              </Paso>
+              <Paso n={2}>
+                <span>Por ejemplo, en la terminal (Codex o Gemini CLI):</span>
+                <Copiable etiqueta="el comando de Codex" texto={`codex mcp add pendientes --url ${url}\ncodex mcp login pendientes`} />
+                <Copiable etiqueta="el comando de Gemini CLI" texto={`gemini mcp add --transport http pendientes ${url}`} />
+                <span>O en el JSON de servidores MCP (Cursor, Windsurf y otros):</span>
+                <Copiable etiqueta="el JSON" texto={JSON.stringify({ mcpServers: { pendientes: { url } } }, null, 2)} />
+              </Paso>
+              <Paso n={3}>
+                <span>Cuando pida autenticarse (OAuth):</span>
+                {entrar}
+              </Paso>
+            </Pasos>
+          )}
 
           <div className="rounded-lg border bg-muted/30 p-3 text-muted-foreground">
             <p className="m-0 font-medium text-foreground">Pídele, por ejemplo:</p>
@@ -165,7 +187,7 @@ export function McpDialog({ abierto, onAbiertoChange }: { abierto: boolean; onAb
               <li>«¿Qué tengo pendiente?»</li>
               <li>«Crea un pendiente para arreglar el login y asígnaselo a Favio»</li>
               <li>«Comenta en el #12 que ya está listo para revisar»</li>
-              {app === "claude-code" ? <li>«Sube captura.png a la descripción del #12»</li> : <li>«Mira la imagen del #12 y dime qué falta»</li>}
+              {app === "claude-code" || app === "otros" ? <li>«Sube captura.png a la descripción del #12»</li> : <li>«Mira la imagen del #12 y dime qué falta»</li>}
             </ul>
           </div>
           <p className="m-0 text-xs text-muted-foreground">

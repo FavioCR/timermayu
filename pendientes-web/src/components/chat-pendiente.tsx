@@ -7,6 +7,7 @@ import { VisorImagenes } from "@/components/visor-imagenes"
 import { PedirRevision } from "@/components/pedir-revision"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { RedactarIA } from "@/components/redactar-ia"
+import { TextoConFormato } from "@/components/texto-con-formato"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
@@ -27,6 +28,7 @@ import { fechaCompleta, haceCuanto } from "@/lib/actividad"
 import { useCambios } from "@/lib/cambios"
 import { abrirArchivo, traeArchivos, urlDeArchivo } from "@/lib/archivos"
 import { comprimirImagen } from "@/lib/comprimir-imagen"
+import { sinFormato } from "@/lib/formato"
 
 // Mientras el chat está abierto se buscan mensajes nuevos cada tanto (y al volver a la pestaña).
 // Los mensajes nuevos llegan al instante por los cambios en tiempo real; esto es por si esa conexión se cae.
@@ -42,7 +44,7 @@ const ACCION_DE_MENSAJE =
   "rounded-sm opacity-0 outline-none group-hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:opacity-100"
 
 const resumenDe = (comentario: Comentario) =>
-  comentario.texto ||
+  sinFormato(comentario.texto) ||
   (comentario.archivos.length === 1 ? `📎 ${comentario.archivos[0].nombre}` : `📎 ${comentario.archivos.length} archivos`)
 
 // La cita del mensaje respondido: su autor en su color y un extracto. Si el original se borró, lo dice.
@@ -656,7 +658,7 @@ export function ChatPendiente({
                           />
                         )}
                         {comentario.texto && (
-                          <p className="m-0 break-words whitespace-pre-wrap">{formatear(comentario.texto, perfiles, yo, mio)}</p>
+                          <TextoConFormato texto={comentario.texto} mio={mio} hoja={(texto) => formatear(texto, perfiles, yo, mio)} />
                         )}
                       </div>
                     )}

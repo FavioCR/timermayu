@@ -1,9 +1,10 @@
 // Adjuntar desde el MCP, como lo hace el tablero: al pendiente (su lista de archivos), a su chat (en un mensaje) o, si es
 // una imagen, al final de su descripción. Todo pasa por el API de la persona (`api`), en partes de 8 MB como el tablero.
 //
-// Para no gastar tokens, el contenido nunca pasa por el modelo: o el servidor lo descarga de una dirección
-// (adjuntar_desde_url), o el modelo pide un enlace de subida de un solo uso y la terminal (Claude Code) le manda el
-// archivo con curl (preparar_subida). Los enlaces viven en memoria: reiniciar el API los invalida y se pide otro.
+// Para no gastar tokens, el contenido casi nunca pasa por el modelo: o el servidor lo descarga de una dirección
+// (adjuntar_desde_url, también los adjuntos de ChatGPT), o el modelo pide un enlace de subida de un solo uso y su terminal
+// o su entorno de código le manda el archivo (preparar_subida). Solo si no puede nada de eso, lo manda en base64
+// (adjuntar_base64). Los enlaces viven en memoria: reiniciar el API los invalida y se pide otro.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 
@@ -71,6 +72,30 @@ export async function adjuntar(api, { pendienteId, donde, nombre, contenido, tip
   return terminar(api, { pendienteId, donde, archivo, mensaje });
 }
 
+// Las formas de subir un archivo local a un enlace de subida, para cualquier agente con terminal o con un entorno que
+// ejecute código: bash por partes (macOS, Linux, Git Bash), curl de una vez (también el curl.exe de Windows; hasta 8 MB)
+// y Python solo con la biblioteca estándar, por partes.
+export function formasDeSubir(url) {
+  const comillas = (valor) => `'${valor.replace(/'/g, "'\\''")}'`;
+  return {
+    comando: comandoDeSubida(url),
+    comando_simple: `curl -sS --fail-with-body -T 'RUTA_DEL_ARCHIVO' ${comillas(url)}`,
+    python: [
+      'import os, urllib.request',
+      "ruta = 'RUTA_DEL_ARCHIVO'",
+      `url = ${JSON.stringify(url)}`,
+      'total = os.path.getsize(ruta)',
+      'with open(ruta, "rb") as f:',
+      '    desde = 0',
+      '    while desde < total:',
+      `        parte = f.read(${TAMANO_PARTE})`,
+      '        pedido = urllib.request.Request(url, data=parte, method="PUT", headers={"X-Tamano": str(total), "X-Desde": str(desde), "Content-Type": "application/octet-stream"})',
+      '        print(urllib.request.urlopen(pedido).read().decode())',
+      '        desde += len(parte)',
+    ].join('\n'),
+  };
+}
+
 // El comando que sube un archivo local a un enlace de subida, por partes (bash: macOS, Linux, Git Bash).
 export function comandoDeSubida(url) {
   return `f='RUTA_DEL_ARCHIVO'; t=$(wc -c < "$f" | tr -d ' '); o=0; while [ "$o" -lt "$t" ]; do `
@@ -102,8 +127,13 @@ export function crearSubidas({ apiComo, urlPublica }) {
       return { url: `${urlPublica}${SUBIDAS_PREFIJO}/${token}`, vence_en: new Date(vence).toISOString() };
     },
 
-    // Una parte de lo que se sube a un enlace. Devuelve { status, cuerpo } para contestarle a curl.
+    // Una parte de lo que se sube a un enlace. Devuelve { status, cuerpo } para contestarle a curl. Sin X-Tamano, lo que
+    // llega es el archivo entero (curl -T, hasta una parte).
     async recibir(token, { tamano, desde, parte }) {
+      if (tamano === undefined) {
+        tamano = parte.length;
+        desde = 0;
+      }
       limpiar();
       const subida = subidas.get(token);
       if (!subida || subida.vence < Date.now()) {
@@ -111,7 +141,7 @@ export function crearSubidas({ apiComo, urlPublica }) {
       }
       if (subida.ocupada) return { status: 409, cuerpo: { error: 'parte_en_curso', detalle: 'Las partes van de una en una, en orden.' } };
       if (!Number.isInteger(tamano) || tamano < 1 || !Number.isInteger(desde) || desde < 0 || parte.length === 0) {
-        return { status: 422, cuerpo: { error: 'parte_invalida', detalle: 'Faltan X-Tamano (el total) o X-Desde (dónde empieza esta parte), o la parte vino vacía.' } };
+        return { status: 422, cuerpo: { error: 'parte_invalida', detalle: 'X-Tamano (el total) o X-Desde (dónde empieza esta parte) no son válidos, o la parte vino vacía.' } };
       }
       if (subida.tamano !== null && tamano !== subida.tamano) return { status: 422, cuerpo: { error: 'parte_invalida', detalle: 'X-Tamano cambió.' } };
       subida.ocupada = true;

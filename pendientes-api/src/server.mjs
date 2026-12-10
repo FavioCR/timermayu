@@ -32,6 +32,8 @@ import { crearOAuth } from './oauth.mjs';
 
 // Alcanza para el orden completo del tablero (hasta 5000 pendientes de ~60 bytes cada uno).
 const MAX_BODY_BYTES = 512 * 1024;
+// Un pedido al MCP puede traer un archivo en base64 (adjuntar_base64): hasta 8 MB, que en base64 son ~10,7 MB.
+const MAX_BODY_MCP_BYTES = 12 * 1024 * 1024;
 // "Crear con IA" puede llevar imágenes (en base64): hasta 6 y 7 MB entre todas, bajo los 11 MB que deja pasar nginx.
 const MAX_BODY_IA_BYTES = 10 * 1024 * 1024;
 const MAX_IMAGENES_IA = 6;
@@ -3247,12 +3249,12 @@ export function createApp(options = {}) {
     }
     let cuerpo;
     try {
-      cuerpo = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8'));
+      cuerpo = JSON.parse((await readBody(req, MAX_BODY_MCP_BYTES)).toString('utf8'));
     } catch (error) {
       if (error.statusCode) throw error;
       return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
-    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas };
+    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo };
     const mensajes = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
     const respuestas = (await Promise.all(mensajes.map((mensaje) => atenderMensaje(mensaje, contexto)))).filter(Boolean);
     // Solo notificaciones (o respuestas del cliente): 202 sin cuerpo.
@@ -3366,7 +3368,7 @@ export function createApp(options = {}) {
           return json(res, 404, { error: 'subida_no_encontrada', detalle: 'El enlace venció o ya se usó: pide otro con preparar_subida.' });
         }
         const { status, cuerpo } = await subidas.recibir(subida, {
-          tamano: Number(req.headers['x-tamano']),
+          tamano: req.headers['x-tamano'] === undefined ? undefined : Number(req.headers['x-tamano']),
           desde: Number(req.headers['x-desde'] ?? 0),
           parte: await readBody(req, MAX_PARTE_BYTES),
         });

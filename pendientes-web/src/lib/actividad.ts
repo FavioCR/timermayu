@@ -1,5 +1,6 @@
 import type { Actividad, Perfil } from "@/lib/api"
 import { COLUMNAS } from "@/lib/estados"
+import { sinFormato } from "@/lib/formato"
 
 // "Favio", "Favio y Kenny", "Favio, Kenny y Junior".
 export const unirNombres = (nombres: string[] = []) => new Intl.ListFormat("es", { type: "conjunction" }).format(nombres)
@@ -91,7 +92,7 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
 export function detalleDe(actividad: Actividad) {
   const datos = actividad.datos ?? {}
   const archivos = datos.adjuntos?.length ? `📎 ${datos.adjuntos.join(", ")}` : null
-  return [datos.extracto || datos.nota, archivos].filter(Boolean).join("\n") || null
+  return [(datos.extracto && sinFormato(datos.extracto)) || datos.nota, archivos].filter(Boolean).join("\n") || null
 }
 
 const relativo = new Intl.RelativeTimeFormat("es", { numeric: "auto" })

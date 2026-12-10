@@ -157,6 +157,15 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   }
   assert.ok(!nombres.some((n) => n.includes('borrar')));
   assert.ok(tools.every((h) => h.inputSchema.type === 'object' && typeof h.annotations.readOnlyHint === 'boolean'));
+  // Los parámetros de archivo de ChatGPT: declaran las cuatro propiedades y exigen solo download_url y file_id.
+  for (const herramientaConArchivos of tools.filter((h) => h._meta?.['openai/fileParams'])) {
+    for (const campo of herramientaConArchivos._meta['openai/fileParams']) {
+      const esquema = herramientaConArchivos.inputSchema.properties[campo];
+      assert.deepEqual(Object.keys(esquema.properties).sort(), ['download_url', 'file_id', 'file_name', 'mime_type']);
+      assert.deepEqual(esquema.required, ['download_url', 'file_id']);
+      assert.equal(esquema.additionalProperties, false);
+    }
+  }
 
   const contexto = await herramienta(diego.auth, 'ver_contexto');
   assert.equal(contexto.datos.yo.nombre, 'Diego');
@@ -387,14 +396,15 @@ test('el MCP adjunta desde una dirección y deja ver imágenes y archivos, sin p
   const noImagen = await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/docs/notas.md`, donde: 'descripcion' });
   assert.match(noImagen.datos, /solo van imágenes/);
 
-  // Al chat, en un mensaje; y un archivo adjuntado en ChatGPT llega como { download_url }.
+  // Al chat, en un mensaje; y un archivo adjuntado en ChatGPT llega como { download_url, file_id, file_name? }.
   const alChat = await herramienta(equipo, 'adjuntar_desde_url', {
-    pendiente: pendiente.id, archivo: { download_url: `${sitio}/captura.png`, file_id: 'file_1' }, donde: 'chat', mensaje: 'Mira esto',
+    pendiente: pendiente.id, archivo: { download_url: `${sitio}/captura.png`, file_id: 'file_1', file_name: 'pantalla.png', mime_type: 'image/png' },
+    donde: 'chat', mensaje: 'Mira esto',
   });
   assert.equal(alChat.datos.en, 'chat');
   const chat = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos.chat.mensajes;
   assert.equal(chat.at(-1).texto, 'Mira esto');
-  assert.deepEqual(chat.at(-1).archivos.map((a) => a.nombre), ['captura.png']);
+  assert.deepEqual(chat.at(-1).archivos.map((a) => a.nombre), ['pantalla.png']);
 
   // Responder a un mensaje.
   const respuesta = await herramienta(equipo, 'comentar_pendiente', { pendiente: pendiente.id, texto: 'Visto', responde_a: chat.at(-1).id });
@@ -443,6 +453,15 @@ test('preparar_subida da un enlace de un solo uso y un comando que sube un archi
   // Un enlace que no existe.
   assert.equal((await fetch(`${base}/api/pendientes/subidas/${'x'.repeat(43)}`, { method: 'PUT', body: 'hola', headers: { 'X-Tamano': '4' } })).status, 404);
 
+  // De una vez, sin X-Tamano ni X-Desde (curl -T, también en Windows): el archivo entero en un pedido.
+  const simple = await preparar({ nombre: 'notas.txt', donde: 'chat', mensaje: 'De una' });
+  assert.equal(simple.comando_simple, `curl -sS --fail-with-body -T 'RUTA_DEL_ARCHIVO' '${simple.url}'`);
+  assert.match(simple.python, /urllib\.request/);
+  const deUna = await (await fetch(simple.url.replace(PUBLICA, base), { method: 'PUT', body: 'hola mundo' })).json();
+  assert.equal(deUna.listo, true);
+  assert.equal(deUna.archivo.bytes, 10);
+  assert.equal((await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.chat.mensajes.at(-1).texto, 'De una');
+
   // El comando de verdad, si hay bash y curl (en la imagen alpine del despliegue no hay).
   const run = promisify(execFile);
   const hay = await run('sh', ['-c', 'command -v bash && command -v curl']).then(() => true, () => false);
@@ -458,6 +477,41 @@ test('preparar_subida da un enlace de un solo uso y un comando que sube un archi
   assert.equal(respuestas.at(-1).archivo.bytes, GRANDE.length);
   const archivos = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.archivos;
   assert.ok(archivos.some((a) => a.nombre === 'grande.bin' && a.bytes === GRANDE.length));
+
+  // El script de Python, si hay python3: por partes, como el de bash.
+  const hayPython = await run('sh', ['-c', 'command -v python3']).then(() => true, () => false);
+  if (!hayPython) return t.diagnostic('sin python3: no se prueba el script');
+  const conPython = await preparar({ nombre: 'desde-python.bin' });
+  const script = conPython.python.replace('RUTA_DEL_ARCHIVO', archivo).replace(PUBLICA, base);
+  const salida = (await run('python3', ['-I', '-c', script], { maxBuffer: 1024 * 1024 })).stdout.trim().split('\n').map((linea) => JSON.parse(linea));
+  assert.equal(salida.length, 2);
+  assert.equal(salida.at(-1).listo, true);
+  assert.equal(salida.at(-1).archivo.bytes, GRANDE.length);
+});
+
+test('adjuntar_base64: para agentes sin internet ni terminal, un archivo chico va en la llamada', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Base64', tipo: null })).datos.creado;
+  const adjuntar = (args) => herramienta(diego.auth, 'adjuntar_base64', { pendiente: `#${pendiente.numero}`, ...args });
+
+  const alChat = await adjuntar({ nombre: 'captura.png', contenido_base64: PNG.toString('base64'), donde: 'chat', mensaje: 'Así se ve' });
+  assert.equal(alChat.error, false, alChat.datos);
+  assert.equal(alChat.datos.archivo.tipo, 'image/png');
+  const chat = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.chat.mensajes;
+  assert.equal(chat.at(-1).texto, 'Así se ve');
+  assert.deepEqual(chat.at(-1).archivos.map((a) => a.nombre), ['captura.png']);
+
+  // Una dirección data: y con saltos de línea, a la descripción.
+  const base64 = PNG.toString('base64').replace(/(.{20})/g, '$1\n');
+  const enDescripcion = await adjuntar({ nombre: 'otra.png', contenido_base64: `data:image/png;base64,${base64}`, donde: 'descripcion' });
+  assert.equal(enDescripcion.error, false, enDescripcion.datos);
+  assert.match((await herramienta(diego.auth, 'ver_pendiente', { pendiente: pendiente.id })).datos.descripcion, /!\[otra\.png\]/);
+
+  const texto = await adjuntar({ nombre: 'notas.md', contenido_base64: Buffer.from('# Hola').toString('base64') });
+  assert.equal(texto.datos.en, 'archivos del pendiente');
+  assert.match((await adjuntar({ nombre: 'x.txt', contenido_base64: 'no es base64!' })).datos, /no es base64/);
+  assert.match((await adjuntar({ nombre: 'x.md', contenido_base64: Buffer.from('hola').toString('base64'), donde: 'descripcion' })).datos, /solo van imágenes/);
 });
 
 test('OAuth: demasiados intentos muestran la página (no JSON) y un cuerpo enorme es 413', async (t) => {

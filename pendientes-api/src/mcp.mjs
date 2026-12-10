@@ -8,7 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { adjuntar, comandoDeSubida, DONDE, ErrorDeHerramienta, MAX_IMAGEN_DESCRIPCION } from './adjuntos.mjs';
+import { adjuntar, DONDE, ErrorDeHerramienta, formasDeSubir, MAX_IMAGEN_DESCRIPCION, TAMANO_PARTE } from './adjuntos.mjs';
 
 export const VERSIONES_MCP = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
@@ -24,8 +24,16 @@ Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda 
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja. En los mensajes y la descripción, @Nombre menciona (y avisa) a esa persona.
 Imágenes y archivos: ver_archivo muestra una imagen o lee un archivo de texto (o da un enlace para descargarlo). Para
-adjuntar, el contenido nunca pasa por ti: adjuntar_desde_url si está en internet (o si el usuario lo adjuntó en ChatGPT), o
-preparar_subida si es un archivo local y tienes una terminal (Claude Code): te da un comando curl que lo sube. En la
+adjuntar, en este orden:
+1. adjuntar_desde_url con url si el archivo está en internet, o con archivo si el usuario lo adjuntó en ChatGPT (pásalo
+   ahí; no describas la imagen ni la copies).
+2. preparar_subida si el archivo está en un disco al que llegas con una terminal o un entorno que ejecuta código con
+   acceso a internet (Claude Code, Codex, Cursor, Gemini CLI, Claude con ejecución de código…): te da un comando curl,
+   uno para Windows y un script de Python que lo suben sin pasar por la conversación.
+3. adjuntar_base64 solo si no puedes nada de lo anterior y tienes los bytes del archivo (por ejemplo, lo leíste en tu
+   entorno de código pero no tiene internet): el contenido pasa por la conversación, así que solo para archivos chicos.
+Si solo ves una imagen que el usuario pegó en el chat y no tienes el archivo, pídele que la suba en el tablero o que te dé
+un enlace. En la
 descripción, [mm:ss] o un tramo [mm:ss–mm:ss] (con horas [h:mm:ss], o [00:51–02:04 · reunion.mp4] si hay varios adjuntos)
 abre el video o audio adjunto en ese momento.`;
 
@@ -203,6 +211,20 @@ export function textoADescripcion(texto, perfiles = []) {
 
 // ---------- Las herramientas ----------
 
+// Un archivo que el usuario adjuntó en ChatGPT (openai/fileParams). ChatGPT exige que el esquema declare las cuatro
+// propiedades, que download_url y file_id sean obligatorias y nada más; si no, no lo trata como archivo y no lo pasa.
+const ARCHIVO_DE_CHATGPT = {
+  type: 'object',
+  description: 'Un archivo o imagen que el usuario adjuntó en ChatGPT (en vez de url).',
+  properties: {
+    download_url: { type: 'string' },
+    file_id: { type: 'string' },
+    mime_type: { type: 'string' },
+    file_name: { type: 'string' },
+  },
+  required: ['download_url', 'file_id'],
+  additionalProperties: false,
+};
 const pendienteParam = { type: 'string', description: 'El pendiente: su número (#12 o 12) o su id.' };
 const perfilParam = (que) => ({ type: 'string', description: `${que}: nombre o correo de un perfil, "yo", o "nadie" para dejarlo sin asignar.` });
 const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 500 caracteres).` });
@@ -313,7 +335,8 @@ export const HERRAMIENTAS = [
   {
     name: 'comentar_pendiente',
     title: 'Escribir en el chat de un pendiente',
-    description: 'Deja un comentario en el chat de un pendiente, o responde a un mensaje. @Nombre menciona y avisa a esa persona. Para un mensaje con un archivo, usa adjuntar_desde_url o preparar_subida con donde "chat".',
+    description: 'Deja un comentario en el chat de un pendiente, o responde a un mensaje. Acepta Markdown simple (**negrita**, _cursiva_, `código`, '
+      + 'listas con - o 1., ``` bloques de código, [enlaces](url)). @Nombre menciona y avisa a esa persona. Para un mensaje con un archivo, usa adjuntar_desde_url, preparar_subida o adjuntar_base64 con donde "chat".',
     inputSchema: {
       type: 'object',
       properties: {
@@ -403,11 +426,7 @@ export const HERRAMIENTAS = [
       properties: {
         pendiente: pendienteParam,
         url: { type: 'string', description: 'Dirección http(s) pública del archivo.' },
-        archivo: {
-          type: 'object',
-          description: 'Un archivo que el usuario adjuntó en ChatGPT (en vez de url).',
-          properties: { download_url: { type: 'string' }, file_id: { type: 'string' } },
-        },
+        archivo: ARCHIVO_DE_CHATGPT,
         nombre: { type: 'string', description: 'Nombre con que se guarda (si no, el de la dirección).' },
         donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes, hasta 8 MB).' },
         mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
@@ -420,9 +439,11 @@ export const HERRAMIENTAS = [
   {
     name: 'preparar_subida',
     title: 'Preparar la subida de un archivo local',
-    description: 'Para subir un archivo del computador sin pasarlo por la conversación (por ejemplo desde Claude Code): devuelve un enlace de un solo uso '
-      + 'y un comando bash con curl que lo sube por partes (hasta 500 MB; una imagen para la descripción, hasta 8 MB). Reemplaza RUTA_DEL_ARCHIVO y '
-      + 'ejecútalo en la terminal: la última respuesta dice "listo": true.',
+    description: 'Para subir un archivo de un disco sin pasarlo por la conversación, desde cualquier agente con terminal o con un entorno que ejecuta '
+      + 'código con internet (Claude Code, Codex, Cursor, Gemini CLI, Claude con ejecución de código…). Devuelve un enlace de un solo uso y tres formas de '
+      + 'usarlo: comando (bash con curl, por partes, hasta 500 MB), comando_simple (curl de una vez, también en Windows, hasta 8 MB) y python (solo la '
+      + 'biblioteca estándar, por partes). Reemplaza RUTA_DEL_ARCHIVO y ejecútalo: la última respuesta dice "listo": true. Una imagen para la '
+      + 'descripción va de una vez, hasta 8 MB.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -432,6 +453,25 @@ export const HERRAMIENTAS = [
         mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
       },
       required: ['pendiente', 'nombre'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'adjuntar_base64',
+    title: 'Adjuntar un archivo en base64',
+    description: `Último recurso para adjuntar: el contenido va en base64 dentro de la llamada, así que gasta muchos tokens. Úsalo solo si no puedes `
+      + `usar adjuntar_desde_url ni preparar_subida (por ejemplo, tu entorno de código lee el archivo pero no tiene internet) y el archivo es chico `
+      + `(una captura, un texto). Hasta ${TAMANO_PARTE / 1024 / 1024} MB.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        nombre: { type: 'string', description: 'Nombre del archivo con su extensión (captura.png).' },
+        contenido_base64: { type: 'string', description: 'El archivo en base64 (también vale una dirección data:…;base64,…).' },
+        donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes).' },
+        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+      },
+      required: ['pendiente', 'nombre', 'contenido_base64'],
     },
     annotations: ESCRITURA,
   },
@@ -448,7 +488,7 @@ export const HERRAMIENTAS = [
 ];
 
 // Las herramientas, sobre `api(method, ruta, body)`: el API de Pendientes como la persona conectada.
-function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario }) {
+function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario, tipoDeArchivo }) {
   const enlace = (id) => `${urlTablero}?p=${id}`;
   let cache;
   async function catalogo() {
@@ -779,7 +819,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         if (motivo) throw new ErrorDeHerramienta(`No se pudo traer el archivo: ${motivo}.`);
         throw error;
       }
-      const nombre = String(args.nombre ?? '').trim() || descargado.nombre;
+      const nombre = String(args.nombre ?? '').trim() || String(args.archivo?.file_name ?? '').split(/[\\/]/).pop().trim() || descargado.nombre;
       const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido: descargado.contenido, tipo: descargado.tipo, mensaje: args.mensaje });
       return { ...hecho, enlace: enlace(id) };
     },
@@ -792,12 +832,31 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (!nombre) throw new ErrorDeHerramienta('Indica el nombre del archivo, con su extensión.');
       const { url, vence_en: venceEn } = subidas.preparar(usuario, { pendienteId: id, donde, nombre, mensaje: args.mensaje ?? null });
       return {
-        comando: comandoDeSubida(url),
-        instrucciones: 'Reemplaza RUTA_DEL_ARCHIVO por la ruta del archivo y ejecútalo en la terminal. Sube por partes de 8 MB; cada parte responde '
-          + 'con JSON y la última dice "listo": true. El enlace es de un solo uso.',
+        ...formasDeSubir(url),
+        url,
+        instrucciones: 'Reemplaza RUTA_DEL_ARCHIVO por la ruta del archivo y ejecuta una de las tres: comando en bash (macOS, Linux, Git Bash), '
+          + 'comando_simple en cualquier terminal con curl, también PowerShell o cmd en Windows (hasta 8 MB), o python en un entorno de código. '
+          + 'Cada parte responde con JSON y la última dice "listo": true. El enlace es de un solo uso: si algo falla a medias, pide otro.',
         vence_en: venceEn,
         pendiente: enlace(id),
       };
+    },
+
+    async adjuntar_base64(args) {
+      const id = await idDePendiente(args.pendiente);
+      const donde = args.donde ?? 'pendiente';
+      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const nombre = String(args.nombre ?? '').split(/[\\/]/).pop().trim();
+      if (!nombre) throw new ErrorDeHerramienta('Indica el nombre del archivo, con su extensión.');
+      const texto = String(args.contenido_base64 ?? '').replace(/^data:[^,]*;base64,/i, '').replace(/\s+/g, '');
+      if (!texto || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(texto)) throw new ErrorDeHerramienta('contenido_base64 no es base64 válido.');
+      const contenido = Buffer.from(texto, /[-_]/.test(texto) ? 'base64url' : 'base64');
+      if (contenido.length === 0) throw new ErrorDeHerramienta('El archivo está vacío.');
+      if (contenido.length > TAMANO_PARTE) {
+        throw new ErrorDeHerramienta(`Pesa más de ${TAMANO_PARTE / 1024 / 1024} MB: usa preparar_subida o adjuntar_desde_url.`);
+      }
+      const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido, tipo: tipoDeArchivo(contenido), mensaje: args.mensaje });
+      return { ...hecho, enlace: enlace(id) };
     },
 
     async actividad_reciente(args) {
