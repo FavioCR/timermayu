@@ -739,7 +739,8 @@ function pedirImagenExterna(direccion, vence, redesInternas, { cualquiera = fals
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return fallar(httpError(422, 'imagen_externa_no_disponible'));
+        // Qué respondió y quién (sin la dirección entera: puede llevar una firma), para contárselo al MCP y al log.
+        return fallar(Object.assign(httpError(422, 'imagen_externa_no_disponible'), { respuesta: res.statusCode, servidor: url.hostname, bloqueo: res.headers['cf-mitigated'] ?? null }));
       }
       const partes = [];
       let tamano = 0;

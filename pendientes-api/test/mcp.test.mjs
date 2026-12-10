@@ -406,6 +406,15 @@ test('el MCP adjunta desde una dirección y deja ver imágenes y archivos, sin p
   assert.equal(chat.at(-1).texto, 'Mira esto');
   assert.deepEqual(chat.at(-1).archivos.map((a) => a.nombre), ['pantalla.png']);
 
+  // Si el servidor del archivo no lo deja bajar, el error dice qué respondió y quién.
+  const vencido = await herramienta(equipo, 'adjuntar_desde_url', {
+    pendiente: pendiente.id, archivo: { download_url: `${sitio}/no-existe?sig=secreto`, file_id: 'file_2' },
+  });
+  assert.equal(vencido.error, true);
+  assert.match(vencido.datos, /127\.0\.0\.1 respondió 404\./);
+  assert.match(vencido.datos, /vuelva a adjuntar/);
+  assert.doesNotMatch(vencido.datos, /secreto/);
+
   // Responder a un mensaje.
   const respuesta = await herramienta(equipo, 'comentar_pendiente', { pendiente: pendiente.id, texto: 'Visto', responde_a: chat.at(-1).id });
   assert.equal(respuesta.error, false, respuesta.datos);

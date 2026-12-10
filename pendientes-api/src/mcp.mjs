@@ -811,12 +811,21 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       } catch (error) {
         const motivo = {
           imagen_externa_invalida: 'la dirección no es válida, o es de una red interna',
-          imagen_externa_no_disponible: 'no respondió con el archivo',
+          imagen_externa_no_disponible: error.respuesta
+            ? `${error.servidor} respondió ${error.respuesta}${[401, 403].includes(error.respuesta) ? ' (no deja descargarlo: el enlace venció o pide una sesión)' : ''}`
+            : 'no respondió con el archivo',
           imagen_externa_tardo: 'tardó demasiado',
           archivo_muy_grande: `pesa más de ${maximo / 1024 / 1024} MB${donde === 'descripcion' ? '' : '; para algo más grande usa preparar_subida'}`,
           archivo_vacio: 'está vacío',
         }[error.message];
-        if (motivo) throw new ErrorDeHerramienta(`No se pudo traer el archivo: ${motivo}.`);
+        if (motivo) {
+          console.warn(`MCP adjuntar_desde_url (${args.archivo?.download_url ? 'archivo de ChatGPT' : 'url'}): ${error.message}`
+            + `${error.respuesta ? ` ${error.respuesta} de ${error.servidor}` : ''}${error.bloqueo ? ` (Cloudflare: ${error.bloqueo})` : ''}`);
+          throw new ErrorDeHerramienta(`No se pudo traer el archivo: ${motivo}.${args.archivo?.download_url
+            ? ' Si es un archivo adjunto en ChatGPT, pídele al usuario que lo vuelva a adjuntar y prueba de nuevo enseguida; si sigue '
+              + 'fallando y tienes el archivo en tu entorno de código (/mnt/data), súbelo con adjuntar_base64.'
+            : ''}`);
+        }
         throw error;
       }
       const nombre = String(args.nombre ?? '').trim() || String(args.archivo?.file_name ?? '').split(/[\\/]/).pop().trim() || descargado.nombre;
