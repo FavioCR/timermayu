@@ -1491,12 +1491,24 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     anotarEdicion(quien, item);
   }
 
+  // Los últimos 50 avisos de `yo`; con `agenteId`, los últimos 50 que ese agente también puede ver.
+  function ultimosAvisos(yo, agenteId = null) {
+    return db.prepare(`SELECT n.id AS notificacion_id, n.leida_en, a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via,
+        a.tipo, a.datos, a.creado_en
+      FROM notificaciones n JOIN actividad a ON a.id = n.actividad_id
+      WHERE n.perfil_id = ? AND ${ACTIVIDAD_VISIBLE} ${agenteId ? `AND ${ACTIVIDAD_VISIBLE}` : ''}
+      ORDER BY n.creado_en DESC, n.rowid DESC LIMIT 50`).all(yo, yo, yo, ...(agenteId ? [agenteId, agenteId] : []))
+      .map(({ notificacion_id: id, leida_en: leidaEn, ...actividad }) => ({ id, leida: leidaEn !== null, actividad: actividadFila(actividad) }));
+  }
+
   // Varias ediciones seguidas de la misma persona quedan en una sola entrada (no en la de una mención, que es un aviso).
   function anotarEdicion(quien, item) {
     const ultima = db.prepare('SELECT id, perfil_id, autor, via, tipo, datos, creado_en FROM actividad WHERE pendiente_id = ? ORDER BY creado_en DESC, rowid DESC LIMIT 1')
       .get(item.id);
     const mia = ultima?.perfil_id === quien.perfil_id && ultima?.autor === quien.nombre
-      && (ultima?.via ?? null) === (quien.via?.nombre ?? null);
+      && (ultima?.via ?? null) === (quien.via?.nombre ?? null)
+      // Si la persona ya leyó el aviso de lo que el agente hizo en su nombre, lo siguiente se le avisa de nuevo.
+      && !(quien.via && db.prepare('SELECT 1 FROM notificaciones WHERE actividad_id = ? AND perfil_id = ? AND leida_en IS NOT NULL').get(ultima.id, quien.perfil_id));
     const hace = ultima ? Date.now() - Date.parse(ultima.creado_en) : Infinity;
     if (mia && ultima.tipo === 'creado' && hace < DESCRIBIR_AL_CREAR_MS) return;
     if (mia && ultima.tipo === 'descripcion' && !ultima.datos && hace < UNIR_DESCRIPCION_MS) {
@@ -2598,21 +2610,12 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     // Los avisos de `yo` para el agente que actúa por esa persona: solo lo que el agente también puede ver (nada de sus
     // organizaciones privadas). Leerlos no los marca como leídos.
-    listarNotificacionesPara(agenteId, yo) {
-      const loVe = db.prepare(`SELECT 1 FROM actividad a WHERE a.id = ? AND ${ACTIVIDAD_VISIBLE}`);
-      const notificaciones = this.listarNotificaciones(yo).notificaciones.filter((n) => loVe.get(n.actividad.id, agenteId, agenteId));
-      return { notificaciones };
-    },
+    listarNotificacionesPara: (agenteId, yo) => ({ notificaciones: ultimosAvisos(yo, agenteId) }),
 
     // La cuenta del equipo no es un perfil: no recibe avisos.
     listarNotificaciones(yo) {
       if (!yo) return { notificaciones: [], no_leidas: 0, sin_leer: [] };
-      const notificaciones = db.prepare(`SELECT n.id AS notificacion_id, n.leida_en, a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via,
-          a.tipo, a.datos, a.creado_en
-        FROM notificaciones n JOIN actividad a ON a.id = n.actividad_id
-        WHERE n.perfil_id = ? AND ${ACTIVIDAD_VISIBLE} ORDER BY n.creado_en DESC, n.rowid DESC LIMIT 50`).all(yo, yo, yo)
-        .map(({ notificacion_id: id, leida_en: leidaEn, ...actividad }) => ({ id, leida: leidaEn !== null, actividad: actividadFila(actividad) }));
-      return { notificaciones, no_leidas: this.noLeidas(yo), sin_leer: this.sinLeer(yo) };
+      return { notificaciones: ultimosAvisos(yo), no_leidas: this.noLeidas(yo), sin_leer: this.sinLeer(yo) };
     },
 
     // Los pendientes con avisos sin leer (todos, no solo los 50 de la lista), para marcar sus tarjetas. Las menciones
@@ -2859,10 +2862,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     puedeVer: (yo, pendienteId) => Boolean(pendiente(yo, pendienteId)),
     esAgente: (id) => perfil(id)?.tipo === 'agente',
 
-    // Lo que esta persona le permitió a ese agente, o null. Solo cuenta mientras siga siendo un agente.
+    // Lo que esta persona le permitió a ese agente, o null. Solo cuenta mientras siga siendo un agente con contraseña.
     delegacion(perfilId, agenteId) {
       const row = db.prepare(`SELECT d.ver_avisos, d.publicar FROM delegaciones d JOIN perfiles a ON a.id = d.agente_id
-        WHERE d.perfil_id = ? AND d.agente_id = ? AND a.tipo = 'agente'`).get(perfilId, agenteId);
+        WHERE d.perfil_id = ? AND d.agente_id = ? AND a.tipo = 'agente' AND a.password_hash IS NOT NULL`).get(perfilId, agenteId);
       return row ? { ver_avisos: Boolean(row.ver_avisos), publicar: Boolean(row.publicar) } : null;
     },
 

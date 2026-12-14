@@ -56,7 +56,7 @@ function CampoWhatsApp({
 }
 
 // Persona o agente: una IA conectada por el MCP, que puede actuar por quien se lo permita.
-function ElegirTipo({ valor, onCambiar }: { valor: TipoPerfil; onCambiar: (tipo: TipoPerfil) => void }) {
+function ElegirTipo({ valor, onCambiar, aviso }: { valor: TipoPerfil; onCambiar: (tipo: TipoPerfil) => void; aviso?: string }) {
   const id = useId()
   return (
     <div className="flex items-center justify-between gap-3 text-sm">
@@ -65,6 +65,9 @@ function ElegirTipo({ valor, onCambiar }: { valor: TipoPerfil; onCambiar: (tipo:
           <Bot className="size-4 text-muted-foreground" /> Cuenta de agente
         </span>
         <span className="text-xs text-muted-foreground">Para una IA. Solo actúa por otra persona si esa persona se lo permite.</span>
+        <span aria-live="polite" className="text-xs font-medium text-destructive">
+          {aviso}
+        </span>
       </label>
       <Switch id={id} checked={valor === "agente"} onCheckedChange={(agente) => onCambiar(agente ? "agente" : "persona")} />
     </div>
@@ -121,6 +124,9 @@ function PermisosDeAgentes({ credenciales, agentes }: { credenciales: string; ag
             <p className="flex items-center gap-2 text-sm font-medium">
               <PerfilAvatar perfil={agente} size="sm" /> {agente.nombre}
             </p>
+            {!agente.tiene_contrasena && (
+              <p className="pl-8 text-xs text-muted-foreground">Todavía no tiene contraseña. Ponle una para poder darle permiso.</p>
+            )}
             {PERMISOS.map(([permiso, nombre, ayuda]) => (
               <div key={permiso} className="flex items-center justify-between gap-3 pl-8">
                 <label htmlFor={`${id}-${agente.id}-${permiso}`} className="flex flex-col text-sm">
@@ -130,7 +136,7 @@ function PermisosDeAgentes({ credenciales, agentes }: { credenciales: string; ag
                 <Switch
                   id={`${id}-${agente.id}-${permiso}`}
                   checked={permisos[permiso]}
-                  disabled={!dadas || guardando}
+                  disabled={!dadas || guardando || !agente.tiene_contrasena}
                   onCheckedChange={(valor) => cambiar(agente.id, { ...permisos, [permiso]: valor })}
                 />
               </div>
@@ -239,7 +245,17 @@ function EditorPerfil({
           )}
         </Field>
         <SelectorColor valor={color} onCambiar={setColor} etiqueta="Color del perfil" />
-        <ElegirTipo valor={tipo} onCambiar={setTipo} />
+        <ElegirTipo
+          valor={tipo}
+          onCambiar={setTipo}
+          aviso={
+            tipo === perfil.tipo
+              ? undefined
+              : tipo === "persona"
+                ? "Al guardar se borran los permisos que le dieron; si vuelve a ser agente, cada persona tendrá que darlos otra vez."
+                : "Al guardar se borran los permisos que este perfil le haya dado a otros agentes."
+          }
+        />
       </FieldGroup>
       {esYo && perfil.tipo === "persona" && agentes.length > 0 && <PermisosDeAgentes credenciales={credenciales} agentes={agentes} />}
       <div className="flex gap-2">

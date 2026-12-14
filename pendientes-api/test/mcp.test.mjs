@@ -5,6 +5,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { createApp, PERMITIDO_AL_DELEGADO } from '../src/server.mjs';
@@ -50,7 +51,7 @@ async function startServer(t, opciones = {}) {
     const texto = result.content[0].text;
     return { error: result.isError, datos: result.isError ? texto : JSON.parse(texto), contenido: result.content };
   };
-  return { base, api, conContrasena, mcp, herramienta };
+  return { base, dataDir, api, conContrasena, mcp, herramienta };
 }
 
 test('la descripción va y vuelve entre Markdown y el documento del editor', () => {
@@ -561,7 +562,7 @@ test('ver_pendiente avisa de ver_archivo cuando la descripción tiene imágenes 
 });
 
 test('un agente actúa en nombre de otra persona solo con su permiso, y queda marcado', async (t) => {
-  const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
+  const { base, dataDir, api, conContrasena, mcp, herramienta } = await startServer(t);
   const favio = await conContrasena('Favio');
   const junior = await conContrasena('Junior');
   const { datos: { perfil: agente } } = await api('POST', '/perfiles', { nombre: 'Ayudante', tipo: 'agente' });
@@ -638,6 +639,40 @@ test('un agente actúa en nombre de otra persona solo con su permiso, y queda ma
   const secreto = (await api('POST', '', { texto: 'Privado', proyecto_id: proyecto.id, tipo: null }, como(favio))).datos.pendiente;
   assert.match((await comentar({ pendiente: secreto.id })).datos, /404/);
   assert.equal((await api('GET', `/${secreto.id}/comentarios`, undefined, como(favio))).datos.comentarios.length, 0);
+
+  // "yo", hablando como Favio, es Favio.
+  const deYo = (await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Para mí', responsable: 'yo', tipo: null, como: 'Favio' })).datos.creado;
+  assert.equal(deYo.responsable, 'Favio');
+
+  // Al crear sin proyecto o sin responsable se crea igual, pero se recomienda completarlo.
+  assert.match((await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Suelto', tipo: null })).datos.recomendacion, /sin proyecto ni responsable/);
+  const abierto = (await api('POST', '/proyectos', { nombre: 'Abierto' })).datos.proyecto;
+  assert.equal((await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Completo', tipo: null, proyecto: abierto.nombre, responsable: 'Favio' })).datos.recomendacion, undefined);
+
+  // Dos ediciones seguidas son un solo aviso, salvo que Favio ya haya leído el primero.
+  const describir = () => herramienta(bot.auth, 'actualizar_pendiente', { pendiente: creado.id, agregar_a_descripcion: 'algo', como: 'Favio' });
+  const deDescripcion = async () => (await api('GET', '/notificaciones', undefined, como(favio))).datos.notificaciones
+    .filter((n) => n.actividad.tipo === 'descripcion');
+  await describir();
+  await describir();
+  const [primero, ...otros] = await deDescripcion();
+  assert.equal(otros.length, 0);
+  await api('POST', '/notificaciones/leidas', { ids: [primero.id] }, como(favio));
+  await describir();
+  assert.deepEqual((await deDescripcion()).map((n) => n.leida), [false, true]);
+
+  // Muchos avisos privados recientes no le tapan al agente los compartidos, ni se le muestran.
+  await permitir(favio, { ver_avisos: true, publicar: true });
+  const antesDePrivados = (await bandeja()).datos;
+  const db = new DatabaseSync(path.join(dataDir, 'pendientes.db'));
+  const ahora = new Date(Date.now() + 60_000).toISOString();
+  for (let i = 0; i < 60; i += 1) {
+    db.prepare("INSERT INTO actividad (id, pendiente_id, texto_pendiente, perfil_id, autor, tipo, creado_en) VALUES (?, ?, 'Privado', NULL, 'X', 'texto', ?)").run(`p${i}`, secreto.id, ahora);
+    db.prepare('INSERT INTO notificaciones (id, perfil_id, actividad_id, creado_en) VALUES (?, ?, ?, ?)').run(`n${i}`, favio.perfil.id, `p${i}`, ahora);
+  }
+  db.close();
+  assert.deepEqual((await bandeja()).datos.avisos_sin_leer, antesDePrivados.avisos_sin_leer);
+  assert.ok(antesDePrivados.avisos_sin_leer.length > 0);
 
   // Quitar el permiso corta al momento; y las cabeceras internas no sirven desde afuera.
   await permitir(favio, { ver_avisos: false, publicar: false });
