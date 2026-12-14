@@ -103,9 +103,15 @@ export type Sugerencia = {
   imagenes: number[]
 }
 
+export type TipoPerfil = "persona" | "agente"
+
+// Lo que una persona le deja hacer a una cuenta de agente (una IA conectada por el MCP) en su nombre.
+export type Delegacion = { perfil_id: string; agente_id: string; ver_avisos: boolean; publicar: boolean }
+
 export type Perfil = {
   id: string
   nombre: string
+  tipo: TipoPerfil
   correo: string | null
   // Solo dígitos, con código de país (como lo pide wa.me).
   telefono: string | null
@@ -207,6 +213,8 @@ export type Actividad = {
   texto_pendiente: string
   perfil_id: string | null
   autor: string
+  // El agente que lo hizo en nombre del autor (null: lo hizo el autor).
+  via: string | null
   tipo: TipoActividad
   datos: DatosActividad | null
   creado_en: string
@@ -233,6 +241,8 @@ export type Comentario = {
   pendiente_id: string
   perfil_id: string | null
   autor: string
+  // El agente que lo escribió en nombre del autor (null: lo escribió el autor).
+  via: string | null
   texto: string
   // El mensaje al que responde, como en WhatsApp; puede ya no estar si se borró.
   respuesta_a: string | null
@@ -293,6 +303,9 @@ const MENSAJES: Record<string, string> = {
   perfil_invalido: "Ese perfil ya no existe. Recarga la página.",
   nombre_invalido: "Escribe un nombre (máximo 40 caracteres, o 60 en proyectos).",
   perfil_duplicado: "Ya hay un perfil con ese nombre.",
+  agente_sin_contrasena: "Ese agente todavía no tiene contraseña: ponle una antes, para que nadie más entre por él.",
+  delegar_con_perfil: "Cada persona da su propio permiso: entra con tu perfil.",
+  no_es_agente: "Esa cuenta ya no es de agente. Recarga la página.",
   nombre_reservado: "Ese nombre es el de la cuenta del equipo; elige otro.",
   correo_invalido: "Ese correo no parece válido.",
   telefono_invalido: "Escribe el teléfono con código de país, por ejemplo +506 8888 8888.",
@@ -739,13 +752,19 @@ export const api = {
   perfiles: {
     listar: (credenciales: string) =>
       pedir<{ perfiles: Perfil[] }>(credenciales, "GET", "/perfiles").then((data) => data.perfiles),
-    crear: (credenciales: string, datos: { nombre: string; color: string; correo: string | null; telefono: string | null }) =>
+    crear: (credenciales: string, datos: Pick<Perfil, "nombre" | "color" | "correo" | "telefono" | "tipo">) =>
       pedir<{ perfil: Perfil }>(credenciales, "POST", "/perfiles", datos).then((data) => data.perfil),
-    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Perfil, "nombre" | "correo" | "telefono" | "color">>) =>
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Perfil, "nombre" | "correo" | "telefono" | "color" | "tipo">>) =>
       pedir<{ perfil: Perfil }>(credenciales, "PATCH", `/perfiles/${id}`, cambios).then((data) => data.perfil),
     ponerContrasena: (credenciales: string, id: string, contrasena: string) =>
       pedir<{ perfil: Perfil }>(credenciales, "PUT", `/perfiles/${id}/contrasena`, { contrasena }).then((data) => data.perfil),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/perfiles/${id}`),
+  },
+  // Los permisos que le di a cada agente para actuar por mí.
+  delegaciones: {
+    listar: (credenciales: string) => pedir<{ dadas: Delegacion[] }>(credenciales, "GET", "/delegaciones").then((data) => data.dadas),
+    poner: (credenciales: string, agenteId: string, permisos: Pick<Delegacion, "ver_avisos" | "publicar">) =>
+      pedir<{ dadas: Delegacion[] }>(credenciales, "PUT", `/delegaciones/${agenteId}`, permisos).then((data) => data.dadas),
   },
   actividad: {
     listar: (credenciales: string, antes?: string) =>

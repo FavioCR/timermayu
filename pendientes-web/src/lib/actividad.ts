@@ -5,6 +5,9 @@ import { sinFormato } from "@/lib/formato"
 // "Favio", "Favio y Kenny", "Favio, Kenny y Junior".
 export const unirNombres = (nombres: string[] = []) => new Intl.ListFormat("es", { type: "conjunction" }).format(nombres)
 
+// Quién lo hizo: si fue un agente en su nombre, se dice.
+export const autorDe = ({ autor, via }: { autor: string; via: string | null }) => (via ? `${autor} · vía agente` : autor)
+
 const nombreDeEstado = (estado: string | null | undefined) => COLUMNAS.find((columna) => columna.id === estado)?.name ?? estado ?? ""
 
 // Lo que hizo el autor, para poner después de su nombre: "Diego" + " movió «Facturación» a Haciendo".

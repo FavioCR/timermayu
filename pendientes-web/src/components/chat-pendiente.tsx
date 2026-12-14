@@ -598,6 +598,7 @@ export function ChatPendiente({
                   <div className={cn("flex max-w-[85%] min-w-0 flex-col gap-1", mio && "items-end")}>
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       {!mio && <span className="font-medium text-foreground">{comentario.autor}</span>}
+                      {comentario.via && <span title="Lo escribió un agente con permiso para publicar en su nombre">vía agente</span>}
                       {comentario.revision && (
                         <span className="flex items-center gap-1 font-medium text-primary">
                           <ScanEye className="size-3.5" /> Pidió revisión

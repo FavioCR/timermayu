@@ -22,7 +22,7 @@ import {
 } from "lucide-react"
 
 import { api, esNoAutorizado, mensajeDeError, type Actividad, type TipoActividad } from "@/lib/api"
-import { describir, detalleDe, dia, fechaCompleta, haceCuanto } from "@/lib/actividad"
+import { autorDe, describir, detalleDe, dia, fechaCompleta, haceCuanto } from "@/lib/actividad"
 import { COLUMNAS } from "@/lib/estados"
 
 const ICONOS: Record<TipoActividad, typeof Plus> = {
@@ -91,7 +91,7 @@ export function ListaActividad({
               const detalle = detalleDe(actividad)
               const frase = (
                 <>
-                  <span className="font-medium text-foreground">{actividad.autor}</span> {describir(actividad, { conTitulo, yo })}
+                  <span className="font-medium text-foreground">{autorDe(actividad)}</span> {describir(actividad, { conTitulo, yo })}
                 </>
               )
               return (

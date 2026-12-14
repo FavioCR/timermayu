@@ -1,5 +1,5 @@
-import { useId, useState, type FormEvent } from "react"
-import { KeyRound, Lock, Pencil, Plus, Trash2 } from "lucide-react"
+import { useEffect, useId, useState, type FormEvent } from "react"
+import { Bot, KeyRound, Lock, Pencil, Plus, Trash2 } from "lucide-react"
 import { formatPhoneNumberIntl, isValidPhoneNumber, parsePhoneNumber } from "react-phone-number-input"
 import paises from "react-phone-number-input/locale/es.json"
 
@@ -17,9 +17,10 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { PhoneInput } from "@/components/ui/phone-input"
-import { colorLibre, type Perfil, type Usuario } from "@/lib/api"
+import { Switch } from "@/components/ui/switch"
+import { api, colorLibre, mensajeDeError, type Delegacion, type Perfil, type TipoPerfil, type Usuario } from "@/lib/api"
 
-export type CambiosPerfil = { nombre: string; correo: string | null; telefono: string | null; color: string; contrasena: string }
+export type CambiosPerfil = { nombre: string; correo: string | null; telefono: string | null; color: string; tipo: TipoPerfil; contrasena: string }
 
 const telefonoValido = (telefono: string) => !telefono || isValidPhoneNumber(telefono)
 
@@ -54,12 +55,104 @@ function CampoWhatsApp({
   )
 }
 
+// Persona o agente: una IA conectada por el MCP, que puede actuar por quien se lo permita.
+function ElegirTipo({ valor, onCambiar }: { valor: TipoPerfil; onCambiar: (tipo: TipoPerfil) => void }) {
+  const id = useId()
+  return (
+    <div className="flex items-center justify-between gap-3 text-sm">
+      <label htmlFor={id} className="flex flex-col">
+        <span className="flex items-center gap-1.5 font-medium">
+          <Bot className="size-4 text-muted-foreground" /> Cuenta de agente
+        </span>
+        <span className="text-xs text-muted-foreground">Para una IA. Solo actúa por otra persona si esa persona se lo permite.</span>
+      </label>
+      <Switch id={id} checked={valor === "agente"} onCheckedChange={(agente) => onCambiar(agente ? "agente" : "persona")} />
+    </div>
+  )
+}
+
+const PERMISOS = [
+  ["ver_avisos", "Ver mis avisos", "Los lee sin marcarlos como leídos."],
+  ["publicar", "Publicar por mí", "Crear, mover, comentar y pasar pendientes. Sale como «vía agente» y te avisa."],
+] as const
+
+// Lo que cada agente puede hacer en nombre de quien entró. Se guarda al momento, sin el botón Guardar.
+function PermisosDeAgentes({ credenciales, agentes }: { credenciales: string; agentes: Perfil[] }) {
+  const id = useId()
+  const [dadas, setDadas] = useState<Delegacion[] | null>(null)
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let vigente = true
+    api.delegaciones.listar(credenciales).then(
+      (lista) => vigente && setDadas(lista),
+      (err) => vigente && setError(mensajeDeError(err))
+    )
+    return () => {
+      vigente = false
+    }
+  }, [credenciales])
+
+  async function cambiar(agenteId: string, permisos: Pick<Delegacion, "ver_avisos" | "publicar">) {
+    setGuardando(true)
+    setError("")
+    try {
+      setDadas(await api.delegaciones.poner(credenciales, agenteId, permisos))
+    } catch (err) {
+      setError(mensajeDeError(err))
+    }
+    setGuardando(false)
+  }
+
+  return (
+    <section aria-label="Agentes que pueden actuar por mí" className="flex flex-col gap-3 border-t pt-3">
+      <div>
+        <h3 className="text-sm font-medium">Agentes que pueden actuar por mí</h3>
+        <p className="text-xs text-muted-foreground">
+          Solo cuando alguien se lo ordena. No pueden aprobar ni rebotar por ti, ni ver tus notas u organizaciones privadas. Se guarda al cambiarlo.
+        </p>
+      </div>
+      {agentes.map((agente) => {
+        const actual = dadas?.find((delegacion) => delegacion.agente_id === agente.id)
+        const permisos = { ver_avisos: actual?.ver_avisos ?? false, publicar: actual?.publicar ?? false }
+        return (
+          <div key={agente.id} className="flex flex-col gap-2">
+            <p className="flex items-center gap-2 text-sm font-medium">
+              <PerfilAvatar perfil={agente} size="sm" /> {agente.nombre}
+            </p>
+            {PERMISOS.map(([permiso, nombre, ayuda]) => (
+              <div key={permiso} className="flex items-center justify-between gap-3 pl-8">
+                <label htmlFor={`${id}-${agente.id}-${permiso}`} className="flex flex-col text-sm">
+                  {nombre}
+                  <span className="text-xs text-muted-foreground">{ayuda}</span>
+                </label>
+                <Switch
+                  id={`${id}-${agente.id}-${permiso}`}
+                  checked={permisos[permiso]}
+                  disabled={!dadas || guardando}
+                  onCheckedChange={(valor) => cambiar(agente.id, { ...permisos, [permiso]: valor })}
+                />
+              </div>
+            ))}
+          </div>
+        )
+      })}
+      {error && <FieldError>{error}</FieldError>}
+    </section>
+  )
+}
+
 function EditorPerfil({
+  credenciales,
+  agentes,
   perfil,
   esYo,
   onGuardar,
   onCancelar,
 }: {
+  credenciales: string
+  agentes: Perfil[]
   perfil: Perfil
   esYo: boolean
   onGuardar: (cambios: CambiosPerfil) => Promise<boolean>
@@ -70,6 +163,7 @@ function EditorPerfil({
   const [correo, setCorreo] = useState(perfil.correo ?? "")
   const [telefono, setTelefono] = useState(perfil.telefono ? `+${perfil.telefono}` : "")
   const [color, setColor] = useState(perfil.color.toUpperCase())
+  const [tipo, setTipo] = useState(perfil.tipo)
   const [contrasena, setContrasena] = useState("")
   const [guardando, setGuardando] = useState(false)
   const [telefonoMal, setTelefonoMal] = useState(false)
@@ -81,7 +175,7 @@ function EditorPerfil({
       return
     }
     setGuardando(true)
-    const listo = await onGuardar({ nombre: nombre.trim(), correo: correo.trim() || null, telefono: telefono.trim() || null, color, contrasena })
+    const listo = await onGuardar({ nombre: nombre.trim(), correo: correo.trim() || null, telefono: telefono.trim() || null, color, tipo, contrasena })
     setGuardando(false)
     if (listo) onCancelar()
   }
@@ -145,7 +239,9 @@ function EditorPerfil({
           )}
         </Field>
         <SelectorColor valor={color} onCambiar={setColor} etiqueta="Color del perfil" />
+        <ElegirTipo valor={tipo} onCambiar={setTipo} />
       </FieldGroup>
+      {esYo && perfil.tipo === "persona" && agentes.length > 0 && <PermisosDeAgentes credenciales={credenciales} agentes={agentes} />}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={guardando || !nombre.trim()}>
           {guardando ? "Guardando…" : "Guardar"}
@@ -160,6 +256,7 @@ function EditorPerfil({
 
 // Los callbacks devuelven el mensaje de error, o null si salió bien.
 export function PerfilesDialog({
+  credenciales,
   abierto,
   onAbiertoChange,
   perfiles,
@@ -169,12 +266,13 @@ export function PerfilesDialog({
   onActualizar,
   onBorrar,
 }: {
+  credenciales: string
   abierto: boolean
   onAbiertoChange: (abierto: boolean) => void
   perfiles: Perfil[]
   asignados: Map<string, number>
   usuario: Usuario | null
-  onCrear: (datos: { nombre: string; color: string; correo: string | null; telefono: string | null }) => Promise<string | null>
+  onCrear: (datos: Omit<CambiosPerfil, "contrasena">) => Promise<string | null>
   onActualizar: (perfil: Perfil, cambios: CambiosPerfil) => Promise<string | null>
   onBorrar: (perfil: Perfil) => Promise<string | null>
 }) {
@@ -182,6 +280,7 @@ export function PerfilesDialog({
   const [correo, setCorreo] = useState("")
   const [telefono, setTelefono] = useState("")
   const [color, setColor] = useState<string | null>(null)
+  const [tipo, setTipo] = useState<TipoPerfil>("persona")
   const [editando, setEditando] = useState<string | null>(null)
   const [confirmando, setConfirmando] = useState<string | null>(null)
   const [error, setError] = useState("")
@@ -195,13 +294,14 @@ export function PerfilesDialog({
       setError("Revisa el WhatsApp: el número no corresponde a ese país.")
       return
     }
-    const fallo = await onCrear({ nombre: nombre.trim(), color: colorElegido, correo: correo.trim() || null, telefono: telefono.trim() || null })
+    const fallo = await onCrear({ nombre: nombre.trim(), color: colorElegido, correo: correo.trim() || null, telefono: telefono.trim() || null, tipo })
     setError(fallo ?? "")
     if (!fallo) {
       setNombre("")
       setCorreo("")
       setTelefono("")
       setColor(null)
+      setTipo("persona")
     }
   }
 
@@ -250,6 +350,11 @@ export function PerfilesDialog({
                     <p className="flex items-center gap-1.5 text-sm font-medium">
                       <span className="truncate">{perfil.nombre}</span>
                       {esYo && <Badge variant="secondary">Tú</Badge>}
+                      {perfil.tipo === "agente" && (
+                        <Badge variant="outline">
+                          <Bot /> Agente
+                        </Badge>
+                      )}
                       {perfil.tiene_contrasena && <KeyRound className="size-3.5 shrink-0 text-muted-foreground" aria-label="Tiene contraseña" />}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
@@ -311,7 +416,14 @@ export function PerfilesDialog({
                   )}
                 </div>
                 {editando === perfil.id && (
-                  <EditorPerfil perfil={perfil} esYo={esYo} onGuardar={(cambios) => guardar(perfil, cambios)} onCancelar={() => setEditando(null)} />
+                  <EditorPerfil
+                    credenciales={credenciales}
+                    agentes={perfiles.filter((otro) => otro.tipo === "agente")}
+                    perfil={perfil}
+                    esYo={esYo}
+                    onGuardar={(cambios) => guardar(perfil, cambios)}
+                    onCancelar={() => setEditando(null)}
+                  />
                 )}
               </li>
             )
@@ -345,6 +457,7 @@ export function PerfilesDialog({
             <CampoWhatsApp aria-label="WhatsApp del perfil nuevo (opcional)" valor={telefono} onCambiar={setTelefono} />
           </div>
           <SelectorColor valor={colorElegido} onCambiar={setColor} etiqueta="Color del perfil" />
+          <ElegirTipo valor={tipo} onCambiar={setTipo} />
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}

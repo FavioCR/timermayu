@@ -1299,7 +1299,7 @@ export function Tablero({
     toast.success(nuevos.length === 1 ? "Se creó 1 pendiente" : `Se crearon ${nuevos.length} pendientes`)
   }
 
-  async function crearPerfil(datos: { nombre: string; color: string; correo: string | null; telefono: string | null }) {
+  async function crearPerfil(datos: Parameters<typeof api.perfiles.crear>[1]) {
     try {
       const nuevo = await api.perfiles.crear(credenciales, datos)
       setPerfiles((actuales) => [...actuales, nuevo])
@@ -2280,6 +2280,7 @@ export function Tablero({
       {perfilesAbiertos && (
         <Suspense fallback={null}>
           <PerfilesDialog
+            credenciales={credenciales}
             abierto={ventana === "perfiles"}
             onAbiertoChange={(siguiente) => setVentana(siguiente ? "perfiles" : null)}
             perfiles={perfiles}

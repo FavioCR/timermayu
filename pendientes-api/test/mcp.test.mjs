@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { createApp } from '../src/server.mjs';
+import { createApp, PERMITIDO_AL_DELEGADO } from '../src/server.mjs';
 import { descripcionATexto, textoADescripcion } from '../src/mcp.mjs';
 import { redireccionValida } from '../src/oauth.mjs';
 
@@ -558,4 +558,108 @@ test('ver_pendiente avisa de ver_archivo cuando la descripción tiene imágenes 
   const conImagen = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos;
   assert.deepEqual(conImagen.archivos, []);
   assert.match(conImagen.nota, /ver_archivo/);
+});
+
+test('un agente actúa en nombre de otra persona solo con su permiso, y queda marcado', async (t) => {
+  const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
+  const favio = await conContrasena('Favio');
+  const junior = await conContrasena('Junior');
+  const { datos: { perfil: agente } } = await api('POST', '/perfiles', { nombre: 'Ayudante', tipo: 'agente' });
+  assert.equal(agente.tipo, 'agente');
+  const como = (quien) => ({ Authorization: quien.auth });
+  const permitir = (quien, permisos, id = agente.id) => api('PUT', `/delegaciones/${id}`, permisos, como(quien));
+
+  // Sin contraseña cualquiera podría entrar por el agente: no se le da permiso.
+  assert.deepEqual((await permitir(favio, { ver_avisos: true, publicar: true })).datos, { error: 'agente_sin_contrasena' });
+  const bot = await conContrasena('Ayudante');
+  assert.equal((await permitir(favio, { ver_avisos: true, publicar: true }, junior.perfil.id)).status, 422);
+  assert.equal((await api('PUT', `/delegaciones/${agente.id}`, { ver_avisos: true, publicar: true })).status, 403);
+  assert.equal((await permitir(bot, { ver_avisos: true, publicar: true })).status, 403);
+
+  // `como` y sus reglas solo los ve un agente.
+  const esquema = async (auth) => (await (await mcp(auth, 'tools/list')).json()).result.tools;
+  const conComo = (tools) => tools.filter((h) => h.inputSchema.properties.como).map((h) => h.name);
+  assert.deepEqual(conComo(await esquema(favio.auth)), []);
+  const deAgente = await esquema(bot.auth);
+  assert.deepEqual(conComo(deAgente), ['mi_bandeja', 'crear_pendiente', 'actualizar_pendiente', 'comentar_pendiente', 'traspasar_pendiente', 'pedir_revision']);
+  assert.match(deAgente.find((h) => h.name === 'comentar_pendiente').inputSchema.properties.como.description, /ordena explícitamente.*Nunca lo uses por tu cuenta/);
+  const inicio = async (auth) => (await (await mcp(auth, 'initialize', { protocolVersion: '2025-06-18' })).json()).result.instructions;
+  assert.match(await inicio(bot.auth), /ordena explícitamente/);
+  assert.doesNotMatch(await inicio(favio.auth), /cuenta es de agente/);
+  assert.match((await herramienta(favio.auth, 'comentar_pendiente', { pendiente: '#1', texto: 'x', como: 'Junior' })).datos, /No encontré|Solo una cuenta de agente/);
+
+  const { creado } = (await herramienta(junior.auth, 'crear_pendiente', { titulo: 'Arreglar login', responsable: 'Favio', tipo: null })).datos;
+  const comentar = (args = {}) => herramienta(bot.auth, 'comentar_pendiente', { pendiente: creado.id, texto: 'Listo, @Junior', como: 'Favio', ...args });
+  const bandeja = () => herramienta(bot.auth, 'mi_bandeja', { como: 'Favio' });
+
+  // Sin permiso, nada; y cada permiso abre solo lo suyo.
+  assert.match((await comentar()).datos, /Favio no te dio permiso/);
+  assert.match((await bandeja()).datos, /Favio no te dio permiso/);
+  await permitir(favio, { ver_avisos: true, publicar: false });
+  assert.equal((await comentar()).error, true);
+  const vista = (await bandeja()).datos;
+  assert.equal(vista.bandeja_de, 'Favio');
+  assert.deepEqual(vista.mis_pendientes.map((p) => p.titulo), ['Arreglar login']);
+  assert.equal(vista.avisos_sin_leer.length, 1);
+  // Leerlos no los marca como leídos.
+  assert.equal((await api('GET', '/notificaciones', undefined, como(favio))).datos.no_leidas, 1);
+
+  await permitir(favio, { ver_avisos: false, publicar: true });
+  assert.equal((await bandeja()).error, true);
+  const hecho = await comentar();
+  assert.equal(hecho.error, false, hecho.datos);
+  assert.deepEqual([hecho.datos.mensaje.autor, hecho.datos.mensaje.via_agente], ['Favio', true]);
+  // Sin `como`, es el agente quien habla.
+  assert.equal((await comentar({ como: undefined })).datos.mensaje.autor, 'Ayudante');
+
+  const { datos: { comentarios } } = await api('GET', `/${creado.id}/comentarios`);
+  assert.deepEqual(comentarios.map((c) => [c.autor, c.via]), [['Favio', 'Ayudante'], ['Ayudante', null]]);
+  // Le llega a quien mencionó, y también a Favio, que así se entera de lo que se hizo en su nombre.
+  for (const quien of [junior, favio]) {
+    const { datos } = await api('GET', '/notificaciones', undefined, como(quien));
+    assert.ok(datos.notificaciones.some((n) => n.actividad.tipo === 'comentario' && n.actividad.autor === 'Favio' && n.actividad.via === 'Ayudante'));
+  }
+
+  // Lo demás no se hace en nombre de nadie, ni tampoco como el agente por descuido.
+  assert.match((await herramienta(bot.auth, 'aprobar_pendiente', { pendiente: creado.id, como: 'Favio' })).datos, /no se puede usar en nombre de otra persona/);
+  assert.deepEqual((await api('GET', `/${creado.id}`)).datos.pendiente.aprobaciones, []);
+
+  // Crear, mover y pasar a otro también quedan marcados.
+  const nuevo = (await herramienta(bot.auth, 'crear_pendiente', { titulo: 'En su nombre', tipo: null, como: 'Favio' })).datos.creado;
+  assert.equal((await herramienta(bot.auth, 'actualizar_pendiente', { pendiente: nuevo.id, estado: 'haciendo', como: 'Favio' })).error, false);
+  assert.equal((await herramienta(bot.auth, 'traspasar_pendiente', { pendiente: nuevo.id, a: 'Junior', como: 'Favio' })).error, false);
+  const { datos: { actividad } } = await api('GET', `/${nuevo.id}/actividad`);
+  assert.equal(actividad.length, 3);
+  assert.ok(actividad.every((a) => a.autor === 'Favio' && a.via === 'Ayudante'));
+
+  // Lo privado de Favio no existe para el agente: ni lo ve, ni lo toca, ni pone nada ahí.
+  const privado = (await api('POST', '/organizaciones', { nombre: 'Solo mía', compartida: false }, como(favio))).datos.organizacion;
+  const proyecto = (await api('POST', '/proyectos', { nombre: 'Secreto', organizacion_id: privado.id }, como(favio))).datos.proyecto;
+  const secreto = (await api('POST', '', { texto: 'Privado', proyecto_id: proyecto.id, tipo: null }, como(favio))).datos.pendiente;
+  assert.match((await comentar({ pendiente: secreto.id })).datos, /404/);
+  assert.equal((await api('GET', `/${secreto.id}/comentarios`, undefined, como(favio))).datos.comentarios.length, 0);
+
+  // Quitar el permiso corta al momento; y las cabeceras internas no sirven desde afuera.
+  await permitir(favio, { ver_avisos: false, publicar: false });
+  assert.match((await comentar()).datos, /no te dio permiso/);
+  assert.deepEqual((await api('GET', '/delegaciones', undefined, como(favio))).datos, { dadas: [], recibidas: [] });
+  await permitir(favio, { ver_avisos: true, publicar: true });
+  const afuera = await fetch(`${base}/api/pendientes/notificaciones`, { headers: { ...como(bot), 'X-Interno-Como': favio.perfil.id } });
+  assert.deepEqual((await afuera.json()).notificaciones, []);
+
+  // Si deja de ser agente, pierde los permisos, y no vuelven al serlo otra vez.
+  for (const tipo of ['persona', 'agente']) assert.equal((await api('PATCH', `/perfiles/${agente.id}`, { tipo }, como(bot))).status, 200);
+  assert.match((await comentar()).datos, /no te dio permiso/);
+});
+
+test('en nombre de otro, el API no deja aprobar, rebotar, borrar ni tocar su cuenta', () => {
+  const reglas = PERMITIDO_AL_DELEGADO;
+  const id = '1c612ea8-3ca3-4716-9c25-f05a2315aa9f';
+  const permitido = (metodo, ruta) => reglas.some((r) => r.metodo === metodo && r.ruta.test(`/api/pendientes${ruta}`));
+  for (const [metodo, ruta] of [['POST', `/${id}/aprobacion`], ['POST', `/${id}/rebote`], ['POST', `/${id}/revisado`], ['DELETE', `/${id}`],
+    ['DELETE', `/comentarios/${id}`], ['GET', `/${id}`], ['GET', ''], ['GET', '/notas'], ['GET', '/yo'], ['PATCH', `/perfiles/${id}`],
+    ['PUT', `/perfiles/${id}/contrasena`], ['PUT', `/delegaciones/${id}`], ['POST', '/notificaciones/leidas'], ['POST', `/${id}/archivos`]]) {
+    assert.equal(permitido(metodo, ruta), false, `${metodo} ${ruta}`);
+  }
+  assert.ok(permitido('POST', `/${id}/comentarios`));
 });

@@ -7,7 +7,7 @@ import { PerfilAvatar } from "@/components/perfil-avatar"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { api, esNoAutorizado, type Notificacion, type Perfil, type SinLeer } from "@/lib/api"
-import { describir, detalleDe, haceCuanto } from "@/lib/actividad"
+import { autorDe, describir, detalleDe, haceCuanto } from "@/lib/actividad"
 import { useCambios } from "@/lib/cambios"
 import { activarSonido, esParaSonar, prepararSonido, sonarAviso, sonidoActivado } from "@/lib/sonido"
 
@@ -111,7 +111,7 @@ export function Notificaciones({
       if (importantes.length > 0 && document.visibilityState === "visible") {
         const [primera] = importantes
         const otras = importantes.length - 1
-        toast(`${primera.actividad.autor} ${describir(primera.actividad, { yo })}`, {
+        toast(`${autorDe(primera.actividad)} ${describir(primera.actividad, { yo })}`, {
           id: `aviso-${primera.id}`,
           description: [
             otras > 0 ? `Y ${otras === 1 ? "1 aviso más" : `${otras} avisos más`} en la campana.` : null,
@@ -127,7 +127,7 @@ export function Notificaciones({
       // tablero no pudo sonar (así no suena dos veces).
       if ((document.hidden || !document.hasFocus()) && permisoActual() === "granted") {
         for (const notificacion of nuevas.slice(0, 3)) {
-          const aviso = new Notification(`${notificacion.actividad.autor} ${describir(notificacion.actividad, { yo })}`, {
+          const aviso = new Notification(`${autorDe(notificacion.actividad)} ${describir(notificacion.actividad, { yo })}`, {
             body: detalleDe(notificacion.actividad) ?? "",
             tag: notificacion.id,
             silent: importantes.includes(notificacion) ? sono : true,
@@ -280,7 +280,7 @@ export function Notificaciones({
                   <span className="min-w-0 flex-1">
                     <span className={cn("block text-sm", rebote && "text-destructive")}>
                       {rebote && <TriangleAlert className="mr-1 inline size-3.5 -translate-y-px" aria-label="Rebotado:" />}
-                      <span className="font-medium">{actividad.autor}</span> {describir(actividad, { yo })}
+                      <span className="font-medium">{autorDe(actividad)}</span> {describir(actividad, { yo })}
                     </span>
                     {detalleDe(actividad) && (
                       <span className="mt-1 line-clamp-2 block text-xs break-words whitespace-pre-line text-muted-foreground">{detalleDe(actividad)}</span>

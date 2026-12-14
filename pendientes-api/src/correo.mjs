@@ -1,6 +1,8 @@
 // El correo con los avisos que alguien no vio: un resumen de esa actividad, con un enlace a cada pendiente.
 import nodemailer from 'nodemailer';
 
+// Quién lo hizo, y si lo hizo un agente en su nombre.
+const autorDe = (actividad) => `${actividad.autor ?? 'Alguien'}${actividad.via ? ' (vía agente)' : ''}`;
 const ESTADOS = { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' };
 // "Favio", "Favio y Kenny", "Favio, Kenny y Junior".
 const unir = (nombres = []) => new Intl.ListFormat('es', { type: 'conjunction' }).format(nombres);
@@ -136,7 +138,7 @@ const CABECERA = `<meta charset="utf-8"><meta name="viewport" content="width=dev
 // (PNG, porque Gmail no muestra SVG; el SVG de al lado es su fuente) se publican con el tablero, en /pendientes/correo.
 export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], urlTablero, ahora = Date.now() }) {
   const enlace = (pendienteId) => pendienteId && `${urlTablero}?p=${pendienteId}`;
-  const frase = (actividad) => `${actividad.autor ?? 'Alguien'} ${describir(actividad, perfil.id)}`;
+  const frase = (actividad) => `${autorDe(actividad)} ${describir(actividad, perfil.id)}`;
   const enCaja = { rebotado: new Set(rebotados.map((item) => item.id)), revision: new Set(porRevisar.map((item) => item.id)) };
   const lista = avisos.filter((actividad) => !enCaja[actividad.tipo]?.has(actividad.pendiente_id));
   const mostrados = lista.slice(-MAX_EN_CORREO).reverse();
@@ -220,7 +222,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
     ? `<div style="font-size:12px;line-height:16px;font-weight:600;color:#64748b;padding-bottom:3px">${imagen('organizacion', 12, 12, '', 'display:inline-block;vertical-align:-1px;margin-right:5px')}${escapar(ubicacionDe(item))}</div>`
     : '';
   // «Diego» en negrita, y los títulos entre comillas también.
-  const fraseHtml = (actividad) => `<strong>${escapar(actividad.autor ?? 'Alguien')}</strong> ${escapar(describir(actividad, perfil.id)).replace(/«([^»]*)»/g, '<strong>«$1»</strong>')}`;
+  const fraseHtml = (actividad) => `<strong>${escapar(autorDe(actividad))}</strong> ${escapar(describir(actividad, perfil.id)).replace(/«([^»]*)»/g, '<strong>«$1»</strong>')}`;
 
   const cajaHtml = ({ titulo, explicacion, colores: c, items }) => `<tr><td style="padding:0 0 16px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${c.fondo};border:1px solid ${c.borde};border-left:4px solid ${c.acento};border-radius:10px">

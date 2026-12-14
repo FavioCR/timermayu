@@ -142,6 +142,7 @@ const PRESENCIA_PATH = '/api/pendientes/yo/presencia';
 const SEGUIMIENTO_PATH = '/api/pendientes/yo/seguimiento';
 const EQUIPO_PATH = '/api/pendientes/equipo';
 const PERFILES_PATH = '/api/pendientes/perfiles';
+const DELEGACIONES_PATH = '/api/pendientes/delegaciones';
 const ORGANIZACIONES_PATH = '/api/pendientes/organizaciones';
 const PROYECTOS_PATH = '/api/pendientes/proyectos';
 const ACTIVIDAD_PATH = '/api/pendientes/actividad';
@@ -162,6 +163,7 @@ const CURSOS_PATH = '/api/pendientes/notas/cursos';
 const ITEM_PATH = new RegExp(`^/api/pendientes/${UUID}$`);
 const PERFIL_PATH = new RegExp(`^/api/pendientes/perfiles/${UUID}$`);
 const CONTRASENA_PATH = new RegExp(`^/api/pendientes/perfiles/${UUID}/contrasena$`);
+const DELEGACION_PATH = new RegExp(`^/api/pendientes/delegaciones/${UUID}$`);
 const ORGANIZACION_PATH = new RegExp(`^/api/pendientes/organizaciones/${UUID}$`);
 const PROYECTO_PATH = new RegExp(`^/api/pendientes/proyectos/${UUID}$`);
 const SUBIR_IMAGEN_PATH = new RegExp(`^/api/pendientes/${UUID}/imagenes$`);
@@ -193,12 +195,20 @@ const RECURSO_PATH = new RegExp(`^/api/pendientes/notas/recursos/${UUID}$`);
 const PARTES_DE_RECURSO_PATH = new RegExp(`^/api/pendientes/notas/recursos/${UUID}/partes$`);
 const IA_TRABAJO_PATH = new RegExp(`^/api/pendientes/ia/sugerir/${UUID}$`);
 const RECURSO_REPETIDO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/recursos/repetido$`);
+// Lo único que un agente puede hacer en nombre de otra persona (ver `delegaciones`), con el permiso que pide cada cosa.
+// Lo que no está aquí no se puede: ni aprobar, rebotar o borrar, ni tocar su perfil, sus notas o sus avisos leídos.
+export const PERMITIDO_AL_DELEGADO = [
+  { metodo: 'GET', ruta: new RegExp(`^${NOTIFICACIONES_PATH}$`), permiso: 'ver_avisos' },
+  { metodo: 'POST', ruta: new RegExp(`^${API_PATH}$`), permiso: 'publicar' },
+  ...[['PATCH', ITEM_PATH], ['POST', COMENTARIOS_PATH], ['POST', TRASPASO_PATH], ['POST', REVISION_PATH]]
+    .map(([metodo, ruta]) => ({ metodo, ruta, permiso: 'publicar' })),
+];
 // Lo que se guarda el resultado de un trabajo de la IA que nadie vino a buscar.
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
-const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
+const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
   TRAER_IMAGEN_PATH];
-const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
+const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH];
@@ -215,7 +225,7 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, estado, tipo, perfil
   (SELECT json_group_array(json_object('revisor_id', r.revisor_id, 'pedido_por', r.pedido_por, 'pedido_en', r.pedido_en, 'abierto_en', r.abierto_en)
     ORDER BY r.pedido_en, r.rowid) FROM revisiones r WHERE r.pendiente_id = pendientes.id) AS revisiones,
   (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores`;
-const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
+const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
 const SELECT_PROYECTO = 'SELECT id, nombre, organizacion_id, creado_en FROM proyectos';
@@ -233,8 +243,8 @@ const UBICACION = `(SELECT o.nombre FROM proyectos pr JOIN organizaciones o ON o
   (SELECT nombre FROM proyectos WHERE id = proyecto_id) AS proyecto`;
 const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})
   OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR a.privado_de = ?)))`;
-const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.tipo, a.datos, a.creado_en FROM actividad a';
-const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, texto, respuesta_a, revision, aprobacion, creado_en FROM comentarios';
+const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
+const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
 // Lo de las notas se busca siempre junto con el dueño del curso: lo de otro perfil no existe.
 const SELECT_CURSO = 'SELECT id, nombre, icono, creado_en, actualizado_en FROM cursos';
@@ -602,6 +612,24 @@ const MIGRACIONES = [
       );
       CREATE INDEX oauth_tokens_perfil ON oauth_tokens (perfil_id);
       CREATE INDEX oauth_tokens_cliente ON oauth_tokens (cliente_id);
+    `);
+  },
+  // Cuentas de agente (una IA) y el permiso que cada persona le da a un agente para actuar por ella. `via` es el nombre
+  // del agente que hizo algo en nombre del autor (null: lo hizo el autor mismo).
+  (db) => {
+    db.exec(`
+      ALTER TABLE perfiles ADD COLUMN tipo TEXT NOT NULL DEFAULT 'persona' CHECK (tipo IN ('persona', 'agente'));
+      ALTER TABLE actividad ADD COLUMN via TEXT;
+      ALTER TABLE comentarios ADD COLUMN via TEXT;
+      CREATE TABLE delegaciones (
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        agente_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        ver_avisos INTEGER NOT NULL,
+        publicar INTEGER NOT NULL,
+        creado_en TEXT NOT NULL,
+        PRIMARY KEY (perfil_id, agente_id)
+      );
+      CREATE INDEX delegaciones_agente ON delegaciones (agente_id);
     `);
   },
 ];
@@ -980,7 +1008,17 @@ export function parsePerfil(input, { partial = false } = {}) {
     if (crudo && !/^\d{10,15}$/.test(digitos)) throw httpError(422, 'telefono_invalido');
     changes.telefono = crudo ? digitos : null;
   }
+  if ('tipo' in input) {
+    if (!['persona', 'agente'].includes(input.tipo)) throw httpError(422, 'tipo_de_perfil_invalido');
+    changes.tipo = input.tipo;
+  }
   return changes;
+}
+
+// Lo que una persona le deja hacer a un agente en su nombre.
+export function parseDelegacion(input) {
+  if (typeof input.ver_avisos !== 'boolean' || typeof input.publicar !== 'boolean') throw httpError(422, 'delegacion_invalida');
+  return { ver_avisos: input.ver_avisos, publicar: input.publicar };
 }
 
 // Un mensaje lleva texto, archivos ya subidos para él, o las dos cosas; puede responder a otro mensaje.
@@ -1433,11 +1471,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     const id = randomUUID();
     const privado = privadoDe(item.id);
     const ahora = new Date().toISOString();
-    db.prepare(`INSERT INTO actividad (id, pendiente_id, texto_pendiente, perfil_id, autor, tipo, datos, privado_de, creado_en)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, item.id, item.texto, quien.perfil_id, quien.nombre, tipo, datos && JSON.stringify(datos), privado, ahora);
+    db.prepare(`INSERT INTO actividad (id, pendiente_id, texto_pendiente, perfil_id, autor, via, tipo, datos, privado_de, creado_en)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, item.id, item.texto, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, tipo, datos && JSON.stringify(datos), privado, ahora);
     const avisarA = db.prepare('INSERT INTO notificaciones (id, perfil_id, actividad_id, leida_en, creado_en) SELECT ?, id, ?, NULL, ? FROM perfiles WHERE id = ?');
-    for (const perfilId of new Set(avisar)) {
-      if (perfilId && perfilId !== quien.perfil_id && (!privado || perfilId === privado)) avisarA.run(randomUUID(), id, ahora, perfilId);
+    // Lo que un agente hace por alguien también se le avisa a esa persona (y no al agente, que fue quien lo hizo).
+    const elQueLoHizo = quien.via?.id ?? quien.perfil_id;
+    for (const perfilId of new Set(quien.via ? [...avisar, quien.perfil_id] : avisar)) {
+      if (perfilId && perfilId !== elQueLoHizo && (!privado || perfilId === privado)) avisarA.run(randomUUID(), id, ahora, perfilId);
     }
   }
 
@@ -1452,9 +1493,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
   // Varias ediciones seguidas de la misma persona quedan en una sola entrada (no en la de una mención, que es un aviso).
   function anotarEdicion(quien, item) {
-    const ultima = db.prepare('SELECT id, perfil_id, autor, tipo, datos, creado_en FROM actividad WHERE pendiente_id = ? ORDER BY creado_en DESC, rowid DESC LIMIT 1')
+    const ultima = db.prepare('SELECT id, perfil_id, autor, via, tipo, datos, creado_en FROM actividad WHERE pendiente_id = ? ORDER BY creado_en DESC, rowid DESC LIMIT 1')
       .get(item.id);
-    const mia = ultima?.perfil_id === quien.perfil_id && ultima?.autor === quien.nombre;
+    const mia = ultima?.perfil_id === quien.perfil_id && ultima?.autor === quien.nombre
+      && (ultima?.via ?? null) === (quien.via?.nombre ?? null);
     const hace = ultima ? Date.now() - Date.parse(ultima.creado_en) : Infinity;
     if (mia && ultima.tipo === 'creado' && hace < DESCRIBIR_AL_CREAR_MS) return;
     if (mia && ultima.tipo === 'descripcion' && !ultima.datos && hace < UNIR_DESCRIPCION_MS) {
@@ -1517,8 +1559,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     const texto = `${nombres.map((nombre) => `@${nombre}`).join(' ')} ¿lo ${revisores.length > 1 ? 'revisan' : 'revisas'}?${nota ? `\n${nota}` : ''}`;
     // El mensaje lleva la misma hora que los pedidos: borrarlo los cancela.
     const comentarioId = randomUUID();
-    db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, texto, respuesta_a, revision, creado_en) VALUES (?, ?, ?, ?, ?, NULL, 1, ?)')
-      .run(comentarioId, item.id, quien.perfil_id, quien.nombre, texto, ahora);
+    db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, creado_en) VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)')
+      .run(comentarioId, item.id, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, texto, ahora);
     registrar(quien, item, 'revision', { revisores: nombres, revisores_ids: revisores, comentario_id: comentarioId, ...(nota && { nota }) }, revisores);
   }
 
@@ -1829,7 +1871,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         AND NOT EXISTS (SELECT 1 FROM ajustes WHERE clave = 'ultimo_correo:' || p.id AND valor >= ?)
         AND NOT EXISTS (SELECT 1 FROM notificaciones WHERE perfil_id = p.id AND correo_en >= ?)`).all(desdeIso, desdeIso);
       const sinVer = db.prepare(`SELECT n.id AS notificacion_id, n.creado_en AS avisado_en, a.id, a.pendiente_id, a.texto_pendiente,
-          a.perfil_id, a.autor, a.tipo, a.datos, a.creado_en
+          a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en
         FROM notificaciones n JOIN actividad a ON a.id = n.actividad_id
         WHERE n.perfil_id = ? AND n.leida_en IS NULL AND n.correo_en IS NULL AND n.creado_en > ? AND ${ACTIVIDAD_VISIBLE}
         ORDER BY n.creado_en, n.rowid`);
@@ -2054,6 +2096,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const yo = quien.perfil_id;
       verificarPerfil(changes.perfil_id);
       verificarProyecto(yo, changes.proyecto_id);
+      if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
       const now = new Date().toISOString();
       const id = randomUUID();
       return transaction(db, () => {
@@ -2095,6 +2138,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const antes = { ...filaAntes, etiquetas: etiquetasAntes, revisores: revisoresAntes };
       verificarPerfil(changes.perfil_id);
       verificarProyecto(yo, changes.proyecto_id);
+      if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
       const now = new Date().toISOString();
       const { etiquetas, revisores, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
@@ -2315,8 +2359,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         if (adjuntos.some((archivo) => !archivo || !esAutor(quien, archivo))) throw httpError(422, 'archivos_invalidos');
         const respondido = respuestaA && db.prepare('SELECT perfil_id FROM comentarios WHERE id = ? AND pendiente_id = ?').get(respuestaA, pendienteId);
         if (respuestaA && !respondido) throw httpError(422, 'respuesta_invalida');
-        db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, texto, respuesta_a, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .run(id, pendienteId, quien.perfil_id, quien.nombre, texto, respuestaA, new Date().toISOString());
+        db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, pendienteId, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, texto, respuestaA, new Date().toISOString());
         const adjuntar = db.prepare('UPDATE archivos SET comentario_id = ?, borrador = 0 WHERE id = ?');
         for (const archivo of adjuntos) adjuntar.run(id, archivo.id);
         // Los mencionados quedan en el historial para que su aviso diga "te mencionó".
@@ -2552,10 +2596,18 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return db.prepare(`${SELECT_ACTIVIDAD} WHERE a.pendiente_id = ? ORDER BY a.creado_en DESC, a.rowid DESC LIMIT 200`).all(pendienteId).map(actividadFila);
     },
 
+    // Los avisos de `yo` para el agente que actúa por esa persona: solo lo que el agente también puede ver (nada de sus
+    // organizaciones privadas). Leerlos no los marca como leídos.
+    listarNotificacionesPara(agenteId, yo) {
+      const loVe = db.prepare(`SELECT 1 FROM actividad a WHERE a.id = ? AND ${ACTIVIDAD_VISIBLE}`);
+      const notificaciones = this.listarNotificaciones(yo).notificaciones.filter((n) => loVe.get(n.actividad.id, agenteId, agenteId));
+      return { notificaciones };
+    },
+
     // La cuenta del equipo no es un perfil: no recibe avisos.
     listarNotificaciones(yo) {
       if (!yo) return { notificaciones: [], no_leidas: 0, sin_leer: [] };
-      const notificaciones = db.prepare(`SELECT n.id AS notificacion_id, n.leida_en, a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor,
+      const notificaciones = db.prepare(`SELECT n.id AS notificacion_id, n.leida_en, a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via,
           a.tipo, a.datos, a.creado_en
         FROM notificaciones n JOIN actividad a ON a.id = n.actividad_id
         WHERE n.perfil_id = ? AND ${ACTIVIDAD_VISIBLE} ORDER BY n.creado_en DESC, n.rowid DESC LIMIT 50`).all(yo, yo, yo)
@@ -2804,12 +2856,46 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     listarPerfiles: () => db.prepare(`${SELECT_PERFIL} ORDER BY creado_en, rowid`).all().map(perfilFila),
 
-    crearPerfil({ nombre, color, correo = null, telefono = null }) {
+    puedeVer: (yo, pendienteId) => Boolean(pendiente(yo, pendienteId)),
+    esAgente: (id) => perfil(id)?.tipo === 'agente',
+
+    // Lo que esta persona le permitió a ese agente, o null. Solo cuenta mientras siga siendo un agente.
+    delegacion(perfilId, agenteId) {
+      const row = db.prepare(`SELECT d.ver_avisos, d.publicar FROM delegaciones d JOIN perfiles a ON a.id = d.agente_id
+        WHERE d.perfil_id = ? AND d.agente_id = ? AND a.tipo = 'agente'`).get(perfilId, agenteId);
+      return row ? { ver_avisos: Boolean(row.ver_avisos), publicar: Boolean(row.publicar) } : null;
+    },
+
+    // Las que dio esta persona (a qué agentes) y las que recibió este agente (de qué personas).
+    listarDelegaciones(yo) {
+      const filas = (campo) => db.prepare(`SELECT perfil_id, agente_id, ver_avisos, publicar FROM delegaciones WHERE ${campo} = ? ORDER BY creado_en`)
+        .all(yo).map((row) => ({ ...row, ver_avisos: Boolean(row.ver_avisos), publicar: Boolean(row.publicar) }));
+      return { dadas: filas('perfil_id'), recibidas: filas('agente_id') };
+    },
+
+    // Cada quien da solo el suyo, y a un agente con contraseña: sin ella cualquiera se la podría poner y entrar por él.
+    ponerDelegacion(yo, agenteId, { ver_avisos: verAvisos, publicar }) {
+      if (!yo || this.esAgente(yo)) throw httpError(403, 'delegar_con_perfil');
+      const agente = perfil(agenteId);
+      if (!agente) return null;
+      if (agente.tipo !== 'agente') throw httpError(422, 'no_es_agente');
+      if (!verAvisos && !publicar) {
+        db.prepare('DELETE FROM delegaciones WHERE perfil_id = ? AND agente_id = ?').run(yo, agenteId);
+      } else {
+        if (!agente.tiene_contrasena) throw httpError(409, 'agente_sin_contrasena');
+        db.prepare(`INSERT INTO delegaciones (perfil_id, agente_id, ver_avisos, publicar, creado_en) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (perfil_id, agente_id) DO UPDATE SET ver_avisos = excluded.ver_avisos, publicar = excluded.publicar`)
+          .run(yo, agenteId, Number(verAvisos), Number(publicar), new Date().toISOString());
+      }
+      return this.listarDelegaciones(yo);
+    },
+
+    crearPerfil({ nombre, color, correo = null, telefono = null, tipo = 'persona' }) {
       if (db.prepare('SELECT 1 FROM perfiles WHERE nombre = ?').get(nombre)) throw httpError(409, 'perfil_duplicado');
       const { total } = db.prepare('SELECT COUNT(*) AS total FROM perfiles').get();
       const id = randomUUID();
-      sinDuplicados('correo_duplicado', () => db.prepare('INSERT INTO perfiles (id, nombre, correo, telefono, color, creado_en) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(id, nombre, correo, telefono, color ?? COLORES[total % COLORES.length], new Date().toISOString()));
+      sinDuplicados('correo_duplicado', () => db.prepare('INSERT INTO perfiles (id, nombre, correo, telefono, color, tipo, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, nombre, correo, telefono, color ?? COLORES[total % COLORES.length], tipo, new Date().toISOString()));
       return perfil(id);
     },
 
@@ -2824,6 +2910,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         sinDuplicados('correo_duplicado', () => db.prepare(`UPDATE perfiles SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`)
           .run(...campos.map((campo) => changes[campo]), id));
       }
+      // Al cambiar de tipo, los permisos que dio o recibió ya no aplican, y no vuelven solos si cambia otra vez.
+      if (changes.tipo && changes.tipo !== actual.tipo) db.prepare('DELETE FROM delegaciones WHERE perfil_id = ? OR agente_id = ?').run(id, id);
       return perfil(id);
     },
 
@@ -3181,8 +3269,16 @@ export function createApp(options = {}) {
       if (!local || !safeEqual(req.headers['x-interno'], secretoInterno)) return null;
       const perfilId = String(req.headers['x-interno-perfil'] ?? '');
       if (!perfilId) return { perfil_id: null, nombre: 'Equipo' };
-      const perfil = db.prepare('SELECT id, nombre FROM perfiles WHERE id = ?').get(perfilId);
-      return perfil ? { perfil_id: perfil.id, nombre: perfil.nombre } : null;
+      const buscar = db.prepare('SELECT id, nombre FROM perfiles WHERE id = ?');
+      const perfil = buscar.get(perfilId);
+      if (!perfil) return null;
+      // Un agente en nombre de una persona que se lo permitió: `via` es el agente, y lo demás, la persona.
+      const como = String(req.headers['x-interno-como'] ?? '');
+      if (!como) return { perfil_id: perfil.id, nombre: perfil.nombre };
+      const persona = buscar.get(como);
+      const permisos = persona && repo.delegacion(persona.id, perfil.id);
+      if (!permisos) throw httpError(403, 'sin_permiso_de_la_persona');
+      return { perfil_id: persona.id, nombre: persona.nombre, via: { id: perfil.id, nombre: perfil.nombre }, permisos };
     }
     const credenciales = leerBasic(req);
     if (!credenciales) return null;
@@ -3206,6 +3302,7 @@ export function createApp(options = {}) {
       headers: {
         'X-Interno': secretoInterno,
         'X-Interno-Perfil': usuario.perfil_id ?? '',
+        ...(usuario.como && { 'X-Interno-Como': usuario.como }),
         'X-Cliente': 'mcp',
         ...(body && { 'Content-Type': binario ? 'application/octet-stream' : 'application/json' }),
         ...headers,
@@ -3255,7 +3352,8 @@ export function createApp(options = {}) {
       if (error.statusCode) throw error;
       return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
-    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo };
+    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo,
+      esAgente: repo.esAgente(usuario.perfil_id), apiEnNombreDe: (perfilId) => apiComo({ ...usuario, como: perfilId }) };
     const mensajes = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
     const respuestas = (await Promise.all(mensajes.map((mensaje) => atenderMensaje(mensaje, contexto)))).filter(Boolean);
     // Solo notificaciones (o respuestas del cliente): 202 sin cuerpo.
@@ -3394,6 +3492,14 @@ export function createApp(options = {}) {
       const usuario = await autenticar(req);
       if (!usuario) return json(res, 401, { error: 'authentication_required' });
       const yo = usuario.perfil_id;
+      // En nombre de otra persona solo se puede lo permitido, y solo en pendientes que el agente también ve.
+      if (usuario.via) {
+        const regla = PERMITIDO_AL_DELEGADO.find(({ metodo, ruta }) => metodo === req.method && ruta.test(url.pathname));
+        if (!regla) throw httpError(403, 'no_en_nombre_de_otro');
+        if (!usuario.permisos[regla.permiso]) throw httpError(403, 'sin_permiso_de_la_persona');
+        const pendienteId = url.pathname.match(regla.ruta)?.[1];
+        if (pendienteId && !repo.puedeVer(usuario.via.id, pendienteId)) return json(res, 404, { error: 'not_found' });
+      }
       const cambio = cambioDe(url.pathname, req.method);
       if (cambio) {
         const cliente = String(req.headers['x-cliente'] ?? '').slice(0, 64);
@@ -3521,7 +3627,9 @@ export function createApp(options = {}) {
         const limite = Math.min(Math.max(Number(url.searchParams.get('limite')) || 50, 1), 100);
         return json(res, 200, { actividad: repo.listarActividad(yo, { antes, limite }) });
       }
-      if (url.pathname === NOTIFICACIONES_PATH && req.method === 'GET') return json(res, 200, repo.listarNotificaciones(yo));
+      if (url.pathname === NOTIFICACIONES_PATH && req.method === 'GET') {
+        return json(res, 200, usuario.via ? repo.listarNotificacionesPara(usuario.via.id, yo) : repo.listarNotificaciones(yo));
+      }
       if (url.pathname === LEIDAS_PATH && req.method === 'POST') {
         return json(res, 200, { no_leidas: repo.marcarLeidas(yo, parseLeidas(await readJson(req))) });
       }
@@ -3631,6 +3739,12 @@ export function createApp(options = {}) {
         return enviar(200, 'perfil', repo.actualizarPerfil(yo, perfilId, nombreLibre(parsePerfil(await readJson(req), { partial: true }))));
       }
       if (perfilId && req.method === 'DELETE') return listo(await repo.borrarPerfil(yo, perfilId));
+      if (url.pathname === DELEGACIONES_PATH && req.method === 'GET') return json(res, 200, repo.listarDelegaciones(yo));
+      const agenteId = url.pathname.match(DELEGACION_PATH)?.[1];
+      if (agenteId && req.method === 'PUT') {
+        const delegaciones = repo.ponerDelegacion(yo, agenteId, parseDelegacion(await readJson(req)));
+        return delegaciones ? json(res, 200, delegaciones) : json(res, 404, { error: 'not_found' });
+      }
       const perfilDeContrasena = url.pathname.match(CONTRASENA_PATH)?.[1];
       if (perfilDeContrasena && req.method === 'PUT') {
         return enviar(200, 'perfil', await repo.ponerContrasena(yo, perfilDeContrasena, parseContrasena(await readJson(req))));
@@ -3734,6 +3848,8 @@ if (isMain && process.argv[2] === 'quitar-contrasena') {
   // Después la vuelve a poner desde Perfiles (entrando con la cuenta del equipo).
   const db = openDb(process.env.DATA_DIR || '/data');
   const { changes } = db.prepare('UPDATE perfiles SET password_hash = NULL WHERE nombre = ?').run(process.argv[3] ?? '');
+  // Si es un agente, quien le ponga la nueva no hereda el permiso de actuar por otros: cada persona lo da de nuevo.
+  db.prepare('DELETE FROM delegaciones WHERE agente_id IN (SELECT id FROM perfiles WHERE nombre = ?)').run(process.argv[3] ?? '');
   console.log(changes ? `Se quitó la contraseña de ${process.argv[3]}.` : `No hay un perfil llamado "${process.argv[3] ?? ''}".`);
   db.close();
 } else if (isMain && process.argv[2] === 'probar-correo') {
