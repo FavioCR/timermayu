@@ -267,6 +267,8 @@ export type Comentario = {
   revision: boolean
   // El mensaje que queda al aprobarlo; quitar la aprobación lo borra, y borrarlo la quita.
   aprobacion: boolean
+  // El que queda al pasárselo a otra persona (con la nota de lo que le toca).
+  traspaso: boolean
   creado_en: string
   archivos: Archivo[]
 }

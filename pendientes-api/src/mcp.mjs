@@ -805,6 +805,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
             ...(c.respuesta_a && { responde_a: c.respuesta_a }),
             ...(c.revision && { pedido_de_revision: true }),
             ...(c.aprobacion && { aprobacion: true }),
+            ...(c.traspaso && { traspaso: true }),
             ...(c.archivos?.length > 0 && { archivos: c.archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo })) }),
           })),
         },

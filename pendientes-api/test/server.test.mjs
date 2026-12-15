@@ -1021,13 +1021,23 @@ test('pasar un pendiente hecho a otra persona: vuelve a Por hacer y conserva su 
   await diego.data('POST', `/${pendiente.id}/comentarios`, { texto: 'Backend listo' });
 
   const { pendiente: pasado } = await diego.data('POST', `/${pendiente.id}/traspaso`, { perfil_id: junior.perfil.id, nota: ' El frontend ' });
-  assert.deepEqual([pasado.id, pasado.estado, pasado.perfil_id, pasado.num_comentarios], [pendiente.id, 'pendiente', junior.perfil.id, 1]);
+  assert.deepEqual([pasado.id, pasado.estado, pasado.perfil_id, pasado.num_comentarios], [pendiente.id, 'pendiente', junior.perfil.id, 2]);
+  // El traspaso queda en el chat, a nombre de quien lo pasó, con su nota y la mención a quien lo recibe.
+  const chat = (await diego.data('GET', `/${pendiente.id}/comentarios`)).comentarios;
+  assert.deepEqual(chat.map((c) => [c.autor, c.texto, c.traspaso]), [
+    ['Diego', 'Backend listo', false],
+    ['Diego', 'Terminé mi parte y se lo paso a @Junior.\nEl frontend', true],
+  ]);
   assert.equal((await diego.data('GET')).pendientes.at(-1).id, pendiente.id, 'al final de la cola');
   const historial = (await diego.data('GET', `/${pendiente.id}/actividad`)).actividad;
   assert.deepEqual(historial.map((a) => a.tipo), ['traspaso', 'comentario', 'estado', 'creado']);
   assert.deepEqual(historial[0].datos, { de: 'Diego', de_id: diego.perfil.id, a: 'Junior', a_id: junior.perfil.id, estado: 'hecho', nota: 'El frontend' });
   assert.deepEqual((await junior.data('GET', '/notificaciones')).notificaciones.map((n) => n.actividad.tipo), ['traspaso']);
   assert.equal((await favio.data('GET', '/notificaciones')).notificaciones[0].actividad.tipo, 'traspaso');
+
+  // Quien no lo tenía lo pasa: se dice de quién era. Sin nota, el mensaje va solo.
+  await favio.data('POST', `/${pendiente.id}/traspaso`, { perfil_id: diego.perfil.id });
+  assert.equal((await favio.data('GET', `/${pendiente.id}/comentarios`)).comentarios.at(-1).texto, 'Se lo paso a @Diego (lo tenía Junior).');
 
   assert.equal((await call('POST', `/${pendiente.id}/traspaso`, { perfil_id: crypto.randomUUID() })).status, 422);
   assert.equal((await call('POST', `/${pendiente.id}/traspaso`, {})).status, 422);
@@ -1404,7 +1414,7 @@ test('observaciones: la IA lee el chat de lo que está en Hecho y anota lo que s
     assert.equal(leidas().length, cuantos);
     await espera(80);
   };
-  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaObservacionesMs: 60, urlTablero: 'https://tablero.test/pendientes/' });
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaObservacionesMs: 400, urlTablero: 'https://tablero.test/pendientes/' });
   const diego = await entrarComo('Diego');
   const franklin = await entrarComo('Favio');
   const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true });

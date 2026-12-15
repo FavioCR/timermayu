@@ -58,10 +58,12 @@ export function Notificaciones({
   const [conSonido, setConSonido] = useState(sonidoActivado)
   // Ids ya vistos, para saber cuáles son nuevos. Null hasta la primera carga.
   const vistas = useRef<Set<string> | null>(null)
-  // Lo que cambia en cada render se lee por ref para no reiniciar el intervalo.
-  const actuales = useRef({ abribles, onAbrir, onNovedades, onSinLeer })
+  // Lo que cambia en cada render se lee por ref para no reiniciar el intervalo. El tablero pasa funciones nuevas en
+  // cada render (onAbiertoChange, onSinLeer): si `cargar` dependiera de ellas, cada carga haría renderizar al tablero,
+  // eso daría un `cargar` nuevo y el efecto del intervalo volvería a cargar enseguida, en bucle.
+  const actuales = useRef({ abribles, onAbrir, onNovedades, onSinLeer, setAbierto })
   useEffect(() => {
-    actuales.current = { abribles, onAbrir, onNovedades, onSinLeer }
+    actuales.current = { abribles, onAbrir, onNovedades, onSinLeer, setAbierto }
   })
   useEffect(() => actuales.current.onSinLeer(sinLeer), [sinLeer])
   // Lo recién asignado puede no haber llegado aún al tablero: se abre en cuanto llegue (o se olvida a los 10 s, por
@@ -76,7 +78,7 @@ export function Notificaciones({
 
   const abrir = useCallback(
     (notificacion: Notificacion) => {
-      setAbierto(false)
+      actuales.current.setAbierto(false)
       if (!notificacion.leida) {
         setLista((actual) => actual.map((n) => (n.id === notificacion.id ? { ...n, leida: true } : n)))
         setNoLeidas((cantidad) => Math.max(cantidad - 1, 0))
@@ -91,7 +93,7 @@ export function Notificaciones({
         if (porAbrir.current === id) porAbrir.current = null
       }, 10_000)
     },
-    [credenciales, setAbierto]
+    [credenciales]
   )
 
   const cargar = useCallback(async () => {
@@ -155,16 +157,22 @@ export function Notificaciones({
   // Cualquier cambio de otra persona puede traer un aviso nuevo.
   useCambios((cambio) => cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cargar())
 
+  // El intervalo se arma una vez por sesión y siempre usa el `cargar` del último render.
+  const cargarActual = useRef(cargar)
   useEffect(() => {
-    cargar()
-    const intervalo = window.setInterval(cargar, CADA_MS)
-    const alVolver = () => document.visibilityState === "visible" && cargar()
+    cargarActual.current = cargar
+  })
+  useEffect(() => {
+    const recargar = () => cargarActual.current()
+    recargar()
+    const intervalo = window.setInterval(recargar, CADA_MS)
+    const alVolver = () => document.visibilityState === "visible" && recargar()
     document.addEventListener("visibilitychange", alVolver)
     return () => {
       window.clearInterval(intervalo)
       document.removeEventListener("visibilitychange", alVolver)
     }
-  }, [cargar])
+  }, [credenciales])
 
   // Abrir un pendiente lee sus avisos, también los que lleguen mientras está abierto.
   const leyendo = useRef<string | null>(null)

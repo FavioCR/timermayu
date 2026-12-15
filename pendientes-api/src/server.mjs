@@ -268,7 +268,7 @@ const UBICACION = `(SELECT o.nombre FROM proyectos pr JOIN organizaciones o ON o
 const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})
   OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR a.privado_de = ?)))`;
 const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
-const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, creado_en FROM comentarios';
+const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
 // Una observación con el pendiente al que se pasó (si se pasó a uno).
 const SELECT_OBSERVACION = `SELECT o.id, o.pendiente_id, o.titulo, o.detalle, o.perfil_id, o.mensajes, o.estado, o.motivo, o.resuelta_con,
@@ -687,6 +687,10 @@ const MIGRACIONES = [
       CREATE INDEX observaciones_abiertas ON observaciones (estado, creado_en);
       ALTER TABLE pendientes ADD COLUMN observado_hasta TEXT;
     `);
+  },
+  // Pasar un pendiente a otra persona también deja un mensaje en su chat (traspaso = 1), con la nota de lo que le toca.
+  (db) => {
+    db.exec('ALTER TABLE comentarios ADD COLUMN traspaso INTEGER NOT NULL DEFAULT 0');
   },
 ];
 
@@ -1422,9 +1426,10 @@ const pendienteFila = (row) => (row
   ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones),
     revisores: JSON.parse(row.revisores) }
   : null);
-// revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo.
+// revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo; traspaso: el que
+// dejó al pasárselo a otra persona.
 const observacionFila = (row) => (row ? { ...row, mensajes: JSON.parse(row.mensajes) } : null);
-const comentarioFila = (row) => (row ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion) } : null);
+const comentarioFila = (row) => (row ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion), traspaso: Boolean(row.traspaso) } : null);
 const MENSAJE_DE_APROBACION = '👍 Lo aprobé';
 
 // Proyecto sin organización con ese nombre; se crea si no existe.
@@ -1598,7 +1603,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           }
           continue;
         }
-        if (!mensajes.some((m) => m.creado_en > item.hecho_en)) continue;
+        if (!mensajes.some((m) => m.creado_en >= item.hecho_en)) continue;
         const nueva = {
           id: randomUUID(), titulo: propuesta.titulo.slice(0, MAX_TEXTO), detalle: propuesta.detalle, perfil_id: perfilDe(propuesta.responsable),
           mensajes: JSON.stringify(mensajes.map((m) => m.id)), estado: estadoIA, motivo, resuelta_con: resueltaCon, derivado_id: derivado?.id ?? null,
@@ -2399,7 +2404,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const nombreDe = (perfilId) => personas.find((p) => p.id === perfilId)?.nombre ?? null;
       const comentarios = db.prepare(`${SELECT_COMENTARIO} WHERE pendiente_id = ? ORDER BY creado_en, rowid`).all(id).slice(-MAX_MENSAJES_OBSERVACIONES);
       const hasta = comentarios.at(-1)?.creado_en ?? null;
-      const despues = (mensaje) => mensaje.creado_en > item.hecho_en;
+      const despues = (mensaje) => mensaje.creado_en >= item.hecho_en;
       if (!comentarios.some(despues)) {
         db.prepare('UPDATE pendientes SET observado_hasta = ? WHERE id = ?').run(hasta, id);
         return this.listarObservacionesSinVer(id);
@@ -2444,6 +2449,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
             despues(c) ? 'después de Hecho' : 'antes de Hecho',
             c.revision && 'pedido de revisión',
             c.aprobacion && 'aprobación',
+            c.traspaso && 'se lo pasó a otra persona',
             c.via && 'vía agente',
             c.respuesta_a && aliasDeMensaje.has(c.respuesta_a) && `responde a ${aliasDeMensaje.get(c.respuesta_a)}`,
           ].filter(Boolean).join(', ');
@@ -2593,8 +2599,19 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (!antes) return null;
       verificarPerfil(perfilId);
       return transaction(db, () => {
+        const ahora = new Date().toISOString();
         db.prepare("UPDATE pendientes SET estado = 'pendiente', hecho_en = NULL, perfil_id = ?, posicion = ?, actualizado_en = ? WHERE id = ?")
-          .run(perfilId, alFinal(), new Date().toISOString(), id);
+          .run(perfilId, alFinal(), ahora, id);
+        // Queda en el chat, donde se coordina: lo ve quien lo recibe, se puede responder, y lo leen la IA y el MCP.
+        const para = `@${nombreDePerfil(perfilId)}`;
+        const suyo = yo !== null && yo === antes.perfil_id;
+        const texto = suyo && antes.estado === 'hecho'
+          ? `Terminé mi parte y se lo paso a ${para}.`
+          : suyo || !antes.perfil_id
+            ? `Se lo paso a ${para}.`
+            : `Se lo paso a ${para} (lo tenía ${nombreDePerfil(antes.perfil_id)}).`;
+        db.prepare('INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, traspaso, creado_en) VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)')
+          .run(randomUUID(), id, yo, quien.nombre, quien.via?.nombre ?? null, nota ? `${texto}\n${nota}` : texto, ahora);
         const despues = pendiente(yo, id);
         registrar(quien, despues, 'traspaso', {
           de: nombreDePerfil(antes.perfil_id),
@@ -2977,8 +2994,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const empezado = db.prepare(`SELECT MAX(creado_en) AS desde FROM actividad WHERE pendiente_id = ? AND (
         (tipo = 'estado' AND (json_extract(datos, '$.a') = 'haciendo' OR json_extract(datos, '$.de') = 'hecho')) OR tipo = 'rebotado'
         OR (tipo IN ('asignado', 'traspaso') AND json_extract(datos, '$.a_id') = ?))`);
-      // El mensaje de un pedido de revisión no cuenta: no dice qué se probó.
-      const escribio = db.prepare('SELECT 1 FROM comentarios WHERE pendiente_id = ? AND perfil_id = ? AND creado_en >= ? AND revision = 0 AND aprobacion = 0 LIMIT 1');
+      // El mensaje de un pedido de revisión (o de una aprobación o un traspaso) no cuenta: no dice qué se probó.
+      const escribio = db.prepare('SELECT 1 FROM comentarios WHERE pendiente_id = ? AND perfil_id = ? AND creado_en >= ? AND revision = 0 AND aprobacion = 0 AND traspaso = 0 LIMIT 1');
       const sinEvidencia = [];
       for (const terminado of terminados) {
         if (quienTermino.get(terminado.id)?.perfil_id !== yo) continue;

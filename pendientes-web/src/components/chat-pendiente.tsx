@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type TouchEvent } from "react"
-import { BadgeCheck, CopyPlus, Paperclip, Reply, ScanEye, SendHorizontal, Sparkles, Trash2, X, type LucideIcon } from "lucide-react"
+import { BadgeCheck, CopyPlus, Forward, Paperclip, Reply, ScanEye, SendHorizontal, Sparkles, Trash2, X, type LucideIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { ChipArchivo, esImagenVisible, MiniaturaArchivo } from "@/components/archivos"
@@ -7,6 +7,7 @@ import { VisorImagenes } from "@/components/visor-imagenes"
 import { PedirRevision } from "@/components/pedir-revision"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { RedactarIA } from "@/components/redactar-ia"
+import { ReferenciaPendiente, NUMERO_DE_PENDIENTE, type Referencias } from "@/components/referencia-pendiente"
 import { TextoConFormato } from "@/components/texto-con-formato"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
@@ -131,15 +132,28 @@ const escapar = (texto: string) => texto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const sinTildes = (texto: string) => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 
 // Los enlaces del mensaje se pueden abrir y las @menciones de perfiles salen con su imagen (resaltadas si son para quien lee).
-function formatear(texto: string, perfiles: Perfil[], yo: string | null, mio: boolean) {
+function formatear(texto: string, perfiles: Perfil[], yo: string | null, mio: boolean, referencias?: Referencias) {
   const nombres = perfiles.map((perfil) => escapar(perfil.nombre)).sort((a, b) => b.length - a.length)
-  const patron = new RegExp(`(https?:\\/\\/[^\\s]+)${nombres.length ? `|@(${nombres.join("|")})(?![\\p{L}\\p{N}_])` : ""}`, "giu")
+  const patron = new RegExp(
+    `(https?:\\/\\/[^\\s]+)${nombres.length ? `|@(${nombres.join("|")})(?![\\p{L}\\p{N}_])` : "|(?!)()"}${referencias ? `|${NUMERO_DE_PENDIENTE}` : ""}`,
+    "giu"
+  )
   const partes: ReactNode[] = []
   let desde = 0
   for (const encontrado of texto.matchAll(patron)) {
     partes.push(texto.slice(desde, encontrado.index))
-    const [completo, enlace, nombre] = encontrado
-    if (enlace) {
+    const [completo, enlace, nombre, numero] = encontrado
+    // «#277» es enlace solo si ese pendiente existe y se puede ver; si no, queda como texto.
+    const referido = numero !== undefined ? referencias?.porNumero.get(Number(numero)) : undefined
+    if (numero !== undefined) {
+      partes.push(
+        referido && referencias ? (
+          <ReferenciaPendiente key={encontrado.index} pendiente={referido} texto={completo} mio={mio} referencias={referencias} />
+        ) : (
+          completo
+        )
+      )
+    } else if (enlace) {
       partes.push(
         <a key={encontrado.index} href={enlace} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2">
           {enlace}
@@ -178,6 +192,7 @@ export function ChatPendiente({
   numComentarios,
   onDerivar,
   revision,
+  referencias,
 }: {
   credenciales: string
   pendienteId: string
@@ -198,6 +213,8 @@ export function ChatPendiente({
     candidatos: Perfil[]
     onPedir: (revisores: string[], nota: string) => Promise<boolean>
   }
+  // Para que «#277» en un mensaje sea un enlace a ese pendiente, con su resumen al pasar por encima.
+  referencias?: Referencias
 }) {
   const [comentarios, setComentarios] = useState<Comentario[] | null>(null)
   const borrador = claveBorrador(usuario?.perfil_id ?? null, pendienteId)
@@ -609,6 +626,11 @@ export function ChatPendiente({
                           <BadgeCheck className="size-3.5" /> Aprobó
                         </span>
                       )}
+                      {comentario.traspaso && (
+                        <span className="flex items-center gap-1 font-medium text-primary">
+                          <Forward className="size-3.5" /> Lo pasó
+                        </span>
+                      )}
                       <time dateTime={comentario.creado_en} title={fechaCompleta.format(new Date(comentario.creado_en))}>
                         {haceCuanto(comentario.creado_en)}
                       </time>
@@ -659,7 +681,7 @@ export function ChatPendiente({
                           />
                         )}
                         {comentario.texto && (
-                          <TextoConFormato texto={comentario.texto} mio={mio} hoja={(texto) => formatear(texto, perfiles, yo, mio)} />
+                          <TextoConFormato texto={comentario.texto} mio={mio} hoja={(texto) => formatear(texto, perfiles, yo, mio, referencias)} />
                         )}
                       </div>
                     )}

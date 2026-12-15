@@ -1223,6 +1223,7 @@ export function Tablero({
     setAbierto(null)
     setChatEnfocado(null)
   }, [debajo, volverAlDeDebajo])
+  const pendientesPorNumero = useMemo(() => new Map(tarjetas.map((tarjeta) => [tarjeta.numero, tarjeta])), [tarjetas])
   const pendienteDebajo = debajo.length > 0 ? (tarjetas.find((tarjeta) => tarjeta.id === debajo.at(-1)) ?? null) : null
 
   async function borrar(tarjeta: Pendiente) {
@@ -2426,6 +2427,7 @@ export function Tablero({
         onMarcarRevisado={marcarRevisado}
         onAbrirPendiente={setAbierto}
         onAbrirReferencia={abrirReferencia}
+        pendientesPorNumero={pendientesPorNumero}
         debajo={pendienteDebajo}
         onVolver={volverAlDeDebajo}
         onAprobar={aprobar}

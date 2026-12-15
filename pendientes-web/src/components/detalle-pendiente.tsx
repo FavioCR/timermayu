@@ -69,6 +69,8 @@ type Props = {
   onAbrirPendiente: (id: string) => void
   // Abre encima el pendiente de un enlace de la descripción («A partir de #12»): al cerrarlo se vuelve a este.
   onAbrirReferencia: (id: string) => void
+  // Los pendientes que se ven, por número: «#277» en el chat enlaza al suyo.
+  pendientesPorNumero: Map<number, Pendiente>
   // El pendiente que quedó debajo al abrir este desde un enlace, y cómo volver a él.
   debajo: Pendiente | null
   onVolver: () => void
@@ -166,6 +168,7 @@ function Contenido({
   onPasar,
   onAbrirPendiente,
   onAbrirReferencia,
+  pendientesPorNumero,
   debajo,
   onVolver,
   onAprobar,
@@ -678,6 +681,7 @@ function Contenido({
               onSalir={onSalir}
               enfocar={enfocarChat}
               numComentarios={pendiente.num_comentarios}
+              referencias={{ porNumero: pendientesPorNumero, perfilesPorId, catalogo, onAbrir: onAbrirReferencia }}
               onDerivar={yo ? () => onDerivar(pendiente) : undefined}
               revision={
                 yo
