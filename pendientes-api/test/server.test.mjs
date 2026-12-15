@@ -1385,6 +1385,169 @@ test('IA: elige el tipo de lo que se crea sin tipo, sin pisar lo que se pone a m
   assert.equal((await call('GET', '/ia')).status, 200);
 });
 
+test('observaciones: la IA lee el chat de lo que está en Hecho y anota lo que se pide, lo resuelto y lo repetido', async (t) => {
+  // Cada lectura contesta lo siguiente de la cola; se anota qué se le pidió.
+  const respuestas = [];
+  const proveedor = await startProveedor(t, async (ruta, cuerpo) => {
+    // El tipo del pendiente que se crea con una observación también lo elige la IA.
+    if (/sin tipo/.test(cuerpo.system_instruction)) {
+      return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: '{"tipo":"feat"}' }] }] } };
+    }
+    const observaciones = respuestas.shift() ?? [];
+    return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ observaciones }) }] }] } };
+  });
+  const textoDe = (pedido) => (typeof pedido.cuerpo.input === 'string' ? pedido.cuerpo.input : pedido.cuerpo.input[0].text);
+  const espera = (ms) => new Promise((listo) => setTimeout(listo, ms));
+  const leidas = () => proveedor.pedidos.filter((p) => !/sin tipo/.test(p.cuerpo.system_instruction));
+  const esperarPedidos = async (cuantos) => {
+    for (let i = 0; i < 300 && leidas().length < cuantos; i++) await espera(10);
+    assert.equal(leidas().length, cuantos);
+    await espera(80);
+  };
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaObservacionesMs: 60, urlTablero: 'https://tablero.test/pendientes/' });
+  const diego = await entrarComo('Diego');
+  const franklin = await entrarComo('Favio');
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true });
+  const { proyecto } = await diego.data('POST', '/proyectos', { nombre: '3i', organizacion_id: organizacion.id });
+  const { pendiente } = await diego.data('POST', '', {
+    texto: 'Tipo de cambio en 3i', proyecto_id: proyecto.id, perfil_id: diego.perfil.id, tipo: 'fix', revisores: [franklin.perfil.id],
+  });
+  const id = pendiente.id;
+  const comentar = (quien, texto) => quien.data('POST', `/${id}/comentarios`, { texto });
+  const observaciones = async () => (await diego.data('GET', `/${id}/observaciones`)).observaciones;
+
+  // Sin IA configurada, nada; y en Haciendo tampoco se lee.
+  await comentar(diego, 'Empiezo hoy');
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-obs' } });
+  await comentar(diego, 'Sigo con esto');
+  await espera(150);
+  assert.equal(proveedor.pedidos.length, 0);
+  assert.equal((await diego.call('POST', `/${id}/observaciones`)).status, 422);
+
+  // En Hecho: dos mensajes seguidos se leen juntos, una sola vez, un rato después del último.
+  await diego.data('PATCH', `/${id}`, { estado: 'hecho' });
+  await franklin.data('POST', `/${id}/aprobacion`);
+  respuestas.push([
+    { existente: null, titulo: 'Llevar a pagar después de iniciar sesión', detalle: 'Al elegir un plan e iniciar sesión, queda en el panel.', responsable: 'Diego',
+      mensajes: ['m5'], estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null },
+    { existente: null, titulo: 'Mostrar el plan anual al actualizar', detalle: null, responsable: null,
+      mensajes: ['m6'], estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null },
+    // Inventada: sale de un mensaje anterior a Hecho, no se anota.
+    { existente: null, titulo: 'Empezar hoy', detalle: null, responsable: null, mensajes: ['m1'], estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null },
+  ]);
+  const primero = await comentar(franklin, 'Cuando elijo un plan, luego inicio sesión y solo me lleva al panel');
+  assert.equal((await diego.data('GET', `/${id}/observaciones`)).lectura, 'en_espera');
+  await comentar(franklin, 'Y tampoco aparece en los planes para actualizar de mes a anual');
+  await esperarPedidos(1);
+  const pedido = textoDe(leidas()[0]);
+  assert.match(leidas()[0].cuerpo.system_instruction, /observación/);
+  assert.deepEqual(leidas()[0].cuerpo.response_format.schema.required, ['observaciones']);
+  assert.match(pedido, /Pendiente #\d+: «Tipo de cambio en 3i»/);
+  assert.match(pedido, /Proyecto: Mayugo › 3i/);
+  assert.match(pedido, /Responsable: Diego/);
+  assert.match(pedido, /Lo aprobaron: Favio/);
+  assert.match(pedido, /\[m1\] .* · Diego \(antes de Hecho\): Empiezo hoy/);
+  assert.match(pedido, /\[m3\] .* · Diego \(después de Hecho, pedido de revisión\): @Favio/);
+  assert.match(pedido, /\[m4\] .* · Favio \(después de Hecho, aprobación\): 👍 Lo aprobé/);
+  assert.match(pedido, /\[m5\] .* · Favio \(después de Hecho\): Cuando elijo un plan/);
+  assert.match(pedido, /Observaciones ya anotadas:\n\(ninguna\)/);
+  assert.doesNotMatch(pedido, /AIza/);
+  let lista = await observaciones();
+  assert.deepEqual(lista.map((o) => [o.titulo, o.estado, o.perfil_id]), [
+    ['Llevar a pagar después de iniciar sesión', 'abierta', diego.perfil.id],
+    ['Mostrar el plan anual al actualizar', 'abierta', null],
+  ]);
+  assert.deepEqual(lista[0].mensajes, [primero.comentario.id]);
+  assert.equal(lista[0].origen[0].autor, 'Favio');
+  // En la tarjeta, cuántas quedan abiertas; al responsable le llega el aviso.
+  const tarjeta = (await diego.data('GET', '')).pendientes.find((p) => p.id === id);
+  assert.equal(tarjeta.num_observaciones, 2);
+  const { notificaciones } = await diego.data('GET', '/notificaciones');
+  const aviso = notificaciones.find((n) => n.actividad.tipo === 'observaciones');
+  assert.equal(aviso.actividad.autor, 'IA');
+  assert.deepEqual(aviso.actividad.datos.nuevas, ['Llevar a pagar después de iniciar sesión', 'Mostrar el plan anual al actualizar']);
+
+  // La segunda lectura recibe las ya anotadas; lo resuelto en el hilo queda resuelto y lo repetido no se duplica (por alias
+  // o por título).
+  respuestas.push([
+    { existente: 'o1', titulo: 'Llevar a pagar después de iniciar sesión', detalle: 'otro detalle', responsable: null,
+      mensajes: ['m5'], estado: 'resuelta', resuelta_en: 'm7', pendiente: null, motivo: 'Diego dice que ya redirige al pago.' },
+    { existente: null, titulo: 'mostrar el plan ANUAL al actualizar', detalle: null, responsable: 'Favio',
+      mensajes: ['m6', 'm8'], estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null },
+  ]);
+  const arreglo = await comentar(diego, 'Listo, ahora después del login redirige al pago');
+  await comentar(franklin, 'Lo del plan anual sigue sin salir');
+  await esperarPedidos(2);
+  assert.match(textoDe(leidas()[1]), /\[o1\] \(abierta\) Llevar a pagar después de iniciar sesión — Al elegir un plan/);
+  lista = await observaciones();
+  assert.equal(lista.length, 2);
+  assert.deepEqual(lista.map((o) => [o.estado, o.mensajes.length]), [['resuelta', 1], ['abierta', 2]]);
+  assert.equal(lista[0].resuelta_con, arreglo.comentario.id);
+  assert.equal(lista[0].motivo, 'Diego dice que ya redirige al pago.');
+  // El detalle y el responsable que ya tenía no cambian; el que faltaba, sí.
+  assert.equal(lista[0].detalle, 'Al elegir un plan e iniciar sesión, queda en el panel.');
+  assert.equal(lista[1].perfil_id, franklin.perfil.id);
+
+  // Lo que decide una persona la IA no lo cambia, salvo que alguien lo vuelva a pedir después.
+  const descartada = await franklin.data('PATCH', `/observaciones/${lista[1].id}`, { estado: 'descartada' });
+  assert.equal(descartada.observacion.estado, 'descartada');
+  assert.equal(descartada.observacion.decidido_por, franklin.perfil.id);
+  const conAnual = [
+    { existente: 'o1', titulo: 'x', detalle: null, responsable: null, mensajes: ['m5'], estado: 'resuelta', resuelta_en: 'm7', pendiente: null, motivo: null },
+    { existente: 'o2', titulo: 'x', detalle: null, responsable: null, mensajes: ['m6', 'm8'], estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null },
+  ];
+  respuestas.push(conAnual);
+  await comentar(diego, 'Gracias');
+  await esperarPedidos(3);
+  assert.equal((await observaciones())[1].estado, 'descartada');
+  respuestas.push([conAnual[0], { ...conAnual[1], mensajes: ['m6', 'm8', 'm10'] }]);
+  await comentar(franklin, 'Insisto: falta lo del plan anual');
+  await esperarPedidos(4);
+  lista = await observaciones();
+  assert.equal(lista[1].estado, 'abierta');
+  assert.equal(lista[1].decidido_por, null);
+  assert.deepEqual((await diego.data('GET', `/${id}/actividad`)).actividad.find((a) => a.tipo === 'observaciones').datos.reabiertas, ['Mostrar el plan anual al actualizar']);
+
+  // Crear el pendiente de una observación: enlazado al original, en su proyecto, con sus revisores y los mensajes citados.
+  const creado = await diego.data('POST', `/observaciones/${lista[1].id}/pendiente`, { texto: 'Plan anual en Actualizar', perfil_id: franklin.perfil.id });
+  assert.equal(creado.pendiente.texto, 'Plan anual en Actualizar');
+  assert.equal(creado.pendiente.proyecto_id, proyecto.id);
+  assert.equal(creado.pendiente.perfil_id, franklin.perfil.id);
+  assert.deepEqual(creado.pendiente.revisores, [franklin.perfil.id]);
+  assert.equal(creado.observacion.estado, 'derivada');
+  assert.equal(creado.observacion.derivado_numero, creado.pendiente.numero);
+  const { pendiente: detalle } = await diego.data('GET', `/${creado.pendiente.id}`);
+  const bloques = JSON.parse(detalle.descripcion);
+  assert.equal(bloques[0].content[1].href, `https://tablero.test/pendientes/?p=${id}`);
+  assert.deepEqual(bloques.filter((b) => b.type === 'quote').map((b) => b.content[0].text), [
+    'Favio: Y tampoco aparece en los planes para actualizar de mes a anual', 'Favio: Lo del plan anual sigue sin salir', 'Favio: Insisto: falta lo del plan anual',
+  ]);
+  assert.equal((await diego.call('POST', `/observaciones/${lista[1].id}/pendiente`, {})).status, 409);
+  assert.equal((await diego.call('PATCH', `/observaciones/${lista[1].id}`, { estado: 'descartada' })).status, 409);
+  const derivada = (await diego.data('GET', `/${id}/actividad`)).actividad.find((a) => a.tipo === 'observacion' && a.datos.accion === 'derivada');
+  assert.equal(derivada.datos.numero, creado.pendiente.numero);
+  assert.equal((await diego.data('GET', '')).pendientes.find((p) => p.id === id).num_observaciones, 0);
+
+  // La lectura siguiente ve el pendiente creado a partir de este.
+  respuestas.push([]);
+  assert.equal((await diego.call('POST', `/${id}/observaciones`)).status, 202);
+  await esperarPedidos(5);
+  assert.match(textoDe(leidas()[4]), new RegExp(`Creados a partir de este:\\n#${creado.pendiente.numero} «Plan anual en Actualizar» \\(Por hacer\\)`));
+  assert.match(textoDe(leidas()[4]), new RegExp(`\\(ya tiene pendiente: #${creado.pendiente.numero}\\) Mostrar el plan anual`));
+
+  // Todas las abiertas del tablero (para el MCP), y validaciones.
+  const { observaciones: resueltas } = await diego.data('GET', '/observaciones?estado=resuelta');
+  assert.deepEqual(resueltas.map((o) => [o.titulo, o.pendiente.numero]), [['Llevar a pagar después de iniciar sesión', pendiente.numero]]);
+  assert.equal((await diego.call('GET', '/observaciones?estado=rara')).status, 422);
+  assert.equal((await diego.call('PATCH', `/observaciones/${resueltas[0].id}`, { estado: 'derivada' })).status, 422);
+
+  // Apagada la lectura automática, escribir no la dispara.
+  await data('PUT', '/ia', { observaciones_automaticas: false });
+  await comentar(franklin, 'Otra cosa más');
+  await espera(200);
+  assert.equal(leidas().length, 5);
+});
+
 test('IA: redacta mejor un borrador del chat o de la descripción, con el pendiente de contexto', async (t) => {
   const pedidos = [];
   const proveedor = await startProveedor(t, async (ruta, cuerpo) => {

@@ -16,10 +16,12 @@ import {
   indicacionesDeSeleccion,
   instruccionesApuntes,
   instruccionesIA,
+  instruccionesObservaciones,
   instruccionesRedaccion,
   instruccionesTipo,
   listarModelos,
   MAX_SUGERENCIAS,
+  pedirObservaciones,
   pedirPendientes,
   pedirRedaccion,
   pedirTipo,
@@ -27,7 +29,7 @@ import {
 } from './ia.mjs';
 import { armarResumen, crearCorreo } from './correo.mjs';
 import { crearSubidas, SUBIDA_PATH } from './adjuntos.mjs';
-import { atenderMensaje } from './mcp.mjs';
+import { atenderMensaje, descripcionATexto } from './mcp.mjs';
 import { crearOAuth } from './oauth.mjs';
 
 // Alcanza para el orden completo del tablero (hasta 5000 pendientes de ~60 bytes cada uno).
@@ -66,6 +68,20 @@ const MAX_MIEMBROS = 100;
 const MAX_REVISORES = 10;
 // Lo que se guarda de un mensaje en el historial y en los avisos.
 const MAX_EXTRACTO = 140;
+// Lo que la IA lee para buscar observaciones: los últimos mensajes del chat, cada uno recortado, la descripción y hasta
+// unas pocas imágenes de los mensajes posteriores a Hecho.
+const MAX_MENSAJES_OBSERVACIONES = 150;
+const MAX_MENSAJE_OBSERVACIONES = 2000;
+const MAX_DESCRIPCION_OBSERVACIONES = 8000;
+const MAX_IMAGENES_OBSERVACIONES = 4;
+const MAX_IMAGEN_OBSERVACIONES_BYTES = 4 * 1024 * 1024;
+const IMAGENES_PARA_IA = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+// Tras el último mensaje se espera esto antes de leer el hilo: así varios mensajes seguidos van en una sola lectura.
+const ESPERA_OBSERVACIONES_MS = 90_000;
+// Al arrancar, se leen los hilos que quedaron sin leer (por un reinicio) si su último mensaje es de estos días.
+const RETOMAR_OBSERVACIONES_MS = 7 * 24 * 60 * 60_000;
+const ESTADOS_OBSERVACION = ['abierta', 'resuelta', 'derivada', 'descartada'];
+const MAX_DETALLE_OBSERVACION = 4000;
 const MAX_DESCRIPCION = 400 * 1024;
 const MAX_RESUMEN = 200;
 const MIN_CONTRASENA = 8;
@@ -194,6 +210,11 @@ const IMAGEN_DE_NOTA_PATH = new RegExp(`^/api/pendientes/notas/imagenes/${UUID}$
 const RECURSO_PATH = new RegExp(`^/api/pendientes/notas/recursos/${UUID}$`);
 const PARTES_DE_RECURSO_PATH = new RegExp(`^/api/pendientes/notas/recursos/${UUID}/partes$`);
 const IA_TRABAJO_PATH = new RegExp(`^/api/pendientes/ia/sugerir/${UUID}$`);
+// Las observaciones: lo que se pide en el chat de un pendiente después de que pasó a Hecho (ver revisarObservaciones).
+const TODAS_LAS_OBSERVACIONES_PATH = '/api/pendientes/observaciones';
+const OBSERVACIONES_PATH = new RegExp(`^/api/pendientes/${UUID}/observaciones$`);
+const OBSERVACION_PATH = new RegExp(`^/api/pendientes/observaciones/${UUID}$`);
+const PENDIENTE_DE_OBSERVACION_PATH = new RegExp(`^/api/pendientes/observaciones/${UUID}/pendiente$`);
 const RECURSO_REPETIDO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/recursos/repetido$`);
 // Lo único que un agente puede hacer en nombre de otra persona (ver `delegaciones`), con el permiso que pide cada cosa.
 // Lo que no está aquí no se puede: ni aprobar, rebotar o borrar, ni tocar su perfil, sus notas o sus avisos leídos.
@@ -207,11 +228,12 @@ export const PERMITIDO_AL_DELEGADO = [
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
-  TRAER_IMAGEN_PATH];
+  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
-  PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH];
+  PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
+  PENDIENTE_DE_OBSERVACION_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -224,7 +246,9 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, estado, tipo, perfil
   (SELECT json_group_array(ap.perfil_id ORDER BY ap.creado_en, ap.rowid) FROM aprobaciones ap WHERE ap.pendiente_id = pendientes.id) AS aprobaciones,
   (SELECT json_group_array(json_object('revisor_id', r.revisor_id, 'pedido_por', r.pedido_por, 'pedido_en', r.pedido_en, 'abierto_en', r.abierto_en)
     ORDER BY r.pedido_en, r.rowid) FROM revisiones r WHERE r.pendiente_id = pendientes.id) AS revisiones,
-  (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores`;
+  (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores,
+  (SELECT COUNT(*) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id AND ob.estado = 'abierta') AS num_observaciones,
+  (SELECT MAX(ob.actualizado_en) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id) AS observaciones_en`;
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
@@ -246,6 +270,10 @@ const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE $
 const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
 const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
+// Una observación con el pendiente al que se pasó (si se pasó a uno).
+const SELECT_OBSERVACION = `SELECT o.id, o.pendiente_id, o.titulo, o.detalle, o.perfil_id, o.mensajes, o.estado, o.motivo, o.resuelta_con,
+  o.derivado_id, d.numero AS derivado_numero, d.texto AS derivado_texto, d.estado AS derivado_estado, o.decidido_por, o.decidido_en,
+  o.creado_en, o.actualizado_en FROM observaciones o LEFT JOIN pendientes d ON d.id = o.derivado_id`;
 // Lo de las notas se busca siempre junto con el dueño del curso: lo de otro perfil no existe.
 const SELECT_CURSO = 'SELECT id, nombre, icono, creado_en, actualizado_en FROM cursos';
 const SELECT_NOTA = 'SELECT n.id, n.curso_id, n.titulo, n.creado_en, n.actualizado_en FROM notas n JOIN cursos c ON c.id = n.curso_id';
@@ -630,6 +658,34 @@ const MIGRACIONES = [
         PRIMARY KEY (perfil_id, agente_id)
       );
       CREATE INDEX delegaciones_agente ON delegaciones (agente_id);
+    `);
+  },
+  // Observaciones: lo que alguien pide en el chat después de que el pendiente pasó a Hecho, según la IA que lee el hilo.
+  // estado: abierta (falta hacerla), resuelta (el chat muestra que se hizo; la IA la puede reabrir), derivada (ya hay un
+  // pendiente para ella: derivado_id) o descartada (alguien dijo que no hace falta). mensajes: ids de los mensajes donde se
+  // pidió, en orden; resuelta_con: el que muestra que se resolvió. perfil_id: quién debería hacerla, según la IA.
+  // observado_hasta: el último mensaje que ya leyó la IA.
+  (db) => {
+    db.exec(`
+      CREATE TABLE observaciones (
+        id TEXT PRIMARY KEY,
+        pendiente_id TEXT NOT NULL REFERENCES pendientes(id) ON DELETE CASCADE,
+        titulo TEXT NOT NULL,
+        detalle TEXT,
+        perfil_id TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        mensajes TEXT NOT NULL DEFAULT '[]',
+        estado TEXT NOT NULL CHECK (estado IN ('abierta', 'resuelta', 'derivada', 'descartada')),
+        motivo TEXT,
+        resuelta_con TEXT,
+        derivado_id TEXT REFERENCES pendientes(id) ON DELETE SET NULL,
+        decidido_por TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        decidido_en TEXT,
+        creado_en TEXT NOT NULL,
+        actualizado_en TEXT NOT NULL
+      );
+      CREATE INDEX observaciones_pendiente ON observaciones (pendiente_id, creado_en);
+      CREATE INDEX observaciones_abiertas ON observaciones (estado, creado_en);
+      ALTER TABLE pendientes ADD COLUMN observado_hasta TEXT;
     `);
   },
 ];
@@ -1034,6 +1090,31 @@ export function parseComentario(input) {
   return { texto, archivos: [...new Set(archivos)], respuesta_a: respuestaA };
 }
 
+// Lo que decide una persona sobre una observación: sigue abierta, ya se hizo o no hace falta. (Derivada solo se llega
+// creando el pendiente.)
+export function parseDecisionObservacion(input) {
+  if (!['abierta', 'resuelta', 'descartada'].includes(input.estado)) throw httpError(422, 'estado_invalido');
+  return { estado: input.estado };
+}
+
+// El pendiente que se crea con una observación: lo que no venga sale de la observación (título, detalle, responsable).
+export function parsePendienteDeObservacion(input) {
+  const cambios = {};
+  if (input.texto !== undefined) {
+    if (typeof input.texto !== 'string' || !input.texto.trim() || input.texto.trim().length > MAX_TEXTO) throw httpError(422, 'texto_invalido');
+    cambios.texto = input.texto.trim();
+  }
+  if (input.detalle !== undefined) {
+    if (input.detalle !== null && (typeof input.detalle !== 'string' || input.detalle.length > MAX_DETALLE_OBSERVACION)) throw httpError(422, 'detalle_invalido');
+    cambios.detalle = input.detalle?.trim() || null;
+  }
+  if (input.perfil_id !== undefined) {
+    if (input.perfil_id !== null && (typeof input.perfil_id !== 'string' || !input.perfil_id)) throw httpError(422, 'perfil_invalido');
+    cambios.perfil_id = input.perfil_id;
+  }
+  return cambios;
+}
+
 // Pasar un pendiente a otra persona: vuelve a Por hacer con su nuevo responsable y, si se quiere, una nota de lo que le toca.
 export function parseTraspaso(input) {
   if (typeof input.perfil_id !== 'string' || !input.perfil_id) throw httpError(422, 'perfil_invalido');
@@ -1166,6 +1247,10 @@ export function parseAjustesIA(input) {
     if (typeof input.tipo_automatico !== 'boolean') throw httpError(422, 'tipo_automatico_invalido');
     changes.tipo_automatico = input.tipo_automatico;
   }
+  if ('observaciones_automaticas' in input) {
+    if (typeof input.observaciones_automaticas !== 'boolean') throw httpError(422, 'observaciones_automaticas_invalidas');
+    changes.observaciones_automaticas = input.observaciones_automaticas;
+  }
   // La IA de "Escribir con IA" (/ia): un proveedor y un modelo propios, o null para usar la del equipo.
   if ('redaccion' in input) {
     const { redaccion } = input;
@@ -1297,11 +1382,12 @@ export function parsePedidoModelos(input) {
 }
 
 // Lo que se muestra de la IA: de cada clave, solo si hay una y sus últimos 4 caracteres.
-export function iaPublica({ proveedor, instrucciones, tipo_automatico: tipoAutomatico, redaccion, modelos, claves }) {
+export function iaPublica({ proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, redaccion, modelos, claves }) {
   return {
     proveedor,
     instrucciones,
     tipo_automatico: tipoAutomatico,
+    observaciones_automaticas: observaciones,
     lista: Boolean(proveedor && claves[proveedor]),
     redaccion: redaccion && { ...redaccion, lista: Boolean(claves[redaccion.proveedor]) },
     proveedores: Object.entries(PROVEEDORES_IA).map(([id, { nombre, modelo }]) => ({
@@ -1337,6 +1423,7 @@ const pendienteFila = (row) => (row
     revisores: JSON.parse(row.revisores) }
   : null);
 // revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo.
+const observacionFila = (row) => (row ? { ...row, mensajes: JSON.parse(row.mensajes) } : null);
 const comentarioFila = (row) => (row ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion) } : null);
 const MENSAJE_DE_APROBACION = '👍 Lo aprobé';
 
@@ -1442,6 +1529,94 @@ function adoptarArchivosSueltos(db, dataDir) {
 // que pregunta, o null si entró con la cuenta del equipo. Lo que no puede ver se trata como inexistente.
 function createRepo(db, dataDir, graciaImagenesMs) {
   const pendiente = (yo, id) => pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo));
+
+  // Las observaciones con quién las pidió: de cada mensaje de origen, su autor, cuándo y su texto (de los que siguen ahí).
+  function conOrigen(filas) {
+    const mensaje = db.prepare('SELECT id, perfil_id, autor, texto, creado_en FROM comentarios WHERE id = ?');
+    return filas.map(observacionFila).map((o) => ({ ...o, origen: o.mensajes.map((id) => fila(mensaje.get(id))).filter(Boolean) }));
+  }
+  const observacionVisible = (yo, id) => conOrigen([db.prepare(`${SELECT_OBSERVACION} WHERE o.id = ?
+      AND o.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})`).get(id, yo)].filter(Boolean))[0] ?? null;
+
+  // Lo que respondió la IA (ver revisarObservaciones), sobre lo que hay ahora en la base: si mientras pensaba una persona
+  // decidió algo, eso se respeta. Cada observación de la respuesta es una que ya estaba (por su alias o por tener el mismo
+  // título) o una nueva, que solo se anota si sale de algún mensaje posterior a Hecho.
+  // - Las que maneja la IA (abiertas o resueltas sin decisión de una persona) toman el estado que dice la IA; si un pendiente
+  //   de los creados a partir de este la cubre, quedan derivadas a él.
+  // - Las que decidió una persona (o ya derivadas) solo suman mensajes; si alguien la vuelve a pedir después de esa
+  //   decisión, una descartada o resuelta se reabre.
+  // Se le avisa al responsable de las nuevas y las reabiertas.
+  function aplicarObservaciones(id, lista, { mensajePorAlias, aliasDeObservacion, derivados, personas, hasta }) {
+    const normal = (valor) => String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().replace(/^@/, '').toLocaleLowerCase('es');
+    const perfilDe = (nombre) => (nombre && personas.find((p) => normal(p.nombre) === normal(nombre))?.id) ?? null;
+    const ahora = new Date().toISOString();
+    return transaction(db, () => {
+      const item = db.prepare('SELECT id, texto, estado, perfil_id, hecho_en FROM pendientes WHERE id = ?').get(id);
+      if (!item) return null;
+      const actuales = new Map(db.prepare('SELECT * FROM observaciones WHERE pendiente_id = ?').all(id).map((row) => [row.id, { ...row }]));
+      const cambios = { nuevas: [], reabiertas: [], resueltas: [] };
+      const actualizar = db.prepare(`UPDATE observaciones SET estado = ?, detalle = ?, perfil_id = ?, mensajes = ?, motivo = ?, resuelta_con = ?,
+        derivado_id = ?, decidido_por = ?, decidido_en = ?, actualizado_en = ? WHERE id = ?`);
+      const insertar = db.prepare(`INSERT INTO observaciones (id, pendiente_id, titulo, detalle, perfil_id, mensajes, estado, motivo, resuelta_con,
+        derivado_id, creado_en, actualizado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const propuesta of lista) {
+        const mensajes = propuesta.mensajes.map((alias) => mensajePorAlias.get(alias)).filter(Boolean);
+        const derivado = propuesta.estado === 'en_pendiente' ? derivados.find((d) => d.numero === propuesta.pendiente) : null;
+        const estadoIA = derivado ? 'derivada' : propuesta.estado === 'resuelta' ? 'resuelta' : 'abierta';
+        const resueltaCon = estadoIA === 'resuelta' ? mensajePorAlias.get(propuesta.resuelta_en)?.id ?? null : null;
+        const motivo = estadoIA === 'abierta' ? null : propuesta.motivo;
+        const porAlias = propuesta.existente && aliasDeObservacion.get(propuesta.existente);
+        const actual = (porAlias && actuales.get(porAlias.id))
+          ?? [...actuales.values()].find((o) => normal(o.titulo) === normal(propuesta.titulo));
+        if (actual) {
+          const antes = JSON.parse(actual.mensajes);
+          const agregados = mensajes.filter((m) => !antes.includes(m.id));
+          const siguiente = {
+            ...actual,
+            mensajes: JSON.stringify([...antes, ...agregados.map((m) => m.id)]),
+            detalle: actual.detalle ?? propuesta.detalle,
+            perfil_id: actual.perfil_id ?? perfilDe(propuesta.responsable),
+          };
+          if (actual.decidido_por || actual.estado === 'derivada') {
+            const decidido = actual.decidido_en ?? actual.actualizado_en;
+            const otraVez = estadoIA === 'abierta' && agregados.some((m) => m.creado_en > decidido);
+            if (otraVez && actual.estado !== 'derivada') {
+              Object.assign(siguiente, { estado: 'abierta', motivo: null, resuelta_con: null, decidido_por: null, decidido_en: null });
+              cambios.reabiertas.push(actual.titulo);
+            }
+          } else {
+            if (estadoIA !== actual.estado) {
+              if (estadoIA === 'abierta') cambios.reabiertas.push(actual.titulo);
+              else if (estadoIA === 'resuelta') cambios.resueltas.push(actual.titulo);
+            }
+            Object.assign(siguiente, { estado: estadoIA, motivo, resuelta_con: resueltaCon, derivado_id: derivado?.id ?? null });
+          }
+          const campos = ['estado', 'detalle', 'perfil_id', 'mensajes', 'motivo', 'resuelta_con', 'derivado_id', 'decidido_por', 'decidido_en'];
+          if (campos.some((campo) => siguiente[campo] !== actual[campo])) {
+            actualizar.run(...campos.map((campo) => siguiente[campo]), ahora, actual.id);
+            actuales.set(actual.id, { ...siguiente, actualizado_en: ahora });
+          }
+          continue;
+        }
+        if (!mensajes.some((m) => m.creado_en > item.hecho_en)) continue;
+        const nueva = {
+          id: randomUUID(), titulo: propuesta.titulo.slice(0, MAX_TEXTO), detalle: propuesta.detalle, perfil_id: perfilDe(propuesta.responsable),
+          mensajes: JSON.stringify(mensajes.map((m) => m.id)), estado: estadoIA, motivo, resuelta_con: resueltaCon, derivado_id: derivado?.id ?? null,
+          decidido_por: null, decidido_en: null, actualizado_en: ahora,
+        };
+        insertar.run(nueva.id, id, nueva.titulo, nueva.detalle, nueva.perfil_id, nueva.mensajes, nueva.estado, nueva.motivo, nueva.resuelta_con,
+          nueva.derivado_id, ahora, ahora);
+        actuales.set(nueva.id, nueva);
+        if (estadoIA === 'abierta') cambios.nuevas.push(nueva.titulo);
+      }
+      if (hasta) db.prepare('UPDATE pendientes SET observado_hasta = ? WHERE id = ?').run(hasta, id);
+      if (cambios.nuevas.length || cambios.reabiertas.length || cambios.resueltas.length) {
+        const avisar = cambios.nuevas.length || cambios.reabiertas.length ? [item.perfil_id] : [];
+        registrar({ perfil_id: null, nombre: 'IA' }, item, 'observaciones', cambios, avisar);
+      }
+      return conOrigen(db.prepare(`${SELECT_OBSERVACION} WHERE o.pendiente_id = ? ORDER BY o.creado_en, o.rowid`).all(id));
+    });
+  }
   const etiqueta = (id) => fila(db.prepare('SELECT id, nombre, color, creado_en FROM etiquetas WHERE id = ?').get(id));
   const perfil = (id) => perfilFila(db.prepare(`${SELECT_PERFIL} WHERE id = ?`).get(id));
   const organizacion = (yo, id) => organizacionFila(db.prepare(`${SELECT_ORGANIZACION} WHERE id = ? AND (compartida = 1 OR duenio_id = ?)`).get(id, yo));
@@ -1934,6 +2109,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         instrucciones: ajustes.instrucciones ?? null,
         // Si un pendiente se crea sin tipo, la IA se lo pone (salvo que el equipo lo apague).
         tipo_automatico: ajustes.tipo_automatico ?? true,
+        // Si alguien escribe en el chat de un pendiente en Hecho, la IA lee el hilo y anota las observaciones.
+        observaciones_automaticas: ajustes.observaciones_automaticas ?? true,
         // "Escribir con IA" puede usar otra IA (por ejemplo, un modelo más rápido); null = la de arriba.
         redaccion: ajustes.redaccion ?? null,
         modelos: ajustes.modelos ?? {},
@@ -1946,6 +2123,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return Boolean(proveedor && claves[proveedor] && tipoAutomatico);
     },
 
+    observacionesAutomaticas() {
+      const { proveedor, claves, observaciones_automaticas: automaticas } = this.ajustesIA();
+      return Boolean(proveedor && claves[proveedor] && automaticas);
+    },
+
     guardarAjustesIA(changes) {
       const actual = this.ajustesIA();
       const juntar = (antes, nuevos = {}) => Object.fromEntries(Object.entries({ ...antes, ...nuevos }).filter(([, valor]) => valor !== null));
@@ -1953,6 +2135,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         proveedor: 'proveedor' in changes ? changes.proveedor : actual.proveedor,
         instrucciones: 'instrucciones' in changes ? changes.instrucciones : actual.instrucciones,
         tipo_automatico: 'tipo_automatico' in changes ? changes.tipo_automatico : actual.tipo_automatico,
+        observaciones_automaticas: 'observaciones_automaticas' in changes ? changes.observaciones_automaticas : actual.observaciones_automaticas,
         redaccion: 'redaccion' in changes ? changes.redaccion : actual.redaccion,
         modelos: juntar(actual.modelos, changes.modelos),
         claves: juntar(actual.claves, changes.claves),
@@ -2097,6 +2280,210 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         return tipo;
       });
     },
+
+    // ---------- Observaciones ----------
+
+    // Las de un pendiente que ve `yo`, de la más vieja a la más nueva, con quién las pidió (de sus mensajes).
+    listarObservaciones(yo, pendienteId) {
+      if (!pendiente(yo, pendienteId)) return null;
+      return conOrigen(db.prepare(`${SELECT_OBSERVACION} WHERE o.pendiente_id = ? ORDER BY o.creado_en, o.rowid`).all(pendienteId));
+    },
+
+    // Las de todos los pendientes que ve `yo` en un estado (las abiertas, si no se dice), las más nuevas primero, con su pendiente.
+    listarTodasLasObservaciones(yo, { estado = 'abierta', limite = 200 } = {}) {
+      const filas = db.prepare(`${SELECT_OBSERVACION} JOIN pendientes p ON p.id = o.pendiente_id
+          WHERE o.estado = ? AND o.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})
+          ORDER BY o.creado_en DESC, o.rowid DESC LIMIT ?`).all(estado, yo, limite);
+      const pendientes = new Map();
+      const dePendiente = db.prepare('SELECT id, numero, texto, estado, perfil_id FROM pendientes WHERE id = ?');
+      return conOrigen(filas).map((observacion) => {
+        if (!pendientes.has(observacion.pendiente_id)) pendientes.set(observacion.pendiente_id, fila(dePendiente.get(observacion.pendiente_id)));
+        return { ...observacion, pendiente: pendientes.get(observacion.pendiente_id) };
+      });
+    },
+
+    pendienteDeObservacion: (id) => db.prepare('SELECT pendiente_id FROM observaciones WHERE id = ?').get(id)?.pendiente_id ?? null,
+
+    // Una persona decide: ya no hace falta (descartada), ya se hizo (resuelta) o sigue pendiente (abierta, que la vuelve a
+    // dejar en manos de la IA). Lo que decide una persona, la IA no lo cambia salvo que alguien la vuelva a pedir después.
+    decidirObservacion(quien, id, { estado }) {
+      const actual = observacionVisible(quien.perfil_id, id);
+      if (!actual) return null;
+      if (actual.estado === 'derivada' && actual.derivado_id) throw httpError(409, 'observacion_derivada');
+      if (actual.estado === estado) return actual;
+      const ahora = new Date().toISOString();
+      return transaction(db, () => {
+        const persona = estado === 'abierta' ? null : quien.perfil_id;
+        db.prepare(`UPDATE observaciones SET estado = ?, decidido_por = ?, decidido_en = ?, motivo = NULL, resuelta_con = NULL, actualizado_en = ?
+          WHERE id = ?`).run(estado, persona, estado === 'abierta' ? null : ahora, ahora, id);
+        registrar(quien, pendiente(quien.perfil_id, actual.pendiente_id), 'observacion', {
+          accion: { abierta: 'reabierta', resuelta: 'resuelta', descartada: 'descartada' }[estado],
+          titulo: actual.titulo,
+        });
+        return observacionVisible(quien.perfil_id, id);
+      });
+    },
+
+    // Crea un pendiente con lo que pide la observación: en el proyecto, con las etiquetas y los revisores del original, y
+    // en la descripción el enlace al original, el detalle y los mensajes donde se pidió. La observación queda derivada.
+    crearDesdeObservacion(quien, id, { texto, detalle, perfil_id: perfilId }, urlTablero) {
+      const actual = observacionVisible(quien.perfil_id, id);
+      if (!actual) return null;
+      if (actual.estado === 'derivada' && actual.derivado_id) throw httpError(409, 'observacion_derivada');
+      const original = pendiente(quien.perfil_id, actual.pendiente_id);
+      const parrafo = (contenido) => ({ type: 'paragraph', content: contenido });
+      const textoPlano = (texto) => ({ type: 'text', text: texto, styles: {} });
+      const lineas = (texto) => String(texto ?? '').split('\n').map((linea) => linea.trim()).filter(Boolean);
+      const mensajes = actual.origen.filter((mensaje) => mensaje.texto);
+      const descripcion = [
+        parrafo([
+          textoPlano('A partir de '),
+          { type: 'link', href: `${urlTablero}?p=${original.id}`, content: [textoPlano(`#${original.numero} ${original.texto}`)] },
+        ]),
+        ...lineas(detalle === undefined ? actual.detalle : detalle).map((linea) => parrafo([textoPlano(linea)])),
+        ...(mensajes.length > 0
+          ? [
+            parrafo([{ type: 'text', text: 'Lo que se pidió en el chat:', styles: { bold: true } }]),
+            ...mensajes.map((mensaje) => ({
+              type: 'quote',
+              content: [textoPlano(`${mensaje.autor}: ${mensaje.texto.slice(0, MAX_MENSAJE_OBSERVACIONES)}`)],
+            })),
+          ]
+          : []),
+      ];
+      const creado = this.crearPendiente(quien, {
+        texto: (texto ?? actual.titulo).slice(0, MAX_TEXTO),
+        proyecto_id: original.proyecto_id,
+        perfil_id: perfilId === undefined ? actual.perfil_id : perfilId,
+        etiquetas: original.etiquetas,
+        revisores: original.revisores,
+        descripcion: JSON.stringify(descripcion),
+      });
+      const ahora = new Date().toISOString();
+      transaction(db, () => {
+        db.prepare(`UPDATE observaciones SET estado = 'derivada', derivado_id = ?, decidido_por = ?, decidido_en = ?, motivo = NULL,
+          resuelta_con = NULL, actualizado_en = ? WHERE id = ?`).run(creado.id, quien.perfil_id, ahora, ahora, id);
+        registrar(quien, original, 'observacion', { accion: 'derivada', titulo: actual.titulo, numero: creado.numero, derivado_id: creado.id });
+      });
+      return { pendiente: creado, observacion: observacionVisible(quien.perfil_id, id) };
+    },
+
+    // Si el pendiente está en Hecho y alguien escribió en su chat después de la última lectura.
+    porObservar(id) {
+      const item = db.prepare('SELECT estado, hecho_en, observado_hasta FROM pendientes WHERE id = ?').get(id);
+      if (!item || item.estado !== 'hecho' || !item.hecho_en) return false;
+      return Boolean(db.prepare('SELECT 1 FROM comentarios WHERE pendiente_id = ? AND creado_en > ? LIMIT 1')
+        .get(id, item.observado_hasta && item.observado_hasta > item.hecho_en ? item.observado_hasta : item.hecho_en));
+    },
+
+    // Los pendientes en Hecho con mensajes sin leer por la IA que llegaron después de `desde` (para retomarlos al arrancar).
+    pendientesPorObservar(desde) {
+      return db.prepare(`SELECT p.id FROM pendientes p WHERE p.estado = 'hecho' AND p.hecho_en IS NOT NULL AND EXISTS (
+          SELECT 1 FROM comentarios c WHERE c.pendiente_id = p.id AND c.creado_en > ?
+            AND c.creado_en > MAX(p.hecho_en, COALESCE(p.observado_hasta, '')))`).all(desde).map((row) => row.id);
+    },
+
+    // La IA del equipo lee todo el hilo de un pendiente en Hecho (sus datos, la descripción, el chat entero con las
+    // imágenes de los mensajes posteriores a Hecho, las observaciones ya anotadas y los pendientes creados a partir de este)
+    // y devuelve el cuadro completo de observaciones: las nuevas, las que se resolvieron en el hilo y las que repiten una que
+    // ya estaba. Viajan los nombres de las personas, nunca sus correos ni teléfonos. Devuelve las observaciones, o null si
+    // el pendiente ya no está en Hecho.
+    async revisarObservaciones(id, bases) {
+      const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
+      if (!proveedor) throw httpError(422, 'ia_no_configurada');
+      if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
+      const item = db.prepare(`SELECT ${COLUMNAS_PENDIENTE}, descripcion FROM pendientes WHERE id = ?`).get(id);
+      if (!item || item.estado !== 'hecho' || !item.hecho_en) return null;
+      const { aprobaciones, revisores } = pendienteFila(item);
+      const personas = db.prepare('SELECT id, nombre FROM perfiles ORDER BY creado_en, rowid').all();
+      const nombreDe = (perfilId) => personas.find((p) => p.id === perfilId)?.nombre ?? null;
+      const comentarios = db.prepare(`${SELECT_COMENTARIO} WHERE pendiente_id = ? ORDER BY creado_en, rowid`).all(id).slice(-MAX_MENSAJES_OBSERVACIONES);
+      const hasta = comentarios.at(-1)?.creado_en ?? null;
+      const despues = (mensaje) => mensaje.creado_en > item.hecho_en;
+      if (!comentarios.some(despues)) {
+        db.prepare('UPDATE pendientes SET observado_hasta = ? WHERE id = ?').run(hasta, id);
+        return this.listarObservacionesSinVer(id);
+      }
+      const aliasDeMensaje = new Map(comentarios.map((c, i) => [c.id, `m${i + 1}`]));
+      const mensajePorAlias = new Map(comentarios.map((c, i) => [`m${i + 1}`, c]));
+      const adjuntos = Map.groupBy(db.prepare(`SELECT comentario_id, nombre, tipo, tamano, sha256 FROM archivos
+          WHERE pendiente_id = ? AND comentario_id IS NOT NULL AND borrador = 0 AND subido IS NULL ORDER BY creado_en, rowid`).all(id),
+        (archivo) => archivo.comentario_id);
+      // Las imágenes de los mensajes posteriores a Hecho, las más recientes.
+      const candidatas = comentarios.filter(despues).flatMap((c) => (adjuntos.get(c.id) ?? [])
+        .filter((a) => IMAGENES_PARA_IA.includes(a.tipo) && a.tamano <= MAX_IMAGEN_OBSERVACIONES_BYTES)
+        .map((a) => ({ ...a, alias: aliasDeMensaje.get(c.id) }))).slice(-MAX_IMAGENES_OBSERVACIONES);
+      const imagenes = [];
+      for (const imagen of candidatas) {
+        const contenido = await leerContenido(imagen.sha256);
+        if (contenido) imagenes.push({ tipo: imagen.tipo, datos: contenido.toString('base64'), alias: imagen.alias, nombre: imagen.nombre });
+      }
+      const existentes = db.prepare(`${SELECT_OBSERVACION} WHERE o.pendiente_id = ? ORDER BY o.creado_en, o.rowid`).all(id).map(observacionFila);
+      const aliasDeObservacion = new Map(existentes.map((o, i) => [`o${i + 1}`, o]));
+      const derivados = db.prepare(`SELECT id, numero, texto, estado FROM pendientes WHERE id != ? AND (
+          id IN (SELECT derivado_id FROM observaciones WHERE pendiente_id = ?) OR instr(COALESCE(descripcion, ''), ?) > 0) ORDER BY numero`)
+        .all(id, id, `?p=${id}`).map(fila);
+      const fecha = (iso) => new Date(iso).toLocaleString('es-CR', { timeZone: 'America/Costa_Rica', dateStyle: 'short', timeStyle: 'short' });
+      const nombresDeEstado = { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' };
+      const descripcion = descripcionATexto(item.descripcion);
+      const texto = [
+        `Pendiente #${item.numero}: «${item.texto}»`,
+        ...(item.proyecto_id ? [`Proyecto: ${etiquetaDeProyecto(item.proyecto_id)}`] : []),
+        `Responsable: ${nombreDe(item.perfil_id) ?? '(nadie)'}`,
+        ...(item.creado_por ? [`Lo creó: ${nombreDe(item.creado_por)}`] : []),
+        ...(revisores.length ? [`Revisores: ${revisores.map(nombreDe).filter(Boolean).join(', ')}`] : []),
+        ...(aprobaciones.length ? [`Lo aprobaron: ${aprobaciones.map(nombreDe).filter(Boolean).join(', ')}`] : []),
+        `Pasó a Hecho: ${fecha(item.hecho_en)}`,
+        '',
+        'Descripción:',
+        descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        '',
+        `Chat, en orden${comentarios.length === MAX_MENSAJES_OBSERVACIONES ? ` (los últimos ${MAX_MENSAJES_OBSERVACIONES})` : ''}:`,
+        ...comentarios.map((c) => {
+          const marcas = [
+            despues(c) ? 'después de Hecho' : 'antes de Hecho',
+            c.revision && 'pedido de revisión',
+            c.aprobacion && 'aprobación',
+            c.via && 'vía agente',
+            c.respuesta_a && aliasDeMensaje.has(c.respuesta_a) && `responde a ${aliasDeMensaje.get(c.respuesta_a)}`,
+          ].filter(Boolean).join(', ');
+          const archivos = (adjuntos.get(c.id) ?? []).map((a) => a.nombre);
+          return `[${aliasDeMensaje.get(c.id)}] ${fecha(c.creado_en)} · ${c.autor} (${marcas}): ${c.texto.slice(0, MAX_MENSAJE_OBSERVACIONES) || '(sin texto)'}`
+            + (archivos.length ? ` [adjuntos: ${archivos.join(', ')}]` : '');
+        }),
+        '',
+        'Observaciones ya anotadas:',
+        ...(existentes.length
+          ? existentes.map((o, i) => {
+            const estado = o.estado === 'derivada' ? `ya tiene pendiente: #${o.derivado_numero ?? '?'}`
+              : o.decidido_por ? `${o.estado}, lo decidió ${nombreDe(o.decidido_por) ?? 'una persona'}` : o.estado;
+            const enMensajes = o.mensajes.map((m) => aliasDeMensaje.get(m)).filter(Boolean);
+            return `[o${i + 1}] (${estado}) ${o.titulo}${o.detalle ? ` — ${o.detalle.slice(0, 600)}` : ''}`
+              + (enMensajes.length ? ` · mensajes: ${enMensajes.join(', ')}` : '');
+          })
+          : ['(ninguna)']),
+        '',
+        'Creados a partir de este:',
+        ...(derivados.length ? derivados.map((d) => `#${d.numero} «${d.texto}» (${nombresDeEstado[d.estado] ?? d.estado})`) : ['(ninguno)']),
+        ...(imagenes.length ? ['', `Imágenes de los mensajes: ${imagenes.map((im, i) => `Imagen ${i + 1} es «${im.nombre}» de ${im.alias}`).join('; ')}.`] : []),
+      ].join('\n');
+      const lista = await pedirObservaciones({
+        proveedor,
+        modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
+        clave: claves[proveedor],
+        base: bases[proveedor],
+        sistema: instruccionesObservaciones({
+          personas: personas.map((p) => p.nombre),
+          extra: instrucciones,
+          hoy: new Date().toLocaleDateString('es-CR', { timeZone: 'America/Costa_Rica', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+        }),
+        texto,
+        imagenes: imagenes.map(({ tipo, datos }) => ({ tipo, datos })),
+      });
+      return aplicarObservaciones(id, lista, { mensajePorAlias, aliasDeObservacion, derivados, personas, hasta });
+    },
+
+    listarObservacionesSinVer: (id) => conOrigen(db.prepare(`${SELECT_OBSERVACION} WHERE o.pendiente_id = ? ORDER BY o.creado_en, o.rowid`).all(id)),
 
     listarPendientes: (yo) => db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE ${PENDIENTE_VISIBLE} ORDER BY posicion, creado_en DESC`)
       .all(yo).map(pendienteFila),
@@ -3193,6 +3580,63 @@ export function createApp(options = {}) {
       .finally(() => avisarCambio({ tipo: 'pendientes', pendiente_id: id }));
   }
 
+  // Observaciones: cuando alguien escribe en el chat de un pendiente en Hecho, la IA lee el hilo un rato después del último
+  // mensaje (así lee varios mensajes seguidos de una vez). Si llega otro mientras lee, vuelve a leer al terminar. Al
+  // terminar, o si falla, se avisa a todos. Vive en memoria: al arrancar se retoman los hilos que quedaron sin leer.
+  const esperaObservacionesMs = options.esperaObservacionesMs ?? ESPERA_OBSERVACIONES_MS;
+  const observando = new Map(); // pendiente_id → { temporizador, leyendo, otraVez }
+  const erroresDeObservaciones = new Map(); // pendiente_id → código del último error
+  function programarObservaciones(id, esperaMs = esperaObservacionesMs) {
+    const estado = observando.get(id) ?? { temporizador: null, leyendo: false, otraVez: false };
+    observando.set(id, estado);
+    if (estado.leyendo) {
+      estado.otraVez = true;
+      return;
+    }
+    clearTimeout(estado.temporizador);
+    estado.temporizador = setTimeout(() => leerObservaciones(id), esperaMs);
+    estado.temporizador.unref?.();
+  }
+  async function leerObservaciones(id) {
+    const estado = observando.get(id);
+    if (!estado) return;
+    estado.temporizador = null;
+    estado.leyendo = true;
+    try {
+      await repo.revisarObservaciones(id, basesIA);
+      erroresDeObservaciones.delete(id);
+    } catch (error) {
+      erroresDeObservaciones.set(id, error.message);
+      console.warn(`La IA no pudo leer las observaciones de ${id}: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
+    } finally {
+      estado.leyendo = false;
+      if (estado.otraVez) {
+        estado.otraVez = false;
+        programarObservaciones(id);
+      } else {
+        observando.delete(id);
+      }
+      avisarCambio({ tipo: 'observaciones', pendiente_id: id });
+    }
+  }
+  // Cómo va la lectura de un pendiente: 'leyendo', 'en_espera' (alguien escribió y la IA lo leerá en un rato) o null.
+  function lecturaDeObservaciones(id) {
+    const estado = observando.get(id);
+    if (!estado) return null;
+    return estado.leyendo ? 'leyendo' : 'en_espera';
+  }
+  // Al arrancar: los hilos con mensajes de los últimos días que la IA no leyó (un reinicio cortó la espera), uno tras otro.
+  if (options.retomarObservaciones ?? true) {
+    try {
+      if (repo.observacionesAutomaticas()) {
+        repo.pendientesPorObservar(new Date(Date.now() - RETOMAR_OBSERVACIONES_MS).toISOString())
+          .forEach((id, i) => programarObservaciones(id, esperaObservacionesMs + i * 5_000));
+      }
+    } catch (error) {
+      console.warn(`No se pudieron retomar las observaciones: ${error.message}`);
+    }
+  }
+
   // Qué avisar si la petición sale bien (uno o varios cambios). Lo de un mensaje o archivo que se borra se busca antes de borrarlo.
   function cambioDe(pathname, method) {
     if (method === 'GET') return null;
@@ -3204,6 +3648,12 @@ export function createApp(options = {}) {
     const pendienteId = deRuta(ITEM_PATH) ?? deRuta(TRASPASO_PATH) ?? deRuta(REBOTE_PATH) ?? deRuta(REVISADO_PATH);
     if (pendienteId) return { tipo: 'pendientes', pendiente_id: pendienteId };
     if (deRuta(COMENTARIOS_PATH)) return { tipo: 'comentarios', pendiente_id: deRuta(COMENTARIOS_PATH) };
+    // Decidir sobre una observación cambia el pendiente (cuántas tiene abiertas); crear el pendiente de una, además, agrega uno.
+    const deObservacion = deRuta(OBSERVACION_PATH) ?? deRuta(PENDIENTE_DE_OBSERVACION_PATH);
+    if (deObservacion) {
+      const observada = { tipo: 'observaciones', pendiente_id: repo.pendienteDeObservacion(deObservacion) };
+      return deRuta(PENDIENTE_DE_OBSERVACION_PATH) ? [{ tipo: 'pendientes' }, observada] : observada;
+    }
     // Borrar un mensaje puede quitar una aprobación o un pedido de revisión: también cambia el pendiente.
     if (deRuta(COMENTARIO_PATH)) {
       const deMensaje = repo.pendienteDeComentario(deRuta(COMENTARIO_PATH));
@@ -3643,7 +4093,53 @@ export function createApp(options = {}) {
       const pendienteDeComentarios = url.pathname.match(COMENTARIOS_PATH)?.[1];
       if (pendienteDeComentarios && req.method === 'GET') return enviar(200, 'comentarios', repo.listarComentarios(yo, pendienteDeComentarios));
       if (pendienteDeComentarios && req.method === 'POST') {
-        return enviar(201, 'comentario', repo.crearComentario(usuario, pendienteDeComentarios, parseComentario(await readJson(req))));
+        const comentario = repo.crearComentario(usuario, pendienteDeComentarios, parseComentario(await readJson(req)));
+        // Escribir en un pendiente en Hecho: la IA leerá el hilo para anotar las observaciones.
+        if (comentario && repo.observacionesAutomaticas() && repo.porObservar(pendienteDeComentarios)) programarObservaciones(pendienteDeComentarios);
+        return enviar(201, 'comentario', comentario);
+      }
+
+      if (url.pathname === TODAS_LAS_OBSERVACIONES_PATH && req.method === 'GET') {
+        const estado = url.searchParams.get('estado') ?? 'abierta';
+        if (!ESTADOS_OBSERVACION.includes(estado)) throw httpError(422, 'estado_invalido');
+        const limite = Math.min(Math.max(Number(url.searchParams.get('limite')) || 200, 1), 500);
+        return json(res, 200, { observaciones: repo.listarTodasLasObservaciones(yo, { estado, limite }) });
+      }
+      const pendienteDeObservaciones = url.pathname.match(OBSERVACIONES_PATH)?.[1];
+      if (pendienteDeObservaciones && req.method === 'GET') {
+        const observaciones = repo.listarObservaciones(yo, pendienteDeObservaciones);
+        if (!observaciones) return json(res, 404, { error: 'not_found' });
+        return json(res, 200, {
+          observaciones,
+          lectura: lecturaDeObservaciones(pendienteDeObservaciones),
+          error: erroresDeObservaciones.get(pendienteDeObservaciones) ?? null,
+          automaticas: repo.observacionesAutomaticas(),
+        });
+      }
+      // Pedirle a la IA que lea el hilo ya (aunque el equipo haya apagado la lectura automática). Contesta enseguida.
+      if (pendienteDeObservaciones && req.method === 'POST') {
+        const item = repo.detallePendiente(yo, pendienteDeObservaciones);
+        if (!item) return json(res, 404, { error: 'not_found' });
+        if (item.estado !== 'hecho') throw httpError(422, 'observaciones_solo_hechos');
+        const { proveedor, claves } = repo.ajustesIA();
+        if (!proveedor) throw httpError(422, 'ia_no_configurada');
+        if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
+        erroresDeObservaciones.delete(pendienteDeObservaciones);
+        programarObservaciones(pendienteDeObservaciones, 0);
+        return json(res, 202, { lectura: lecturaDeObservaciones(pendienteDeObservaciones) });
+      }
+      const observacionId = url.pathname.match(OBSERVACION_PATH)?.[1];
+      if (observacionId && req.method === 'PATCH') {
+        return enviar(200, 'observacion', repo.decidirObservacion(usuario, observacionId, parseDecisionObservacion(await readJson(req))));
+      }
+      const observacionADerivar = url.pathname.match(PENDIENTE_DE_OBSERVACION_PATH)?.[1];
+      if (observacionADerivar && req.method === 'POST') {
+        const derivado = repo.crearDesdeObservacion(usuario, observacionADerivar, parsePendienteDeObservacion(await readJson(req)), urlTablero);
+        if (!derivado) return json(res, 404, { error: 'not_found' });
+        // Como al crear cualquier pendiente sin tipo: la IA lo elige.
+        const eligiendoTipo = repo.tipoAutomatico();
+        if (eligiendoTipo) elegirTipo(derivado.pendiente.id);
+        return json(res, 201, { ...derivado, eligiendo_tipo: eligiendoTipo });
       }
       const comentarioId = url.pathname.match(COMENTARIO_PATH)?.[1];
       if (comentarioId && req.method === 'DELETE') return listo(await repo.borrarComentario(usuario, comentarioId));

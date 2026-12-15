@@ -252,6 +252,73 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   assert.equal(actividadReciente.datos.actividad.length, 5);
 });
 
+test('con el MCP se ven y se atienden las observaciones que la IA anotó del chat de lo que está en Hecho', async (t) => {
+  // Una IA falsa: anota como observación el último mensaje de Favio.
+  const ia = http.createServer(async (req, res) => {
+    const partes = [];
+    for await (const parte of req) partes.push(parte);
+    const cuerpo = JSON.parse(Buffer.concat(partes).toString('utf8'));
+    const texto = typeof cuerpo.input === 'string' ? cuerpo.input : cuerpo.input[0].text;
+    const alias = [...texto.matchAll(/\[(m\d+)\] [^\n]* · Favio \(después de Hecho\)/g)].map((m) => m[1]);
+    const respuesta = /sin tipo/.test(cuerpo.system_instruction) ? { tipo: 'fix' } : {
+      observaciones: alias.length ? [{
+        existente: null, titulo: 'Redirigir al pago después del login', detalle: 'Hoy se queda en el panel.', responsable: 'Diego',
+        mensajes: alias, estado: 'abierta', resuelta_en: null, pendiente: null, motivo: null,
+      }] : [],
+    };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(respuesta) }] }] }));
+  });
+  await new Promise((resolve) => ia.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => ia.close(resolve)));
+  const { api, conContrasena, herramienta } = await startServer(t, { basesIA: { gemini: `http://127.0.0.1:${ia.address().port}` }, esperaObservacionesMs: 30 });
+  await api('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-mcp' } });
+  const diego = await conContrasena('Diego');
+  const favio = await conContrasena('Favio');
+
+  const { datos: { creado } } = await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Compra de planes', responsable: 'yo', tipo: 'feat' });
+  assert.match((await herramienta(diego.auth, 'leer_observaciones', { pendiente: `#${creado.numero}` })).datos, /422: observaciones_solo_hechos/);
+  await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: creado.numero, estado: 'hecho' });
+  await herramienta(favio.auth, 'comentar_pendiente', { pendiente: creado.numero, texto: 'Inicio sesión y no me lleva a pagar' });
+  for (let i = 0; i < 200; i++) {
+    const { datos } = await api('GET', `/${creado.id}/observaciones`, undefined, { Authorization: diego.auth });
+    if (datos.observaciones.length && !datos.lectura) break;
+    await new Promise((listo) => setTimeout(listo, 10));
+  }
+
+  // En la bandeja de Diego (es el responsable), en el pendiente y en la lista.
+  const { datos: bandeja } = await herramienta(diego.auth, 'mi_bandeja');
+  assert.equal(bandeja.observaciones_abiertas.length, 1);
+  const [observacion] = bandeja.observaciones_abiertas;
+  assert.equal(observacion.titulo, 'Redirigir al pago después del login');
+  assert.equal(observacion.sugerida_para, 'Diego');
+  assert.deepEqual(observacion.pedida_por, ['Favio']);
+  assert.equal(observacion.mensajes[0].texto, 'Inicio sesión y no me lleva a pagar');
+  assert.equal(observacion.pendiente.numero, creado.numero);
+  assert.equal((await herramienta(favio.auth, 'mi_bandeja')).datos.observaciones_abiertas, undefined);
+  const { datos: visto } = await herramienta(favio.auth, 'ver_pendiente', { pendiente: creado.numero });
+  assert.equal(visto.observaciones_abiertas, 1);
+  assert.deepEqual(visto.observaciones.map((o) => [o.titulo, o.estado]), [['Redirigir al pago después del login', 'abierta']]);
+  assert.equal((await herramienta(favio.auth, 'listar_observaciones')).datos.total, 1);
+  assert.equal((await herramienta(favio.auth, 'listar_observaciones', { responsable: 'Favio' })).datos.total, 0);
+
+  // Crear el pendiente que la atiende: queda enlazado y la observación, derivada.
+  assert.match((await herramienta(diego.auth, 'atender_observacion', { observacion: 'la primera', accion: 'descartar' })).datos, /por su id/);
+  const { datos: atendida } = await herramienta(diego.auth, 'atender_observacion', {
+    observacion: observacion.id, accion: 'crear_pendiente', responsable: 'Favio',
+  });
+  assert.equal(atendida.creado.titulo, 'Redirigir al pago después del login');
+  assert.equal(atendida.creado.responsable, 'Favio');
+  assert.equal(atendida.observacion.estado, 'derivada');
+  assert.equal(atendida.observacion.pendiente_creado.numero, atendida.creado.numero);
+  const { datos: nuevo } = await herramienta(diego.auth, 'ver_pendiente', { pendiente: atendida.creado.numero });
+  assert.match(nuevo.descripcion, new RegExp(`A partir de \\[#${creado.numero} Compra de planes\\]`));
+  assert.match(nuevo.descripcion, /> Favio: Inicio sesión y no me lleva a pagar/);
+  assert.equal((await herramienta(diego.auth, 'listar_observaciones')).datos.total, 0);
+  assert.equal((await herramienta(diego.auth, 'listar_observaciones', { estado: 'derivada' })).datos.total, 1);
+  assert.match((await herramienta(diego.auth, 'atender_observacion', { observacion: observacion.id, accion: 'descartar' })).datos, /409: observacion_derivada/);
+});
+
 test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PKCE, renovación y revocación', async (t) => {
   const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');

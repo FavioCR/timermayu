@@ -17,17 +17,19 @@ export type Derivado = { texto: string; detalle: string; perfil_id: string | nul
 function Formulario({
   pendiente,
   personas,
+  inicial,
   onCancelar,
   onCrear,
 }: {
   pendiente: Pendiente
   personas: Perfil[]
+  inicial?: Derivado
   onCancelar: () => void
   onCrear: (derivado: Derivado) => Promise<boolean>
 }) {
-  const [texto, setTexto] = useState(pendiente.texto)
-  const [detalle, setDetalle] = useState("")
-  const [perfilId, setPerfilId] = useState(pendiente.perfil_id ?? NADIE)
+  const [texto, setTexto] = useState(inicial?.texto ?? pendiente.texto)
+  const [detalle, setDetalle] = useState(inicial?.detalle ?? "")
+  const [perfilId, setPerfilId] = useState((inicial ? inicial.perfil_id : pendiente.perfil_id) ?? NADIE)
   const [enviando, setEnviando] = useState(false)
 
   async function crear(event: FormEvent) {
@@ -66,10 +68,14 @@ function Formulario({
               // Cmd/Ctrl + Enter lo crea sin ir al botón.
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit()
             }}
-            maxLength={2000}
-            rows={3}
+            maxLength={inicial ? 4000 : 2000}
+            rows={inicial ? 5 : 3}
           />
-          <FieldDescription>Va en la descripción, debajo del enlace a #{pendiente.numero}.</FieldDescription>
+          <FieldDescription>
+            {inicial
+              ? `Va en la descripción, debajo del enlace a #${pendiente.numero} y antes de los mensajes del chat donde se pidió.`
+              : `Va en la descripción, debajo del enlace a #${pendiente.numero}.`}
+          </FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor="derivar-responsable">Responsable</FieldLabel>
@@ -104,14 +110,17 @@ function Formulario({
 
 // Un pendiente nuevo que parte de otro (lo que siguió al revisarlo, una mejora…): lleva su proyecto, su tipo y sus
 // etiquetas, y en la descripción el enlace al original. El original queda como estaba.
+// Con `inicial`, el de una observación: viene escrito con lo que se pidió en el chat.
 export function DerivarDialog({
   pendiente,
   personas,
+  inicial,
   onCerrar,
   onCrear,
 }: {
   pendiente: Pendiente | null
   personas: Perfil[]
+  inicial?: Derivado
   onCerrar: () => void
   onCrear: (derivado: Derivado) => Promise<boolean>
 }) {
@@ -119,12 +128,23 @@ export function DerivarDialog({
     <Dialog open={pendiente !== null} onOpenChange={(abierto) => !abierto && onCerrar()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Nuevo pendiente a partir de #{pendiente?.numero}</DialogTitle>
+          <DialogTitle>{inicial ? "Pendiente para esta observación" : `Nuevo pendiente a partir de #${pendiente?.numero}`}</DialogTitle>
           <DialogDescription>
-            Entra en Por hacer con el mismo proyecto, tipo y etiquetas, y con el enlace a «{pendiente?.texto}». El original no cambia.
+            {inicial
+              ? `Entra en Por hacer con el mismo proyecto, etiquetas y revisores que #${pendiente?.numero}, enlazado a él. La observación queda atendida.`
+              : `Entra en Por hacer con el mismo proyecto, tipo y etiquetas, y con el enlace a «${pendiente?.texto}». El original no cambia.`}
           </DialogDescription>
         </DialogHeader>
-        {pendiente && <Formulario key={pendiente.id} pendiente={pendiente} personas={personas} onCancelar={onCerrar} onCrear={onCrear} />}
+        {pendiente && (
+          <Formulario
+            key={pendiente.id}
+            pendiente={pendiente}
+            personas={personas}
+            inicial={inicial}
+            onCancelar={onCerrar}
+            onCrear={onCrear}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

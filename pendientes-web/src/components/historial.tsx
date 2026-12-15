@@ -10,6 +10,7 @@ import {
   Forward,
   GitCommitHorizontal,
   MessageSquare,
+  MessageSquareWarning,
   Paperclip,
   Pencil,
   Plus,
@@ -44,6 +45,8 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   revision: ScanEye,
   revisores: ScanEye,
   revisado: CheckCheck,
+  observaciones: MessageSquareWarning,
+  observacion: MessageSquareWarning,
 }
 
 function agruparPorDia(items: Actividad[]) {

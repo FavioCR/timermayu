@@ -44,6 +44,9 @@ export type Pendiente = {
   rebotado_por: string | null
   rebote_nota: string | null
   rebote_visto_en: string | null
+  // Observaciones abiertas (lo que se pidió en su chat después de Hecho y nadie atendió) y cuándo cambió la última.
+  num_observaciones: number
+  observaciones_en: string | null
 }
 
 // Solo el detalle trae la descripción: el documento del editor en JSON.
@@ -64,6 +67,8 @@ export type AjustesIA = {
   instrucciones: string | null
   // A lo que se crea sin tipo, la IA le pone uno.
   tipo_automatico: boolean
+  // Al escribir en el chat de un pendiente en Hecho, la IA lee el hilo y anota las observaciones.
+  observaciones_automaticas: boolean
   // Hay proveedor elegido y tiene clave.
   lista: boolean
   // La IA de "Escribir con IA" (/ia) si es otra que la de arriba; `lista` dice si su proveedor tiene clave.
@@ -83,6 +88,7 @@ export type CambiosIA = {
   proveedor?: ProveedorIA | null
   instrucciones?: string | null
   tipo_automatico?: boolean
+  observaciones_automaticas?: boolean
   redaccion?: { proveedor: ProveedorIA; modelo: string } | null
   modelos?: Partial<Record<ProveedorIA, string | null>>
   claves?: Partial<Record<ProveedorIA, string | null>>
@@ -173,6 +179,8 @@ export type TipoActividad =
   | "revision"
   | "revisores"
   | "revisado"
+  | "observaciones"
+  | "observacion"
 
 // Lo que se anota según el tipo: de/a en los cambios, extracto y menciones (ids de perfil) en los mensajes, etc.
 export type DatosActividad = {
@@ -203,6 +211,15 @@ export type DatosActividad = {
   agregados?: string[]
   agregados_ids?: string[]
   quitados?: string[]
+  // Lo que anotó la IA al leer el chat (títulos de las observaciones).
+  nuevas?: string[]
+  reabiertas?: string[]
+  resueltas?: string[]
+  // Lo que hizo una persona con una observación: su título y, si creó un pendiente con ella, su número.
+  accion?: "derivada" | "descartada" | "resuelta" | "reabierta"
+  titulo?: string
+  numero?: number
+  derivado_id?: string
 }
 
 // Una entrada del historial. Guarda nombres (no solo ids) para leerse aunque el perfil o el proyecto ya no existan.
@@ -253,6 +270,35 @@ export type Comentario = {
   creado_en: string
   archivos: Archivo[]
 }
+
+// Lo que alguien pidió en el chat de un pendiente después de que pasó a Hecho, según la IA que lee el hilo.
+// abierta: falta hacerla. resuelta: el chat muestra que se hizo (o alguien lo marcó). derivada: ya tiene su pendiente
+// (derivado_*). descartada: alguien dijo que no hace falta. decidido_por: la persona que la marcó (null si fue la IA).
+export type EstadoObservacion = "abierta" | "resuelta" | "derivada" | "descartada"
+export type Observacion = {
+  id: string
+  pendiente_id: string
+  titulo: string
+  detalle: string | null
+  // Quién debería hacerla, según la IA.
+  perfil_id: string | null
+  estado: EstadoObservacion
+  // Por qué la IA la dio por resuelta o derivada, y el mensaje que lo muestra.
+  motivo: string | null
+  resuelta_con: string | null
+  derivado_id: string | null
+  derivado_numero: number | null
+  derivado_texto: string | null
+  derivado_estado: Estado | null
+  decidido_por: string | null
+  decidido_en: string | null
+  creado_en: string
+  actualizado_en: string
+  // Los mensajes del chat de donde sale (los que siguen ahí).
+  origen: { id: string; perfil_id: string | null; autor: string; texto: string; creado_en: string }[]
+}
+// Cómo va la lectura del chat: la IA lo está leyendo, lo leerá en un rato (alguien acaba de escribir) o nada.
+export type LecturaObservaciones = "leyendo" | "en_espera" | null
 
 // Un archivo adjunto. Si es de un mensaje, comentario_id dice de cuál. `tipo` es image/*, application/pdf
 // (se pueden ver en el navegador) o application/octet-stream (solo se descarga).
@@ -322,6 +368,9 @@ const MENSAJES: Record<string, string> = {
   revisor_invalido: "Esa persona no puede revisarlo: no lo ve.",
   sin_revision: "Ya no tenías que revisarlo.",
   revisores_invalidos: "Elige a quién pedirle la revisión.",
+  observacion_derivada: "Esa observación ya tiene su pendiente.",
+  observaciones_solo_hechos: "La IA busca observaciones en los pendientes que están en Hecho.",
+  detalle_invalido: "El detalle es demasiado largo (máximo 4000 caracteres).",
   correo_duplicado: "Ese correo ya lo tiene otro perfil.",
   contrasena_invalida: "La contraseña debe tener al menos 8 caracteres.",
   solo_el_mismo: "Ese perfil ya tiene contraseña: solo esa persona puede cambiarlo.",
@@ -400,6 +449,9 @@ export class ApiError extends Error {
     this.detalle = detalle
   }
 }
+
+// El texto de un código de error que no llegó como error de un pedido (el de la última lectura de las observaciones).
+export const mensajeDeCodigo = (code: string) => MENSAJES[code] ?? "Algo salió mal. Intenta de nuevo."
 
 export function mensajeDeError(error: unknown) {
   const code = error instanceof ApiError ? error.code : ""
@@ -744,6 +796,27 @@ export const api = {
   // Quien no lo cierra aprobándolo (su responsable, o quien ya lo aprobó) lo da por revisado.
   marcarRevisado: (credenciales: string, id: string) =>
     pedir<{ pendiente: Pendiente }>(credenciales, "POST", `/${id}/revisado`).then((data) => data.pendiente),
+  observaciones: {
+    listar: (credenciales: string, id: string) =>
+      pedir<{ observaciones: Observacion[]; lectura: LecturaObservaciones; error: string | null; automaticas: boolean }>(
+        credenciales,
+        "GET",
+        `/${id}/observaciones`
+      ),
+    // Que la IA lea el chat ya.
+    leer: (credenciales: string, id: string) =>
+      pedir<{ lectura: LecturaObservaciones }>(credenciales, "POST", `/${id}/observaciones`).then((data) => data.lectura),
+    decidir: (credenciales: string, id: string, estado: "abierta" | "resuelta" | "descartada") =>
+      pedir<{ observacion: Observacion }>(credenciales, "PATCH", `/observaciones/${id}`, { estado }).then((data) => data.observacion),
+    // Crea el pendiente que la resuelve, enlazado al original; lo que no venga sale de la observación.
+    crearPendiente: (credenciales: string, id: string, datos: { texto: string; detalle: string; perfil_id: string | null }) =>
+      pedir<{ pendiente: Pendiente; observacion: Observacion; eligiendo_tipo: boolean }>(
+        credenciales,
+        "POST",
+        `/observaciones/${id}/pendiente`,
+        datos
+      ).then((data) => ({ ...data, pendiente: Object.assign(data.pendiente, { eligiendoTipo: data.eligiendo_tipo }) })),
+  },
   ordenar: (credenciales: string, items: { id: string; estado: Estado }[]) =>
     pedir<{ pendientes: Pendiente[] }>(credenciales, "PUT", "/orden", { items }).then((data) => data.pendientes),
   subirImagen,

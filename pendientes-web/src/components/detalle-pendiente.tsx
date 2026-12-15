@@ -8,6 +8,7 @@ import { ChatPendiente } from "@/components/chat-pendiente"
 import type { DocumentoDescripcion } from "@/components/editor-descripcion"
 import { EtiquetasSelector } from "@/components/etiquetas-selector"
 import { HistorialPendiente } from "@/components/historial"
+import { Observaciones } from "@/components/observaciones"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { AvisoRebote } from "@/components/rebotar-dialog"
@@ -76,6 +77,8 @@ type Props = {
   onRebotar: (pendiente: Pendiente) => void
   // Abre el diálogo para crear un pendiente nuevo a partir de este (botón junto a Rebotar y /nuevo en el chat).
   onDerivar: (pendiente: Pendiente) => void
+  // Se creó un pendiente con una de sus observaciones (lo que se pidió en el chat después de Hecho).
+  onCreadoDesdeObservacion: (nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente) => void
   // Les pide a compañeros que lo revisen (desde el chat).
   onPedirRevision: (id: string, revisores: string[], nota: string) => Promise<boolean>
   // Quien no puede cerrar su pedido aprobándolo (su responsable, o quien ya lo aprobó) lo da por revisado.
@@ -168,6 +171,7 @@ function Contenido({
   onAprobar,
   onRebotar,
   onDerivar,
+  onCreadoDesdeObservacion,
   onPedirRevision,
   onMarcarRevisado,
   onBorrar,
@@ -583,6 +587,17 @@ function Contenido({
             />
           </dd>
         </dl>
+
+        <Observaciones
+          credenciales={credenciales}
+          pendiente={pendiente}
+          perfiles={perfiles}
+          perfilesPorId={perfilesPorId}
+          yo={usuario?.perfil_id ?? null}
+          onCreado={onCreadoDesdeObservacion}
+          onAbrirPendiente={onAbrirReferencia}
+          onSalir={onSalir}
+        />
 
         <section ref={seccionDescripcion} aria-label="Descripción" className="-mx-4 min-h-64 border-t pt-4">
           {inicial ? (

@@ -20,6 +20,12 @@ const INSTRUCCIONES = `Pendientes es el tablero de tareas del equipo. Cada pendi
 estado (pendiente = "Por hacer", haciendo, hecho), un responsable, un proyecto (dentro de una organización), un tipo
 (feat, fix, refactor…), etiquetas y un chat. Al llegar a Hecho se les pide revisión a sus revisores, que lo aprueban o lo
 rebotan (vuelve a Haciendo con una nota de lo que falta).
+Observaciones: cuando alguien escribe en el chat de un pendiente que ya está en Hecho (casi siempre quien lo revisa,
+aunque lo apruebe), la IA del tablero lee el hilo y anota lo que pide como observación: abierta (falta hacerla), resuelta
+(el chat muestra que se hizo), derivada (ya tiene su propio pendiente) o descartada. Así no se pierden. listar_observaciones
+las trae (las abiertas, si no se dice) y ver_pendiente trae las de un pendiente; con atender_observacion se crea el
+pendiente que la resuelve (queda enlazado al original), se descarta o se marca hecha. Si el usuario pregunta qué quedó
+pendiente de una revisión, empieza por ahí; propone crear el pendiente y no lo crees sin que lo pida.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -497,6 +503,50 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'listar_observaciones',
+    title: 'Listar observaciones',
+    description: 'Las observaciones que la IA anotó al leer el chat de los pendientes en Hecho: lo que alguien pidió después de terminarlo. '
+      + 'Sin estado, trae las abiertas (las que nadie atendió), las más nuevas primero, con su pendiente, quién la pidió y los mensajes de donde sale.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        estado: { type: 'string', enum: ['abierta', 'resuelta', 'derivada', 'descartada'], description: 'abierta (por defecto), resuelta, derivada (ya tiene pendiente) o descartada.' },
+        pendiente: { ...pendienteParam, description: 'Solo las de este pendiente (todas, en cualquier estado, si no se da estado).' },
+        responsable: perfilParam('Solo las de pendientes de este responsable o sugeridas para esta persona'),
+        limite: { type: 'integer', minimum: 1, maximum: MAX_LISTA, description: 'Cuántas como mucho (50 si no se dice).' },
+      },
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'atender_observacion',
+    title: 'Atender una observación',
+    description: 'Hace algo con una observación (su id, de listar_observaciones o ver_pendiente): crear_pendiente crea un pendiente con lo que pide '
+      + '(en el proyecto, con las etiquetas y revisores del original, y en la descripción el enlace al original y los mensajes del chat) y la deja derivada; '
+      + 'descartar (ya no hace falta), resuelta (ya se hizo) o reabrir. Para crear_pendiente puedes cambiar el título, el detalle y el responsable; '
+      + 'si no, se usan los de la observación.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        observacion: { type: 'string', description: 'El id de la observación.' },
+        accion: { type: 'string', enum: ['crear_pendiente', 'descartar', 'resuelta', 'reabrir'] },
+        titulo: { type: 'string', description: 'Solo con crear_pendiente: el título del pendiente nuevo.' },
+        detalle: { type: 'string', description: 'Solo con crear_pendiente: lo que hay que hacer, para la descripción.' },
+        responsable: perfilParam('Solo con crear_pendiente: el responsable del pendiente nuevo'),
+      },
+      required: ['observacion', 'accion'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'leer_observaciones',
+    title: 'Pedir que la IA lea el chat',
+    description: 'Le pide a la IA del tablero que lea ya el chat de un pendiente en Hecho y actualice sus observaciones (normalmente lo hace sola '
+      + 'un rato después de cada mensaje). Tarda unos segundos: después consúltalas con listar_observaciones o ver_pendiente.',
+    inputSchema: { type: 'object', properties: { pendiente: pendienteParam }, required: ['pendiente'] },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'actividad_reciente',
     title: 'Actividad reciente',
     description: 'El historial reciente del tablero: quién creó, movió, asignó, comentó o aprobó qué, lo más nuevo primero.',
@@ -611,11 +661,33 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ...(p.rebotado_en && { rebotado: { por: nombreDe(cat, p.rebotado_por), nota: p.rebote_nota, en: p.rebotado_en } }),
       mensajes: p.num_comentarios,
       archivos: p.num_archivos,
+      ...(p.num_observaciones > 0 && { observaciones_abiertas: p.num_observaciones }),
       creado_por: nombreDe(cat, p.creado_por),
       creado_en: p.creado_en,
       actualizado_en: p.actualizado_en,
       ...(p.hecho_en && { hecho_en: p.hecho_en }),
       enlace: enlace(p.id),
+    };
+  }
+
+  // Una observación con nombres en vez de ids y los mensajes de donde sale.
+  function observacionResumen(cat, o) {
+    return {
+      id: o.id,
+      estado: o.estado,
+      titulo: o.titulo,
+      ...(o.detalle && { detalle: o.detalle }),
+      ...(o.perfil_id && { sugerida_para: nombreDe(cat, o.perfil_id) }),
+      pedida_por: [...new Set(o.origen.map((m) => m.autor))],
+      mensajes: o.origen.map((m) => ({ id: m.id, autor: m.autor, texto: m.texto.slice(0, 600), en: m.creado_en })),
+      ...(o.motivo && { motivo: o.motivo }),
+      ...(o.resuelta_con && { resuelta_con_mensaje: o.resuelta_con }),
+      ...(o.derivado_id && { pendiente_creado: { numero: o.derivado_numero, titulo: o.derivado_texto, estado: o.derivado_estado, enlace: enlace(o.derivado_id) } }),
+      ...(o.decidido_por && { decidida_por: nombreDe(cat, o.decidido_por) }),
+      ...(o.pendiente && {
+        pendiente: { numero: o.pendiente.numero, titulo: o.pendiente.texto, estado: o.pendiente.estado, responsable: nombreDe(cat, o.pendiente.perfil_id), enlace: enlace(o.pendiente.id) },
+      }),
+      creada_en: o.creado_en,
     };
   }
 
@@ -666,11 +738,15 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene bandeja: conéctate con tu perfil.' };
       const quien = await enNombreDe(args.como);
       // Los pendientes, los que ve el agente; los avisos, los de la persona. Leerlos no los marca como leídos.
-      const [{ pendientes }, avisos, cat] = await Promise.all([api('GET', ''), quien.api('GET', '/notificaciones'), catalogo()]);
+      const [{ pendientes }, avisos, cat, { observaciones }] = await Promise.all([
+        api('GET', ''), quien.api('GET', '/notificaciones'), catalogo(), api('GET', '/observaciones?estado=abierta'),
+      ]);
+      const mias = observaciones.filter((o) => o.pendiente?.perfil_id === quien.id || o.perfil_id === quien.id);
       return {
         ...(quien.id !== yo && { bandeja_de: nombreDe(cat, quien.id) }),
         mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho').map((p) => resumen(cat, p)),
         me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === quien.id)).map((p) => resumen(cat, p)),
+        ...(mias.length > 0 && { observaciones_abiertas: mias.map((o) => observacionResumen(cat, o)) }),
         avisos_sin_leer: avisos.notificaciones.filter((n) => !n.leida).map(({ actividad: a }) => ({
           de: a.autor, ...(a.via && { via_agente: true }), que: a.tipo, pendiente: a.texto_pendiente, pendiente_id: a.pendiente_id, datos: a.datos, en: a.creado_en,
         })),
@@ -710,8 +786,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
 
     async ver_pendiente(args) {
       const id = await idDePendiente(args.pendiente);
-      const [{ pendiente }, { comentarios }, { archivos }, cat] = await Promise.all([
-        api('GET', `/${id}`), api('GET', `/${id}/comentarios`), api('GET', `/${id}/archivos`), catalogo(),
+      const [{ pendiente }, { comentarios }, { archivos }, cat, observadas] = await Promise.all([
+        api('GET', `/${id}`), api('GET', `/${id}/comentarios`), api('GET', `/${id}/archivos`), catalogo(), api('GET', `/${id}/observaciones`),
       ]);
       const descripcion = descripcionATexto(pendiente.descripcion);
       const cuantos = Math.min(Math.max(Number.isInteger(args.mensajes) ? args.mensajes : 30, 0), 200);
@@ -733,6 +809,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           })),
         },
         archivos: archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo, bytes: a.tamano, de: a.autor, en: a.creado_en })),
+        ...(observadas.observaciones.length > 0 && { observaciones: observadas.observaciones.map((o) => observacionResumen(cat, o)) }),
+        ...(observadas.lectura && { observaciones_nota: observadas.lectura === 'leyendo' ? 'La IA está leyendo el chat ahora.' : 'La IA leerá el chat en un momento.' }),
         ...(archivos.length > 0 || /!\[[^\]]*\]\(/.test(descripcion) ? { nota: 'Para ver una imagen o leer un archivo: ver_archivo con su id o su dirección.' } : {}),
       };
     },
@@ -938,6 +1016,55 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       }
       const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido, tipo: tipoDeArchivo(contenido), mensaje: args.mensaje });
       return { ...hecho, enlace: enlace(id) };
+    },
+
+    async listar_observaciones(args) {
+      const cat = await catalogo();
+      let lista;
+      if (args.pendiente !== undefined) {
+        const id = await idDePendiente(args.pendiente);
+        const [{ observaciones }, { pendiente }] = await Promise.all([api('GET', `/${id}/observaciones`), api('GET', `/${id}`)]);
+        lista = observaciones.filter((o) => !args.estado || o.estado === args.estado).map((o) => ({ ...o, pendiente }));
+      } else {
+        lista = (await api('GET', `/observaciones?estado=${args.estado ?? 'abierta'}`)).observaciones;
+      }
+      if (args.responsable !== undefined) {
+        const perfil = perfilDe(cat, args.responsable);
+        lista = lista.filter((o) => o.pendiente?.perfil_id === perfil || o.perfil_id === perfil);
+      }
+      const limite = Math.min(Math.max(Number(args.limite) || 50, 1), MAX_LISTA);
+      return { total: lista.length, mostradas: Math.min(lista.length, limite), observaciones: lista.slice(0, limite).map((o) => observacionResumen(cat, o)) };
+    },
+
+    async atender_observacion(args) {
+      const id = String(args.observacion ?? '').trim();
+      if (!ES_UUID.test(id)) throw new ErrorDeHerramienta('Indica la observación por su id (de listar_observaciones o ver_pendiente).');
+      const cat = await catalogo();
+      if (args.accion === 'crear_pendiente') {
+        const cuerpo = {
+          ...(args.titulo !== undefined && { texto: args.titulo }),
+          ...(args.detalle !== undefined && { detalle: args.detalle }),
+          ...(args.responsable !== undefined && { perfil_id: perfilDe(cat, args.responsable) }),
+        };
+        const { pendiente, observacion, eligiendo_tipo: eligiendoTipo } = await api('POST', `/observaciones/${id}/pendiente`, cuerpo);
+        const falta = [!pendiente.proyecto_id && 'proyecto', !pendiente.perfil_id && 'responsable'].filter(Boolean);
+        return {
+          creado: resumen(cat, pendiente),
+          observacion: observacionResumen(cat, observacion),
+          ...(eligiendoTipo && { nota: 'La IA del equipo está eligiendo su tipo.' }),
+          ...(falta.length > 0 && { recomendacion: `Quedó sin ${falta.join(' ni ')}. Si el usuario no pidió dejarlo así, pregúntaselo y complétalo con actualizar_pendiente.` }),
+        };
+      }
+      const estado = { descartar: 'descartada', resuelta: 'resuelta', reabrir: 'abierta' }[args.accion];
+      if (!estado) throw new ErrorDeHerramienta('accion es crear_pendiente, descartar, resuelta o reabrir.');
+      const { observacion } = await api('PATCH', `/observaciones/${id}`, { estado });
+      return { observacion: observacionResumen(cat, observacion) };
+    },
+
+    async leer_observaciones(args) {
+      const id = await idDePendiente(args.pendiente);
+      await api('POST', `/${id}/observaciones`, {});
+      return { nota: 'La IA está leyendo el chat. En unos segundos consulta el resultado con listar_observaciones (con este pendiente) o ver_pendiente.', enlace: enlace(id) };
     },
 
     async actividad_reciente(args) {

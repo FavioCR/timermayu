@@ -316,6 +316,7 @@ function Formulario({
   const [quitar, setQuitar] = useState<Partial<Record<ProveedorIA, boolean>>>({})
   const [instrucciones, setInstrucciones] = useState(ajustes.instrucciones ?? "")
   const [tipoAutomatico, setTipoAutomatico] = useState(ajustes.tipo_automatico)
+  const [observacionesAutomaticas, setObservacionesAutomaticas] = useState(ajustes.observaciones_automaticas)
   // "Escribir con IA" (/ia) puede usar otra IA, por ejemplo un modelo más rápido. Empieza con lo guardado o, si no hay,
   // con el modelo de cada proveedor.
   const [otraRedaccion, setOtraRedaccion] = useState(ajustes.redaccion !== null)
@@ -367,6 +368,7 @@ function Formulario({
       proveedor,
       instrucciones: instrucciones.trim() || null,
       tipo_automatico: tipoAutomatico,
+      observaciones_automaticas: observacionesAutomaticas,
       redaccion: otraRedaccion ? { proveedor: proveedorRedaccion, modelo: modeloRedaccion.trim() } : null,
       modelos: {},
       claves: {},
@@ -425,6 +427,17 @@ function Formulario({
           <FieldContent>
             <FieldLabel htmlFor="ia-tipo">Ponerle tipo a lo que se cree sin tipo</FieldLabel>
             <FieldDescription>Al agregar un pendiente sin «fix:», «feat:»…, la IA elige si es feat, fix, docs, etc.</FieldDescription>
+          </FieldContent>
+        </Field>
+
+        <Field orientation="horizontal">
+          <Switch id="ia-observaciones" checked={observacionesAutomaticas} onCheckedChange={setObservacionesAutomaticas} />
+          <FieldContent>
+            <FieldLabel htmlFor="ia-observaciones">Anotar las observaciones de lo que está en Hecho</FieldLabel>
+            <FieldDescription>
+              Cuando alguien escribe en el chat de un pendiente en Hecho, la IA lee el hilo y anota lo que se pide, lo que ya se resolvió y lo que se
+              repite, para crear el pendiente que falta.
+            </FieldDescription>
           </FieldContent>
         </Field>
 
@@ -499,7 +512,8 @@ function Formulario({
 
       <p className="m-0 border-l-2 border-primary/50 pl-3 text-xs text-muted-foreground">
         El texto y las imágenes que pegues, con los nombres de las personas, proyectos y etiquetas, se envían a {datos.nombre} para proponer los
-        pendientes{tipoAutomatico ? "; para elegir el tipo, el título y el proyecto de lo que se cree sin tipo" : ""}. Lo que escribas con /ia, con el
+        pendientes{tipoAutomatico ? "; para elegir el tipo, el título y el proyecto de lo que se cree sin tipo" : ""}
+        {observacionesAutomaticas ? "; para anotar observaciones, todo un pendiente en Hecho: su descripción, su chat y las imágenes del chat" : ""}. Lo que escribas con /ia, con el
         título, la descripción y los últimos mensajes del pendiente, va a {redactaCon.nombre}. Las claves quedan en el servidor del tablero y nunca
         se vuelven a mostrar.
       </p>

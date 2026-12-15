@@ -40,6 +40,7 @@ import {
   LogOut,
   Mail,
   MessageSquare,
+  MessageSquareWarning,
   MonitorDown,
   MousePointer2,
   NotebookPen,
@@ -1025,6 +1026,20 @@ export function Tablero({
   // Revisado y no aprobado: vuelve a Haciendo, primero en la columna y marcado hasta que vuelva a Hecho.
   // Un pendiente nuevo a partir de otro: su proyecto, tipo y etiquetas, y en la descripción el enlace al original y lo
   // que hay que hacer. Entra en Por hacer, como cualquier pendiente nuevo.
+  // Un pendiente creado con una observación (desde el detalle): entra al tablero como cualquier pendiente nuevo.
+  function alCrearDesdeObservacion(nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente) {
+    setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
+    if (nuevo.eligiendoTipo) {
+      setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
+      dejarDeElegir(nuevo.id, 65_000)
+    }
+    setError("")
+    toast.success(`Se creó #${nuevo.numero} con la observación de #${original.numero}`, {
+      action: { label: "Abrir", onClick: () => setAbierto(nuevo.id) },
+    })
+    avisarPorWhatsApp(nuevo)
+  }
+
   async function derivar({ texto, detalle, perfil_id }: Derivado) {
     if (!derivando) return false
     const original = derivando
@@ -2171,6 +2186,18 @@ export function Tablero({
                                       <MessageSquare className="size-3.5" /> {tarjeta.num_comentarios}
                                     </span>
                                   )}
+                                  {tarjeta.num_observaciones > 0 && (
+                                    <span
+                                      className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
+                                      title={
+                                        tarjeta.num_observaciones === 1
+                                          ? "1 observación sin atender: algo que se pidió en el chat después de Hecho"
+                                          : `${tarjeta.num_observaciones} observaciones sin atender: lo que se pidió en el chat después de Hecho`
+                                      }
+                                    >
+                                      <MessageSquareWarning className="size-3.5" /> {tarjeta.num_observaciones}
+                                    </span>
+                                  )}
                                   {tarjeta.num_archivos > 0 && (
                                     <span
                                       className="flex items-center gap-1 text-xs text-muted-foreground"
@@ -2394,6 +2421,7 @@ export function Tablero({
         onPasar={setPasando}
         onRebotar={setRebotando}
         onDerivar={setDerivando}
+        onCreadoDesdeObservacion={alCrearDesdeObservacion}
         onPedirRevision={pedirRevision}
         onMarcarRevisado={marcarRevisado}
         onAbrirPendiente={setAbierto}

@@ -65,16 +65,42 @@ export function describir(actividad, yo) {
       return `revisó ${titulo}`;
     case 'borrado':
       return `borró ${titulo}`;
+    case 'observaciones':
+      return `${observacionesDeIA(datos)} en ${titulo}`;
+    case 'observacion':
+      return `${decisionDeObservacion(datos)} de ${titulo}`;
     default:
       return `cambió ${titulo}`;
   }
 }
 
-// Lo que va debajo de la frase: el texto del mensaje (y sus archivos) o la nota de un traspaso.
+// Lo que anotó la IA al leer el chat de un pendiente en Hecho: "anotó 2 observaciones y reabrió una".
+function observacionesDeIA({ nuevas = [], reabiertas = [], resueltas = [] }) {
+  const cuantas = (lista, una, varias) => (lista.length === 1 ? una : `${lista.length} ${varias}`);
+  const partes = [
+    nuevas.length && `anotó ${cuantas(nuevas, 'una observación', 'observaciones')}`,
+    reabiertas.length && `reabrió ${cuantas(reabiertas, 'una observación', 'observaciones')}`,
+    resueltas.length && `dio por ${resueltas.length === 1 ? 'resuelta una observación' : `resueltas ${resueltas.length} observaciones`}`,
+  ].filter(Boolean);
+  return partes.length > 1 ? `${partes.slice(0, -1).join(', ')} y ${partes.at(-1)}` : partes[0] ?? 'revisó las observaciones';
+}
+
+function decisionDeObservacion({ accion, numero }) {
+  return {
+    derivada: `creó #${numero} con una observación`,
+    descartada: 'descartó una observación',
+    resuelta: 'marcó como hecha una observación',
+    reabierta: 'reabrió una observación',
+  }[accion] ?? 'cambió una observación';
+}
+
+// Lo que va debajo de la frase: el texto del mensaje (y sus archivos), la nota de un traspaso o las observaciones.
 function detalleDe(actividad) {
   const datos = actividad.datos ?? {};
   const archivos = datos.adjuntos?.length ? `📎 ${datos.adjuntos.join(', ')}` : null;
-  return [datos.extracto || datos.nota, archivos].filter(Boolean).join('\n') || null;
+  const observaciones = actividad.tipo === 'observaciones' ? [...(datos.nuevas ?? []), ...(datos.reabiertas ?? [])].map((t) => `• ${t}`).join('\n')
+    : actividad.tipo === 'observacion' ? datos.titulo : null;
+  return [datos.extracto || datos.nota, observaciones, archivos].filter(Boolean).join('\n') || null;
 }
 
 const relativo = new Intl.RelativeTimeFormat('es', { numeric: 'auto' });

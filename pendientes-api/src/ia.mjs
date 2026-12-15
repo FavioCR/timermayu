@@ -70,6 +70,38 @@ export const ESQUEMA_REDACCION = {
   additionalProperties: false,
 };
 
+// Las observaciones de un pendiente en Hecho: lo que alguien pidió o señaló en el chat después de que se terminó. La IA
+// devuelve el cuadro completo cada vez (las que ya existían también), así puede decir cuáles se resolvieron en el hilo y
+// cuáles repiten una que ya estaba. Mensajes, observaciones y pendientes van con alias cortos (m3, o2, #241).
+export const ESTADOS_OBSERVACION_IA = ['abierta', 'resuelta', 'en_pendiente'];
+export const ESQUEMA_OBSERVACIONES = {
+  type: 'object',
+  properties: {
+    observaciones: {
+      type: 'array',
+      description: 'Todas las observaciones del pendiente: las que ya existían (con su alias en existente) y las nuevas.',
+      items: {
+        type: 'object',
+        properties: {
+          existente: { type: ['string', 'null'], description: 'Alias de la observación que ya existía y es esta misma (o1, o2…), o null si es nueva.' },
+          titulo: { type: 'string', description: 'Lo que hay que hacer, como título de un pendiente: corto, accionable, empieza con un verbo.' },
+          detalle: { type: ['string', 'null'], description: 'Lo necesario para entenderla sin leer el chat (pasos, qué se espera, enlaces), o null.' },
+          responsable: { type: ['string', 'null'], description: 'Nombre exacto de una persona de la lista que debería hacerla, o null si no está claro.' },
+          mensajes: { type: 'array', items: { type: 'string' }, description: 'Alias de los mensajes donde se pide o se vuelve a pedir (m4, m7…).' },
+          estado: { type: 'string', enum: ESTADOS_OBSERVACION_IA },
+          resuelta_en: { type: ['string', 'null'], description: 'Si está resuelta: alias del mensaje que muestra que se resolvió; si no, null.' },
+          pendiente: { type: ['integer', 'null'], description: 'Si estado es en_pendiente: el número del pendiente de la lista que ya la cubre; si no, null.' },
+          motivo: { type: ['string', 'null'], description: 'Una frase: por qué está resuelta o en ese pendiente, o null si está abierta.' },
+        },
+        required: ['existente', 'titulo', 'detalle', 'responsable', 'mensajes', 'estado', 'resuelta_en', 'pendiente', 'motivo'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['observaciones'],
+  additionalProperties: false,
+};
+
 function iaError(status, codigo, detalle) {
   return Object.assign(new Error(codigo), { statusCode: status, ...(detalle && { detalle }) });
 }
@@ -108,6 +140,26 @@ export function instruccionesTipo({ extra }) {
     'Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que se creó sin tipo: elige su tipo de trabajo como en los commits convencionales.',
     '- feat: algo nuevo. fix: corregir un error. refactor: reordenar código sin cambiar lo que hace. perf: rendimiento. docs: documentación. test: pruebas. style: formato. chore: mantenimiento. ci: despliegue y automatización.',
     '- null si no es trabajo de software o no está claro.',
+    ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
+  ].join('\n');
+}
+
+export function instruccionesObservaciones({ personas, extra, hoy }) {
+  return [
+    'Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que ya está en Hecho: sus datos, su descripción, todo su chat (cada mensaje con un alias, m1, m2…), las observaciones que ya se anotaron (o1, o2…) y los pendientes que ya se crearon a partir de este.',
+    'Una observación es algo que alguien (casi siempre quien revisa) pide o señala en el chat DESPUÉS de que el pendiente pasó a Hecho y que todavía exige trabajo: un error que encontró, algo que falta, un cambio que pide. Lee el hilo completo, en orden, y devuelve el cuadro de todas las observaciones.',
+    '- Solo cuentan los pedidos hechos en mensajes marcados «después de Hecho». Los anteriores son contexto: sirven para entender y para ver si algo ya se pidió o ya se hizo.',
+    '- No son observaciones: saludos, agradecimientos, aprobaciones (👍), pedidos de revisión, preguntas que ya se contestaron, ni lo que solo informa que algo ya está listo.',
+    '- Una por cosa a hacer: si dos mensajes piden lo mismo, es una sola observación con los dos mensajes. Si alguien la vuelve a pedir más adelante, agrega ese mensaje a la misma.',
+    '- Si una observación es la misma que una de las ya anotadas, devuélvela con su alias en existente (no crees otra). Devuelve siempre todas las ya anotadas, cada una con su estado actual.',
+    '- estado "resuelta": un mensaje posterior muestra que ya se hizo o se corrigió (alguien dice que lo hizo y nadie lo desmiente después); pon ese mensaje en resuelta_en. Si después alguien dice que sigue fallando, vuelve a estar "abierta".',
+    '- estado "en_pendiente": ya hay un pendiente de la lista "Creados a partir de este" que la cubre; pon su número en pendiente.',
+    '- Si no, "abierta".',
+    '- titulo y detalle: escritos para crear un pendiente nuevo con ellos, en el idioma del chat. En el detalle incluye lo que haga falta para hacerla sin leer el chat (qué pasa, dónde, qué se espera) y los enlaces que se mencionaron. Si vienen imágenes de los mensajes, úsalas para entender qué se pide.',
+    '- responsable: quien debería hacerla, si se deduce del chat (por ejemplo, el responsable del pendiente o a quien se le pide con @); si no, null.',
+    '- Si no hay ninguna, devuelve la lista vacía.',
+    `Hoy es ${hoy}.`,
+    `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }
@@ -320,6 +372,31 @@ export function leerTipo(texto) {
   return TIPOS.includes(tipo) ? tipo : null;
 }
 
+// Lo que devolvió la IA sobre las observaciones, ya revisado: alias como texto, títulos no vacíos y estados válidos.
+// Que los alias existan lo mira quien la llamó, que sabe a qué apunta cada uno.
+export function leerObservaciones(texto) {
+  const datos = leerJson(texto);
+  const lista = Array.isArray(datos) ? datos : datos?.observaciones;
+  if (!Array.isArray(lista)) throw iaError(502, 'ia_respuesta_invalida');
+  const textoO = (valor, maximo) => (typeof valor === 'string' && valor.trim() ? valor.trim().slice(0, maximo) : null);
+  const alias = (valor) => textoO(valor, 20)?.toLowerCase() ?? null;
+  return lista.slice(0, MAX_SUGERENCIAS).flatMap((item) => {
+    const titulo = textoO(item?.titulo, MAX_TITULO);
+    if (!titulo) return [];
+    return [{
+      existente: alias(item.existente),
+      titulo,
+      detalle: textoO(item.detalle, MAX_DETALLE),
+      responsable: textoO(item.responsable, 200),
+      mensajes: [...new Set((Array.isArray(item.mensajes) ? item.mensajes : []).map(alias).filter(Boolean))],
+      estado: ESTADOS_OBSERVACION_IA.includes(item.estado) ? item.estado : 'abierta',
+      resuelta_en: alias(item.resuelta_en),
+      pendiente: Number.isInteger(item.pendiente) ? item.pendiente : null,
+      motivo: textoO(item.motivo, 500),
+    }];
+  });
+}
+
 export function leerRedaccion(texto, maximo) {
   const { texto: redactado } = leerJson(texto) ?? {};
   if (typeof redactado !== 'string' || !redactado.trim()) throw iaError(502, 'ia_respuesta_invalida');
@@ -343,6 +420,18 @@ export async function pedirPendientes(opciones) {
 // El tipo de un pendiente (feat, fix…) a partir de su título y su proyecto, o null.
 export async function pedirTipo(opciones) {
   return leerTipo(await consultar({ ...opciones, esquema: ESQUEMA_TIPO, nombre: 'tipo' }));
+}
+
+// Las observaciones de un pendiente en Hecho (ver ESQUEMA_OBSERVACIONES). Si el modelo no acepta imágenes, se vuelve a
+// pedir sin ellas: el texto del chat basta casi siempre.
+export async function pedirObservaciones(opciones) {
+  const pedido = { ...opciones, esquema: ESQUEMA_OBSERVACIONES, nombre: 'observaciones' };
+  try {
+    return leerObservaciones(await consultar(pedido));
+  } catch (error) {
+    if (error.message !== 'ia_sin_imagenes' || !opciones.imagenes?.length) throw error;
+    return leerObservaciones(await consultar({ ...pedido, imagenes: [] }));
+  }
 }
 
 // Los modelos de OpenAI que no aceptan cuánto razonar: se recuerdan para no volver a preguntar.
