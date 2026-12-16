@@ -1044,6 +1044,34 @@ test('pasar un pendiente hecho a otra persona: vuelve a Por hacer y conserva su 
   assert.equal((await call('POST', `/${crypto.randomUUID()}/traspaso`, { perfil_id: junior.perfil.id })).status, 404);
 });
 
+test('memoria del equipo: un documento de notas que escriben todos, sin pisarse, con sus versiones', async (t) => {
+  const { call, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  assert.deepEqual((await favio.data('GET', '/memoria')).memoria, { texto: '', version: 0, editado_por: null, via: null, actualizado_en: null });
+
+  // Se guarda completa sobre la versión que se leyó.
+  let { memoria } = await diego.data('PUT', '/memoria', { texto: '# Quién sabe qué\n- Junior: frontend\n\n', version: 0 });
+  assert.deepEqual([memoria.texto, memoria.version, memoria.editado_por], ['# Quién sabe qué\n- Junior: frontend', 1, 'Diego']);
+  // Quien la leyó antes no pisa lo nuevo.
+  const pisar = await favio.call('PUT', '/memoria', { texto: 'otra cosa', version: 0 });
+  assert.equal(pisar.status, 409);
+  assert.equal((await pisar.json()).error, 'memoria_cambio');
+  // Agregar suma al final sin pedir versión (lo que hacen las IAs).
+  ({ memoria } = await favio.data('POST', '/memoria', { agregar: '  - Favio: pagos  ' }));
+  assert.deepEqual([memoria.texto, memoria.version, memoria.editado_por], ['# Quién sabe qué\n- Junior: frontend\n- Favio: pagos', 2, 'Favio']);
+  // Guardar lo mismo no hace otra versión.
+  assert.equal((await diego.data('PUT', '/memoria', { texto: memoria.texto, version: 2 })).memoria.version, 2);
+  assert.equal((await call('GET', '/memoria')).status, 200);
+
+  for (const cuerpo of [{ texto: 'x' }, { texto: 3, version: 2 }, { texto: 'x'.repeat(20001), version: 2 }, { texto: 'x', version: -1 }]) {
+    assert.equal((await favio.call('PUT', '/memoria', cuerpo)).status, 422, JSON.stringify(cuerpo).slice(0, 40));
+  }
+  assert.equal((await favio.call('POST', '/memoria', { agregar: '  ' })).status, 422);
+  // Vaciarla también es una versión.
+  assert.deepEqual((await favio.data('PUT', '/memoria', { texto: '', version: 2 })).memoria.texto, '');
+});
+
 test('rechaza JSON roto y rutas desconocidas', async (t) => {
   const { base, call } = await startServer(t);
   const broken = await fetch(`${base}/api/pendientes`, { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: '{' });
@@ -1204,6 +1232,7 @@ test('IA: arma el pedido de cada proveedor y pasa los nombres que contesta a ids
   const { proyecto: web } = await diego.data('POST', '/proyectos', { nombre: 'Web', organizacion_id: organizacion.id });
   const { proyecto: otro } = await diego.data('POST', '/proyectos', { nombre: 'Otro', organizacion_id: organizacion.id });
   const { etiqueta: sprint } = await diego.data('POST', '/etiquetas', { nombre: 'Sprint 12' });
+  await diego.data('POST', '/memoria', { agregar: '- Junior sabe más de frontend' });
 
   for (const [id, clave] of [['gemini', 'AIza-falsa-1'], ['openai', 'sk-falsa-2'], ['openrouter', 'sk-or-falsa-3']]) {
     await data('PUT', '/ia', { proveedor: id, claves: { [id]: clave } });
@@ -1219,6 +1248,7 @@ test('IA: arma el pedido de cada proveedor y pasa los nombres que contesta a ids
     assert.match(sistema, /Mayugo › Otro \| Mayugo › Web/);
     assert.match(sistema, /si no, "Mayugo › Otro"/);
     assert.match(sistema, /Etiquetas: Sprint 12/);
+    assert.match(sistema, /Memoria del equipo .*elegir el responsable.*:\n- Junior sabe más de frontend$/);
     assert.ok(sistema.includes('[mm:ss–mm:ss]'), 'los minutos de una grabación van como marcas');
     assert.ok(!sistema.includes('@'), 'no se mandan correos');
     if (id === 'gemini') {

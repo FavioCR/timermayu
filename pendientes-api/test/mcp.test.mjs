@@ -171,6 +171,19 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   const contexto = await herramienta(diego.auth, 'ver_contexto');
   assert.equal(contexto.datos.yo.nombre, 'Diego');
   assert.deepEqual(contexto.datos.perfiles.map((p) => p.nombre).sort(), ['Diego', 'Favio', 'Junior']);
+  assert.deepEqual(contexto.datos.memoria_del_equipo, { texto: '(vacía: nadie escribió todavía)', version: 0 });
+
+  // La memoria del equipo: el agente agrega notas o la reescribe sobre la versión que leyó, y la ven todos en ver_contexto.
+  assert.equal((await herramienta(diego.auth, 'escribir_memoria', { agregar: '- Junior sabe más de frontend' })).datos.version, 1);
+  await api('PUT', '/memoria', { texto: '- Junior sabe más de frontend\n- Favio: pagos', version: 1 });
+  const vieja = await herramienta(diego.auth, 'escribir_memoria', { reemplazar: 'pisado', version: 1 });
+  assert.equal(vieja.error, true);
+  assert.match(vieja.datos, /Alguien cambió la memoria/);
+  const { memoria_del_equipo: memoria } = (await herramienta(diego.auth, 'ver_contexto')).datos;
+  assert.deepEqual([memoria.texto, memoria.version, memoria.ultima_edicion.de], ['- Junior sabe más de frontend\n- Favio: pagos', 2, 'Equipo']);
+  assert.equal((await herramienta(diego.auth, 'escribir_memoria', { reemplazar: '- Junior: frontend y diseño', version: 2 })).datos.version, 3);
+  assert.equal((await herramienta(diego.auth, 'escribir_memoria', {})).error, true);
+  assert.equal((await herramienta(diego.auth, 'escribir_memoria', { reemplazar: 'x' })).error, true);
 
   const { datos: { proyecto } } = await api('POST', '/proyectos', { nombre: 'Web' });
   assert.ok(proyecto);

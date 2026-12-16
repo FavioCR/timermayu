@@ -26,6 +26,11 @@ aunque lo apruebe), la IA del tablero lee el hilo y anota lo que pide como obser
 las trae (las abiertas, si no se dice) y ver_pendiente trae las de un pendiente; con atender_observacion se crea el
 pendiente que la resuelve (queda enlazado al original), se descarta o se marca hecha. Si el usuario pregunta qué quedó
 pendiente de una revisión, empieza por ahí; propone crear el pendiente y no lo crees sin que lo pida.
+Memoria del equipo: un documento de notas compartido que escriben personas e IAs, con lo que todos deben tener en cuenta:
+quién sabe más de qué ("Junior sabe más de frontend"), cómo se trabaja, a quién preguntar. Viene en ver_contexto: léela antes
+de recomendar responsable o proyecto y síguela. Si el usuario pide que se recuerde algo para el equipo, escríbelo con
+escribir_memoria: agregar para sumar una nota al final; reemplazar (con la version que leíste) solo para corregir o
+reordenar lo que ya hay, conservando lo demás. No escribas nada por tu cuenta: propónlo.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -539,6 +544,23 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'escribir_memoria',
+    title: 'Escribir en la memoria del equipo',
+    description: 'Escribe en la memoria compartida del equipo, un documento de notas en Markdown que leen todos, la IA del tablero y los '
+      + 'agentes (está en ver_contexto). Con agregar, suma una nota al final sin tocar lo demás. Con reemplazar, guarda el documento '
+      + 'completo (para corregir o reordenar): pasa la version que leíste; si alguien lo cambió mientras tanto, no se guarda y hay que '
+      + 'volver a leerlo. Solo cuando el usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agregar: { type: 'string', description: 'La nota a agregar al final. Ej.: «- Junior sabe más de frontend».' },
+        reemplazar: { type: 'string', description: 'El documento completo, ya corregido. No lo uses para agregar.' },
+        version: { type: 'integer', minimum: 0, description: 'Con reemplazar: la version de la memoria que leíste en ver_contexto.' },
+      },
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'leer_observaciones',
     title: 'Pedir que la IA lea el chat',
     description: 'Le pide a la IA del tablero que lea ya el chat de un pendiente en Hecho y actualice sus observaciones (normalmente lo hace sola '
@@ -711,7 +733,9 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
 
   return {
     async ver_contexto() {
-      const [{ usuario }, cat, delegaciones] = await Promise.all([api('GET', '/yo'), catalogo(), esAgente ? api('GET', '/delegaciones') : null]);
+      const [{ usuario }, cat, delegaciones, { memoria }] = await Promise.all([
+        api('GET', '/yo'), catalogo(), esAgente ? api('GET', '/delegaciones') : null, api('GET', '/memoria'),
+      ]);
       return {
         yo: { perfil_id: usuario.perfil_id, nombre: usuario.nombre, ...(esAgente && { tipo: 'agente' }) },
         ...(delegaciones && {
@@ -730,8 +754,33 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         etiquetas: cat.etiquetas.map((e) => ({ id: e.id, nombre: e.nombre })),
         estados: { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' },
         tipos: TIPOS,
+        memoria_del_equipo: {
+          texto: memoria.texto || '(vacía: nadie escribió todavía)',
+          version: memoria.version,
+          ...(memoria.editado_por && { ultima_edicion: { de: memoria.editado_por, ...(memoria.via && { via: memoria.via }), en: memoria.actualizado_en } }),
+        },
         tablero: urlTablero,
       };
+    },
+
+    async escribir_memoria(args) {
+      const agregar = typeof args.agregar === 'string' ? args.agregar.trim() : '';
+      const reemplazar = typeof args.reemplazar === 'string' ? args.reemplazar : null;
+      if (Boolean(agregar) === (reemplazar !== null)) throw new ErrorDeHerramienta('Indica agregar (una nota al final) o reemplazar (el documento completo), uno de los dos.');
+      if (agregar) {
+        const { memoria } = await api('POST', '/memoria', { agregar });
+        return { agregado: agregar, version: memoria.version, nota: 'Lo ve todo el equipo en Memoria, en el tablero.' };
+      }
+      if (!Number.isInteger(args.version)) throw new ErrorDeHerramienta('Para reemplazar, pasa la version que leíste en ver_contexto (memoria_del_equipo.version).');
+      try {
+        const { memoria } = await api('PUT', '/memoria', { texto: reemplazar, version: args.version });
+        return { guardado: true, version: memoria.version };
+      } catch (error) {
+        if (error.codigo === 'memoria_cambio') {
+          throw new ErrorDeHerramienta('Alguien cambió la memoria desde que la leíste. No se guardó nada: vuelve a leerla con ver_contexto y aplica tu cambio sobre esa.');
+        }
+        throw error;
+      }
     },
 
     async mi_bandeja(args) {

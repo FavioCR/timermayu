@@ -113,13 +113,13 @@ function limpiar(mensaje, clave) {
   return texto.replace(/\b(sk-|AIza)[\w*.-]{4,}/g, '…').slice(0, MAX_DETALLE_ERROR);
 }
 
-export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDefecto, extra, hoy }) {
+export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDefecto, memoria, extra, hoy }) {
   return [
     'Eres el asistente del tablero de pendientes de un equipo. Del texto que te pasan, saca las tareas concretas que alguien tiene que hacer y devuélvelas como pendientes.',
     '- Un pendiente por tarea. No repitas tareas ni inventes las que el texto no pide. Si no hay ninguna, devuelve la lista vacía.',
     '- titulo: corto y accionable, empieza con un verbo, en el idioma del texto (máximo 120 caracteres).',
     '- detalle: lo que haga falta para entenderla (fechas, enlaces, criterios de aceptación), o null si el título basta.',
-    '- responsable: solo si el texto lo dice o es evidente; escribe exactamente uno de los nombres de "Personas", o null.',
+    '- responsable: solo si el texto lo dice, es evidente o la memoria del equipo dice quién se encarga de eso; escribe exactamente uno de los nombres de "Personas", o null.',
     `- proyecto: escribe exactamente uno de los nombres de "Proyectos" si la tarea encaja ahí; si no, ${proyectoPorDefecto ? `"${proyectoPorDefecto}"` : 'null'}.`,
     '- etiquetas: solo nombres exactos de "Etiquetas" que el texto mencione o que claramente apliquen (un sprint, por ejemplo); si ninguna, lista vacía.',
     '- tipo: como en los commits convencionales: feat (algo nuevo), fix (corregir un error), refactor, perf, docs, test, style, chore (mantenimiento) o ci (despliegue); null si no es trabajo de software o no está claro.',
@@ -131,6 +131,7 @@ export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDef
     `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     `Proyectos: ${proyectos.length ? proyectos.join(' | ') : '(ninguno)'}`,
     `Etiquetas: ${etiquetas.length ? etiquetas.join(' | ') : '(ninguna)'}`,
+    ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta; por ejemplo, quién sabe más de qué: úsalas para elegir el responsable cuando el texto no lo diga):', memoria] : []),
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }
@@ -144,7 +145,7 @@ export function instruccionesTipo({ extra }) {
   ].join('\n');
 }
 
-export function instruccionesObservaciones({ personas, extra, hoy }) {
+export function instruccionesObservaciones({ personas, memoria, extra, hoy }) {
   return [
     'Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que ya está en Hecho: sus datos, su descripción, todo su chat (cada mensaje con un alias, m1, m2…), las observaciones que ya se anotaron (o1, o2…) y los pendientes que ya se crearon a partir de este.',
     'Una observación es algo que alguien (casi siempre quien revisa) pide o señala en el chat DESPUÉS de que el pendiente pasó a Hecho y que todavía exige trabajo: un error que encontró, algo que falta, un cambio que pide. Lee el hilo completo, en orden, y devuelve el cuadro de todas las observaciones.',
@@ -156,10 +157,11 @@ export function instruccionesObservaciones({ personas, extra, hoy }) {
     '- estado "en_pendiente": ya hay un pendiente de la lista "Creados a partir de este" que la cubre; pon su número en pendiente.',
     '- Si no, "abierta".',
     '- titulo y detalle: escritos para crear un pendiente nuevo con ellos, en el idioma del chat. En el detalle incluye lo que haga falta para hacerla sin leer el chat (qué pasa, dónde, qué se espera) y los enlaces que se mencionaron. Si vienen imágenes de los mensajes, úsalas para entender qué se pide.',
-    '- responsable: quien debería hacerla, si se deduce del chat (por ejemplo, el responsable del pendiente o a quien se le pide con @); si no, null.',
+    '- responsable: quien debería hacerla, si se deduce del chat (por ejemplo, el responsable del pendiente o a quien se le pide con @); si el chat no lo dice y la memoria del equipo dice quién sabe de eso, esa persona; si no, null.',
     '- Si no hay ninguna, devuelve la lista vacía.',
     `Hoy es ${hoy}.`,
     `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
+    ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta; por ejemplo, quién sabe más de qué: úsalas para elegir el responsable cuando el texto no lo diga):', memoria] : []),
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }

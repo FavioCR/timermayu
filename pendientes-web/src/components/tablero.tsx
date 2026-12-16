@@ -27,6 +27,7 @@ import {
   CircleDashed,
   ClipboardList,
   Folder,
+  BrainCircuit,
   FolderKanban,
   FolderOpen,
   Forward,
@@ -76,6 +77,7 @@ import { EstadoConexion } from "@/components/estado-conexion"
 import { porNombre, PuntoEtiqueta } from "@/components/etiquetas-selector"
 import { HechosAnteriores } from "@/components/hechos-anteriores"
 import { InstalarDialog } from "@/components/instalar-dialog"
+import { MemoriaDialog } from "@/components/memoria-dialog"
 import { McpDialog } from "@/components/mcp-dialog"
 import { IlustracionColumna } from "@/components/ilustraciones"
 import { InvolucradosMenu } from "@/components/involucrados-menu"
@@ -288,6 +290,7 @@ type Ventana =
   | "mis-pendientes"
   | "por-revisar"
   | "avisos"
+  | "memoria"
 
 // Tocar un botón dentro de la tarjeta no debe empezar a arrastrarla.
 const detener = (event: SyntheticEvent) => event.stopPropagation()
@@ -611,7 +614,7 @@ export function Tablero({
   useCambios((cambio) => {
     // El aviso de un pendiente que esperaba su tipo es la respuesta de la IA: el tipo llega con la recarga.
     if (cambio.pendiente_id && eligiendoTipo.has(cambio.pendiente_id)) dejarDeElegir(cambio.pendiente_id, 1500)
-    if (cambio.tipo !== "ia" && cambio.tipo !== "presencia") recargarPronto()
+    if (cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cambio.tipo !== "memoria") recargarPronto()
   })
 
   const dejarDeElegir = useCallback((id: string, enMs: number) => {
@@ -1493,6 +1496,9 @@ export function Tablero({
               <Button variant="ghost" onClick={() => setVentana("actividad")}>
                 <History /> Actividad
               </Button>
+              <Button variant="ghost" onClick={() => setVentana("memoria")} title="Lo que todos (y las IAs) deben saber">
+                <BrainCircuit /> Memoria
+              </Button>
               {usuario?.notas && (
                 <Button asChild variant="ghost">
                   <a href="/pendientes/notas">
@@ -1571,6 +1577,9 @@ export function Tablero({
                 </DropdownMenuItem>
                 <DropdownMenuItem className="lg:hidden" onSelect={() => setVentana("actividad")}>
                   <History /> Actividad
+                </DropdownMenuItem>
+                <DropdownMenuItem className="lg:hidden" onSelect={() => setVentana("memoria")}>
+                  <BrainCircuit /> Memoria
                 </DropdownMenuItem>
                 {usuario?.notas && (
                   <DropdownMenuItem className="lg:hidden" asChild>
@@ -2322,6 +2331,7 @@ export function Tablero({
       )}
       <InstalarDialog abierto={ventana === "instalar"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "instalar" : null)} />
       <McpDialog abierto={ventana === "mcp"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "mcp" : null)} />
+      <MemoriaDialog credenciales={credenciales} abierto={ventana === "memoria"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "memoria" : null)} />
       <AparienciaDialog
         abierto={ventana === "apariencia"}
         onAbiertoChange={(siguiente) => setVentana(siguiente ? "apariencia" : null)}

@@ -61,6 +61,9 @@ const VIDA_ENLACE_MS = 4 * 60 * 60 * 1000;
 const MAX_NOMBRE_ARCHIVO = 120;
 const MAX_ADJUNTOS = 10;
 const MAX_NOTA = 500;
+// La memoria del equipo: lo que cabe en las instrucciones de la IA; de sus versiones se guardan las últimas.
+const MAX_MEMORIA = 20000;
+const VERSIONES_DE_MEMORIA = 100;
 // Lo que se sube para un mensaje y no se llega a enviar se borra pasado un día.
 const VIDA_BORRADOR_MS = 24 * 60 * 60 * 1000;
 const MAX_MIEMBROS = 100;
@@ -201,6 +204,8 @@ const REBOTE_PATH = new RegExp(`^/api/pendientes/${UUID}/rebote$`);
 const REVISION_PATH = new RegExp(`^/api/pendientes/${UUID}/revision$`);
 const REVISADO_PATH = new RegExp(`^/api/pendientes/${UUID}/revisado$`);
 const ETIQUETA_PATH = new RegExp(`^/api/pendientes/etiquetas/${UUID}$`);
+// La memoria del equipo: un documento de notas que escriben personas e IAs (quién sabe más de qué, cómo se trabaja…).
+const MEMORIA_PATH = '/api/pendientes/memoria';
 const CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}$`);
 const NOTAS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/notas$`);
 const RECURSOS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/recursos$`);
@@ -228,7 +233,7 @@ export const PERMITIDO_AL_DELEGADO = [
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
-  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH];
+  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
@@ -691,6 +696,21 @@ const MIGRACIONES = [
   // Pasar un pendiente a otra persona también deja un mensaje en su chat (traspaso = 1), con la nota de lo que le toca.
   (db) => {
     db.exec('ALTER TABLE comentarios ADD COLUMN traspaso INTEGER NOT NULL DEFAULT 0');
+  },
+  // La memoria del equipo: un documento de notas que todos deben tener en cuenta (quién sabe más de qué, cómo se trabaja…).
+  // Lo escriben personas e IAs y lo leen la IA del tablero y los agentes del MCP. Cada vez que se guarda queda una versión
+  // (la última es la actual), por si alguien o una IA borra lo que no debía.
+  (db) => {
+    db.exec(`
+      CREATE TABLE memoria (
+        version INTEGER PRIMARY KEY AUTOINCREMENT,
+        texto TEXT NOT NULL,
+        perfil_id TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        autor TEXT NOT NULL,
+        via TEXT,
+        creado_en TEXT NOT NULL
+      );
+    `);
   },
 ];
 
@@ -1217,6 +1237,20 @@ export function parseOrganizacion(input, { partial = false } = {}) {
     changes.miembros = [...new Set(miembros)];
   }
   return changes;
+}
+
+// La memoria completa (Markdown), sobre la versión que se leyó: si otro la cambió mientras tanto, no se pisa.
+export function parseMemoria(input) {
+  if (typeof input.texto !== 'string') throw httpError(422, 'texto_invalido');
+  if (input.texto.length > MAX_MEMORIA) throw httpError(422, 'memoria_muy_larga');
+  if (!Number.isInteger(input.version) || input.version < 0) throw httpError(422, 'version_invalida');
+  return { texto: input.texto.replace(/\s+$/, ''), version: input.version };
+}
+
+// Algo que se agrega al final de la memoria (lo que una IA anota sin reescribir lo demás).
+export function parseAgregadoAMemoria(input) {
+  if (typeof input.agregar !== 'string' || !input.agregar.trim() || input.agregar.length > MAX_MEMORIA) throw httpError(422, 'texto_invalido');
+  return { agregar: input.agregar.trim() };
 }
 
 export function parseEtiqueta(input, { partial = false } = {}) {
@@ -1996,6 +2030,38 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Etiquetas de todo el equipo, para marcar pendientes (el sprint, por ejemplo).
     listarEtiquetas: () => db.prepare('SELECT id, nombre, color, creado_en FROM etiquetas ORDER BY nombre, creado_en').all().map(fila),
 
+    // La memoria del equipo: su última versión (version 0 y texto vacío si nadie escribió). La ve todo el equipo y
+    // cualquiera la edita.
+    memoria() {
+      const actual = db.prepare('SELECT version, texto, autor, via, creado_en FROM memoria ORDER BY version DESC LIMIT 1').get();
+      return actual
+        ? { texto: actual.texto, version: actual.version, editado_por: actual.autor, via: actual.via, actualizado_en: actual.creado_en }
+        : { texto: '', version: 0, editado_por: null, via: null, actualizado_en: null };
+    },
+    // Guarda la memoria completa si nadie la cambió desde la versión que se leyó; si no, 409 (para no pisar lo de otro).
+    guardarMemoria(quien, { texto, version }) {
+      return transaction(db, () => {
+        const actual = this.memoria();
+        if (version !== actual.version) throw httpError(409, 'memoria_cambio');
+        if (texto === actual.texto) return actual;
+        db.prepare('INSERT INTO memoria (texto, perfil_id, autor, via, creado_en) VALUES (?, ?, ?, ?, ?)')
+          .run(texto, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, new Date().toISOString());
+        db.prepare('DELETE FROM memoria WHERE version <= (SELECT MAX(version) FROM memoria) - ?').run(VERSIONES_DE_MEMORIA);
+        return this.memoria();
+      });
+    },
+    // Agrega al final, sin pisar nada: lo que hacen las IAs para anotar algo.
+    // (Todo es sincrónico: nadie guarda entre leerla y guardarla.)
+    agregarAMemoria(quien, { agregar }) {
+      const actual = this.memoria();
+      const texto = actual.texto ? `${actual.texto}\n${agregar}` : agregar;
+      if (texto.length > MAX_MEMORIA) throw httpError(422, 'memoria_muy_larga');
+      return this.guardarMemoria(quien, { texto, version: actual.version });
+    },
+    memoriaParaIA() {
+      return this.memoria().texto.trim();
+    },
+
     crearEtiqueta({ nombre, color }) {
       const { total } = db.prepare('SELECT COUNT(*) AS total FROM etiquetas').get();
       const id = randomUUID();
@@ -2168,6 +2234,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         proyectos: proyectos.map((p) => p.etiqueta),
         etiquetas: etiquetas.map((e) => e.nombre),
         proyectoPorDefecto: proyectoId && etiquetaDeProyecto(proyectoId),
+        memoria: this.memoriaParaIA(),
         extra: instrucciones,
         hoy: new Date().toLocaleDateString('es-CR', { timeZone: 'America/Costa_Rica', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
       });
@@ -2480,6 +2547,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         base: bases[proveedor],
         sistema: instruccionesObservaciones({
           personas: personas.map((p) => p.nombre),
+          memoria: this.memoriaParaIA(),
           extra: instrucciones,
           hoy: new Date().toLocaleDateString('es-CR', { timeZone: 'America/Costa_Rica', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
         }),
@@ -3684,6 +3752,7 @@ export function createApp(options = {}) {
       return { tipo: 'catalogo' };
     }
     if (pathname === IA_PATH) return { tipo: 'ia' };
+    if (pathname === MEMORIA_PATH) return { tipo: 'memoria' };
     return null;
   }
 
@@ -4090,6 +4159,12 @@ export function createApp(options = {}) {
         return enviar(200, 'etiqueta', repo.actualizarEtiqueta(etiquetaId, parseEtiqueta(await readJson(req), { partial: true })));
       }
       if (etiquetaId && req.method === 'DELETE') return listo(repo.borrarEtiqueta(etiquetaId));
+
+      if (url.pathname === MEMORIA_PATH && req.method === 'GET') return json(res, 200, { memoria: repo.memoria() });
+      if (url.pathname === MEMORIA_PATH && req.method === 'PUT') return json(res, 200, { memoria: repo.guardarMemoria(usuario, parseMemoria(await readJson(req))) });
+      if (url.pathname === MEMORIA_PATH && req.method === 'POST') {
+        return json(res, 200, { memoria: repo.agregarAMemoria(usuario, parseAgregadoAMemoria(await readJson(req))) });
+      }
 
       if (url.pathname === ACTIVIDAD_PATH && req.method === 'GET') {
         const antes = url.searchParams.get('antes');

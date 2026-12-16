@@ -153,6 +153,10 @@ export type Organizacion = {
   miembros: string[]
 }
 
+// La memoria del equipo: un documento de notas (Markdown) que escriben personas e IAs y que leen la IA del tablero y los
+// agentes del MCP. version 0: nadie escribió todavía.
+export type Memoria = { texto: string; version: number; editado_por: string | null; via: string | null; actualizado_en: string | null }
+
 export type Proyecto = {
   id: string
   nombre: string
@@ -371,6 +375,9 @@ const MENSAJES: Record<string, string> = {
   sin_revision: "Ya no tenías que revisarlo.",
   revisores_invalidos: "Elige a quién pedirle la revisión.",
   observacion_derivada: "Esa observación ya tiene su pendiente.",
+  memoria_cambio: "Alguien cambió la memoria mientras escribías.",
+  memoria_muy_larga: "La memoria quedó demasiado larga (hasta 20 000 caracteres).",
+  version_invalida: "Vuelve a abrir la memoria e intenta de nuevo.",
   observaciones_solo_hechos: "La IA busca observaciones en los pendientes que están en Hecho.",
   detalle_invalido: "El detalle es demasiado largo (máximo 4000 caracteres).",
   correo_duplicado: "Ese correo ya lo tiene otro perfil.",
@@ -914,6 +921,12 @@ export const api = {
     actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "miembros">>) =>
       pedir<{ organizacion: Organizacion }>(credenciales, "PATCH", `/organizaciones/${id}`, cambios).then((data) => data.organizacion),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/organizaciones/${id}`),
+  },
+  memoria: {
+    leer: (credenciales: string) => pedir<{ memoria: Memoria }>(credenciales, "GET", "/memoria").then((data) => data.memoria),
+    // Sobre la versión que se leyó: si otro la cambió mientras tanto, falla con memoria_cambio.
+    guardar: (credenciales: string, texto: string, version: number) =>
+      pedir<{ memoria: Memoria }>(credenciales, "PUT", "/memoria", { texto, version }).then((data) => data.memoria),
   },
   etiquetas: {
     listar: (credenciales: string) =>
