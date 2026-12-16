@@ -32,6 +32,7 @@ export function Notificaciones({
   abribles,
   pendienteAbierto,
   onAbrir,
+  onAnuncios,
   onNovedades,
   onSinLeer,
   onSalir,
@@ -44,6 +45,8 @@ export function Notificaciones({
   abribles: Set<string>
   pendienteAbierto: string | null
   onAbrir: (pendienteId: string) => void
+  // Un aviso de un anuncio abre los anuncios.
+  onAnuncios: () => void
   onNovedades: () => void
   onSinLeer: (sinLeer: SinLeer[]) => void
   onSalir: () => void
@@ -61,9 +64,9 @@ export function Notificaciones({
   // Lo que cambia en cada render se lee por ref para no reiniciar el intervalo. El tablero pasa funciones nuevas en
   // cada render (onAbiertoChange, onSinLeer): si `cargar` dependiera de ellas, cada carga haría renderizar al tablero,
   // eso daría un `cargar` nuevo y el efecto del intervalo volvería a cargar enseguida, en bucle.
-  const actuales = useRef({ abribles, onAbrir, onNovedades, onSinLeer, setAbierto })
+  const actuales = useRef({ abribles, onAbrir, onAnuncios, onNovedades, onSinLeer, setAbierto })
   useEffect(() => {
-    actuales.current = { abribles, onAbrir, onNovedades, onSinLeer, setAbierto }
+    actuales.current = { abribles, onAbrir, onAnuncios, onNovedades, onSinLeer, setAbierto }
   })
   useEffect(() => actuales.current.onSinLeer(sinLeer), [sinLeer])
   // Lo recién asignado puede no haber llegado aún al tablero: se abre en cuanto llegue (o se olvida a los 10 s, por
@@ -84,6 +87,7 @@ export function Notificaciones({
         setNoLeidas((cantidad) => Math.max(cantidad - 1, 0))
         api.notificaciones.marcarLeidas(credenciales, [notificacion.id]).then(setNoLeidas).catch(() => {})
       }
+      if (notificacion.actividad.tipo === "anuncio") return actuales.current.onAnuncios()
       const id = notificacion.actividad.pendiente_id
       if (!id) return
       if (actuales.current.abribles.has(id)) return actuales.current.onAbrir(id)
@@ -121,7 +125,10 @@ export function Notificaciones({
           ]
             .filter(Boolean)
             .join(" ") || undefined,
-          action: primera.actividad.pendiente_id ? { label: "Abrir", onClick: () => abrir(primera) } : undefined,
+          action:
+            primera.actividad.pendiente_id || primera.actividad.tipo === "anuncio"
+              ? { label: primera.actividad.tipo === "anuncio" ? "Ver" : "Abrir", onClick: () => abrir(primera) }
+              : undefined,
           duration: 8000,
         })
       }

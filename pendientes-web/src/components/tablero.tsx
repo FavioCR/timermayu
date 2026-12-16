@@ -28,6 +28,9 @@ import {
   ClipboardList,
   Folder,
   BrainCircuit,
+  LayoutGrid,
+  Megaphone,
+  Settings2,
   FolderKanban,
   FolderOpen,
   Forward,
@@ -78,6 +81,9 @@ import { porNombre, PuntoEtiqueta } from "@/components/etiquetas-selector"
 import { HechosAnteriores } from "@/components/hechos-anteriores"
 import { InstalarDialog } from "@/components/instalar-dialog"
 import { MemoriaDialog } from "@/components/memoria-dialog"
+import { AreasDialog } from "@/components/areas-dialog"
+import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
+import { useAnuncios } from "@/lib/anuncios"
 import { McpDialog } from "@/components/mcp-dialog"
 import { IlustracionColumna } from "@/components/ilustraciones"
 import { InvolucradosMenu } from "@/components/involucrados-menu"
@@ -139,6 +145,7 @@ import {
   esSinConexion,
   mensajeDeError,
   partesDe,
+  type Area,
   type CambiosPendiente,
   type Estado,
   type Etiqueta,
@@ -246,8 +253,13 @@ function avisoEquipoCerrado() {
 
 // Filtros y campos del formulario de la última visita, para encontrarlos igual al volver.
 const SELECCIONES = "pendientes.selecciones"
+// En el filtro de áreas: ver todas, o lo que no tiene área.
+const TODAS_LAS_AREAS = "todas"
+const SIN_AREA = "sin-area"
 
 type Selecciones = {
+  // El área que se ve: su id, TODAS_LAS_AREAS o SIN_AREA; null: todavía no se eligió (se ve la de quien entró).
+  area: string | null
   organizacion: string | null
   proyecto: string | null
   perfil: string | null
@@ -268,6 +280,7 @@ function leerSelecciones(): Selecciones {
   }
   const texto = (valor: unknown) => (typeof valor === "string" ? valor : null)
   return {
+    area: texto(guardadas.area),
     organizacion: texto(guardadas.organizacion),
     proyecto: texto(guardadas.proyecto),
     perfil: texto(guardadas.perfil),
@@ -291,6 +304,8 @@ type Ventana =
   | "por-revisar"
   | "avisos"
   | "memoria"
+  | "areas"
+  | "anuncios"
 
 // Tocar un botón dentro de la tarjeta no debe empezar a arrastrarla.
 const detener = (event: SyntheticEvent) => event.stopPropagation()
@@ -456,6 +471,8 @@ export function Tablero({
   const [cargando, setCargando] = useState(true)
   const [error, setError] = useState("")
   const [guardadas] = useState(leerSelecciones)
+  const [areas, setAreas] = useState<Area[]>([])
+  const [filtroArea, setFiltroArea] = useState(guardadas.area)
   const [filtroOrganizacion, setFiltroOrganizacion] = useState(guardadas.organizacion)
   const [filtroProyecto, setFiltroProyecto] = useState(guardadas.proyecto)
   const [filtroPerfil, setFiltroPerfil] = useState(guardadas.perfil)
@@ -469,7 +486,8 @@ export function Tablero({
   const [destino, setDestino] = useState<Estado>("pendiente")
   // Un enlace con ?p=<id> (el de WhatsApp, por ejemplo) abre ese pendiente.
   const [abierto, setAbierto] = useState(() => new URLSearchParams(window.location.search).get("p"))
-  const [ventana, setVentana] = useState<Ventana | null>(null)
+  // ?anuncios (el enlace de los correos) abre los anuncios.
+  const [ventana, setVentana] = useState<Ventana | null>(() => (new URLSearchParams(window.location.search).has("anuncios") ? "anuncios" : null))
   const instalacion = useInstalacion()
   // Abierta una vez, Perfiles queda montada para que se cierre con su animación.
   const [perfilesAbiertos, setPerfilesAbiertos] = useState(false)
@@ -519,6 +537,7 @@ export function Tablero({
 
   useEffect(() => {
     const selecciones: Selecciones = {
+      area: filtroArea,
       organizacion: filtroOrganizacion,
       proyecto: filtroProyecto,
       perfil: filtroPerfil,
@@ -532,7 +551,7 @@ export function Tablero({
     } catch {
       // Sin almacenamiento las selecciones duran lo que dure la pestaña.
     }
-  }, [filtroOrganizacion, filtroProyecto, filtroPerfil, proyectoId, responsable, compacto, filtroMarca])
+  }, [filtroArea, filtroOrganizacion, filtroProyecto, filtroPerfil, proyectoId, responsable, compacto, filtroMarca])
 
   // La dirección lleva el pendiente abierto, para poder compartirla o recargar sin perderlo.
   useEffect(() => {
@@ -566,16 +585,18 @@ export function Tablero({
 
   const recargar = useCallback(async () => {
     try {
-      const [pendientes, nuevosPerfiles, organizaciones, proyectos, nuevasEtiquetas, yo] = await Promise.all([
+      const [pendientes, nuevosPerfiles, organizaciones, proyectos, nuevasEtiquetas, nuevasAreas, yo] = await Promise.all([
         api.listar(credenciales),
         api.perfiles.listar(credenciales),
         api.organizaciones.listar(credenciales),
         api.proyectos.listar(credenciales),
         api.etiquetas.listar(credenciales),
+        api.areas.listar(credenciales),
         api.yo(credenciales),
       ])
       setTarjetas(pendientes.map(aTarjeta))
       setPerfiles(nuevosPerfiles)
+      setAreas(nuevasAreas)
       setCatalogo({ organizaciones, proyectos })
       setEtiquetas(nuevasEtiquetas)
       setAhora(Date.now())
@@ -614,7 +635,7 @@ export function Tablero({
   useCambios((cambio) => {
     // El aviso de un pendiente que esperaba su tipo es la respuesta de la IA: el tipo llega con la recarga.
     if (cambio.pendiente_id && eligiendoTipo.has(cambio.pendiente_id)) dejarDeElegir(cambio.pendiente_id, 1500)
-    if (cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cambio.tipo !== "memoria") recargarPronto()
+    if (cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cambio.tipo !== "memoria" && cambio.tipo !== "anuncios") recargarPronto()
   })
 
   const dejarDeElegir = useCallback((id: string, enMs: number) => {
@@ -639,6 +660,23 @@ export function Tablero({
   const grupos = useMemo(() => agrupar(catalogo), [catalogo])
   const etiquetasPorId = useMemo(() => new Map(etiquetas.map((etiqueta) => [etiqueta.id, etiqueta])), [etiquetas])
   const etiquetasOrdenadas = useMemo(() => [...etiquetas].sort(porNombre), [etiquetas])
+
+  // Áreas: todos ven todas, pero sin elegir se ve la de quien entró (la primera); una que ya no existe deja de filtrar.
+  const areasPorId = useMemo(() => new Map(areas.map((area) => [area.id, area])), [areas])
+  const yoId = usuario?.perfil_id ?? null
+  const misAreas = useMemo(() => (yoId ? areas.filter((area) => area.miembros.includes(yoId)) : []), [areas, yoId])
+  const areaFiltrada: string | null =
+    filtroArea === TODAS_LAS_AREAS
+      ? null
+      : filtroArea === SIN_AREA
+        ? SIN_AREA
+        : filtroArea && areasPorId.has(filtroArea)
+          ? filtroArea
+          : (misAreas[0]?.id ?? null)
+  const areaDelFiltro = areaFiltrada && areaFiltrada !== SIN_AREA ? areasPorId.get(areaFiltrada) : undefined
+  const enArea = useCallback((tarjeta: Pendiente) => areaFiltrada === null || (tarjeta.area_id ?? SIN_AREA) === areaFiltrada, [areaFiltrada])
+  // Lo nuevo va al área que se está viendo; viendo todas, a la de su responsable o la de quien lo crea (lo decide el servidor).
+  const areaParaNuevos = areaFiltrada === null ? undefined : areaFiltrada === SIN_AREA ? null : areaFiltrada
 
   // Lo que no tiene proyecto, o tiene uno suelto, cae en "Sin organización".
   const claveOrganizacion = useCallback(
@@ -685,10 +723,15 @@ export function Tablero({
     (tarjeta: Tarjeta) => tarjeta.column === "hecho" && tarjeta.hecho_en !== null && Date.parse(tarjeta.hecho_en) < ahora - ARCHIVAR_MS,
     [ahora]
   )
-  const recientes = useMemo(() => tarjetas.filter((tarjeta) => !esArchivado(tarjeta)), [tarjetas, esArchivado])
+  const sinArchivar = useMemo(() => tarjetas.filter((tarjeta) => !esArchivado(tarjeta)), [tarjetas, esArchivado])
+  const porArea = useMemo(() => contar(sinArchivar, (tarjeta) => tarjeta.area_id ?? SIN_AREA), [sinArchivar])
+  const recientes = useMemo(() => sinArchivar.filter(enArea), [sinArchivar, enArea])
   const archivadosVisibles = useMemo(
-    () => tarjetas.filter((tarjeta) => esArchivado(tarjeta) && enOrganizacionYProyecto(tarjeta) && conPersona(tarjeta) && conMarca(tarjeta)),
-    [tarjetas, esArchivado, enOrganizacionYProyecto, conPersona, conMarca]
+    () =>
+      tarjetas.filter(
+        (tarjeta) => esArchivado(tarjeta) && enArea(tarjeta) && enOrganizacionYProyecto(tarjeta) && conPersona(tarjeta) && conMarca(tarjeta)
+      ),
+    [tarjetas, esArchivado, enArea, enOrganizacionYProyecto, conPersona, conMarca]
   )
 
   // Lo que queda con la organización, el proyecto y el tipo o etiqueta elegidos; de ahí salen los números de cada persona.
@@ -756,6 +799,26 @@ export function Tablero({
     [tarjetas, usuario?.perfil_id]
   )
   usePresencia(credenciales, Boolean(usuario?.perfil_id))
+
+  // Anuncios: los que son para uno y no leyó, y arriba del tablero los fijados para todos, para sus áreas o para la que ve.
+  const { anuncios, setAnuncios } = useAnuncios(credenciales, onSalir)
+  // Lo que es para uno y no leyó sale en un modal al entrar (y si llega algo nuevo), hasta marcar «Entendido».
+  const anunciosPorLeer = useMemo(
+    () => anuncios.filter((anuncio) => anuncio.para_mi && !anuncio.leido).sort((a, b) => a.creado_en.localeCompare(b.creado_en)),
+    [anuncios]
+  )
+  const anunciosSinLeer = anunciosPorLeer.length
+  const anunciosFijados = anuncios.filter(
+    (anuncio) =>
+      anuncio.fijado && (anuncio.area_id === null || anuncio.area_id === areaFiltrada || misAreas.some((area) => area.id === anuncio.area_id))
+  )
+  useEffect(() => {
+    if (ventana === "anuncios") return
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has("anuncios")) return
+    url.searchParams.delete("anuncios")
+    window.history.replaceState(null, "", url)
+  }, [ventana])
 
   // Seguimiento, como en Miro: los demás ven dónde anda uno y su mouse, y uno puede seguir a alguien (ver lib/seguimiento.ts).
   // Lo que se tiene abierto encima del tablero (Actividad, la campana…) y, en un pendiente, si el chat o el historial.
@@ -926,6 +989,7 @@ export function Tablero({
       const nuevo = await api.crear(credenciales, {
         texto: separado.texto,
         proyecto_id: proyectoDelFormulario,
+        ...(areaParaNuevos !== undefined && { area_id: areaParaNuevos }),
         estado: destino,
         // Sin tipo, la IA lo elige si está configurada.
         tipo: separado.tipo ?? tipoDelFiltro ?? undefined,
@@ -1066,6 +1130,7 @@ export function Tablero({
       const nuevo = await api.crear(credenciales, {
         texto,
         proyecto_id: original.proyecto_id,
+        area_id: original.area_id,
         tipo: original.tipo,
         perfil_id,
         etiquetas: original.etiquetas,
@@ -1542,6 +1607,20 @@ export function Tablero({
                 onAbrir={abrirPendiente}
               />
             )}
+            <Button
+              variant="ghost"
+              className="relative px-2.5"
+              onClick={() => setVentana("anuncios")}
+              aria-label={anunciosSinLeer ? `Anuncios: ${anunciosSinLeer} sin leer` : "Anuncios"}
+              title="Anuncios del equipo"
+            >
+              <Megaphone /> <span className="hidden 2xl:inline">Anuncios</span>
+              {anunciosSinLeer > 0 && (
+                <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums">
+                  {anunciosSinLeer > 9 ? "9+" : anunciosSinLeer}
+                </span>
+              )}
+            </Button>
             {usuario?.perfil_id && (
               <Notificaciones
                 abierto={ventana === "avisos"}
@@ -1552,6 +1631,7 @@ export function Tablero({
                 abribles={abribles}
                 pendienteAbierto={abierto}
                 onAbrir={abrirPendiente}
+                onAnuncios={() => setVentana("anuncios")}
                 onNovedades={recargarPronto}
                 onSinLeer={(lista) => setSinLeer(new Map(lista.map((pendiente) => [pendiente.pendiente_id, pendiente])))}
                 onSalir={onSalir}
@@ -1594,6 +1674,9 @@ export function Tablero({
                   </a>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator className="lg:hidden" />
+                <DropdownMenuItem onSelect={() => setVentana("areas")}>
+                  <LayoutGrid /> Áreas del equipo
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setVentana("ia")}>
                   <Sparkles /> Inteligencia artificial
                 </DropdownMenuItem>
@@ -1647,7 +1730,7 @@ export function Tablero({
             <InputGroupInput
               ref={campoTexto}
               aria-label="Nuevo pendiente"
-              placeholder="¿Qué falta hacer? (fix: o feat: le pone tipo)"
+              placeholder={areaDelFiltro && !areaDelFiltro.usa_tipos ? "¿Qué falta hacer?" : "¿Qué falta hacer? (fix: o feat: le pone tipo)"}
               value={texto}
               onChange={(event) => setTexto(event.target.value)}
               maxLength={500}
@@ -1732,8 +1815,48 @@ export function Tablero({
           </div>
         )}
 
+        <AnunciosFijados anuncios={anunciosFijados} areasPorId={areasPorId} onAbrir={() => setVentana("anuncios")} />
+
         {(perfiles.length > 0 || hayCatalogo || etiquetas.length > 0) && (
           <div className="flex flex-col gap-2.5">
+            {areas.length > 0 && (
+              <div
+                className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]"
+                role="group"
+                aria-label="Ver un área"
+              >
+                <Filtro activo={areaFiltrada === null} onClick={() => setFiltroArea(TODAS_LAS_AREAS)}>
+                  <LayoutGrid /> Todas las áreas <Contador valor={sinArchivar.length} />
+                </Filtro>
+                {areas.map((area) => (
+                  <Filtro
+                    key={area.id}
+                    activo={areaFiltrada === area.id}
+                    onClick={() => setFiltroArea(area.id)}
+                    title={misAreas.includes(area) ? "Tu área" : undefined}
+                  >
+                    <span className="size-2.5 rounded-full" style={{ backgroundColor: area.color }} />
+                    {area.nombre}
+                    <Contador valor={porArea.get(area.id) ?? 0} />
+                  </Filtro>
+                ))}
+                {((porArea.get(SIN_AREA) ?? 0) > 0 || areaFiltrada === SIN_AREA) && (
+                  <Filtro activo={areaFiltrada === SIN_AREA} onClick={() => setFiltroArea(SIN_AREA)}>
+                    <CircleDashed className="text-muted-foreground" /> Sin área <Contador valor={porArea.get(SIN_AREA) ?? 0} />
+                  </Filtro>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-10 text-muted-foreground"
+                  aria-label="Áreas: quiénes están en cada una"
+                  title="Áreas: quiénes están en cada una"
+                  onClick={() => setVentana("areas")}
+                >
+                  <Settings2 />
+                </Button>
+              </div>
+            )}
             {hayCatalogo && (
               <Collapsible open={!compacto} onOpenChange={(abierto) => setCompacto(!abierto)} className="flex flex-col gap-2.5">
                 {compacto && (
@@ -1821,7 +1944,18 @@ export function Tablero({
                 <Filtro activo={perfilFiltrado === null} onClick={() => filtrarPorPerfil(null)}>
                   <Layers /> Todos
                 </Filtro>
-                {[...personasDelFiltro, null].map((perfil) => {
+                {[
+                  // Viendo un área: sus personas, y quien tenga algo de ella aunque no esté.
+                  ...personasDelFiltro.filter(
+                    (perfil) =>
+                      !areaDelFiltro ||
+                      areaDelFiltro.miembros.length === 0 ||
+                      areaDelFiltro.miembros.includes(perfil.id) ||
+                      asignadosEnAlcance.has(perfil.id) ||
+                      perfil.id === perfilFiltrado
+                  ),
+                  null,
+                ].map((perfil) => {
                   const clave = perfil?.id ?? NADIE
                   return (
                     <Filtro
@@ -2034,6 +2168,8 @@ export function Tablero({
                         const proyecto = tarjeta.proyecto_id ? proyectosPorId.get(tarjeta.proyecto_id) : null
                         const organizacion = proyecto?.organizacion_id ? organizacionesPorId.get(proyecto.organizacion_id) : null
                         const susEtiquetas = tarjeta.etiquetas.flatMap((id) => etiquetasPorId.get(id) ?? []).sort(porNombre)
+                        // Viendo todas las áreas, cada tarjeta dice de cuál es.
+                        const suArea = areaFiltrada === null && tarjeta.area_id ? areasPorId.get(tarjeta.area_id) : undefined
                         // El borde toma el color de su tipo; sin tipo, el de su primera etiqueta.
                         const colorBorde = tipoDe(tarjeta.tipo)?.color ?? susEtiquetas[0]?.color
                         const aviso = sinLeer.get(tarjeta.id)
@@ -2170,6 +2306,14 @@ export function Tablero({
                                   />
                                 )}
                                 <div className="flex min-w-0 items-center gap-2">
+                                  {suArea && (
+                                    <span
+                                      className="inline-flex shrink-0 items-center gap-1 text-[11px] leading-none text-muted-foreground"
+                                      title={`Área ${suArea.nombre}`}
+                                    >
+                                      <span className="size-2 rounded-full" style={{ backgroundColor: suArea.color }} /> {suArea.nombre}
+                                    </span>
+                                  )}
                                   {proyecto && (
                                     <Badge
                                       variant="secondary"
@@ -2332,6 +2476,38 @@ export function Tablero({
       <InstalarDialog abierto={ventana === "instalar"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "instalar" : null)} />
       <McpDialog abierto={ventana === "mcp"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "mcp" : null)} />
       <MemoriaDialog credenciales={credenciales} abierto={ventana === "memoria"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "memoria" : null)} />
+      <AreasDialog
+        credenciales={credenciales}
+        abierto={ventana === "areas"}
+        onAbiertoChange={(siguiente) => setVentana(siguiente ? "areas" : null)}
+        areas={areas}
+        perfiles={perfiles}
+        porArea={porArea}
+        onAreas={setAreas}
+        onSalir={onSalir}
+      />
+      {usuario?.perfil_id && ventana !== "anuncios" && (
+        <AnunciosSinLeer
+          credenciales={credenciales}
+          yo={usuario.perfil_id}
+          anuncios={anunciosPorLeer}
+          areasPorId={areasPorId}
+          perfilesPorId={perfilesPorId}
+          onAnuncios={setAnuncios}
+        />
+      )}
+      <AnunciosDialog
+        credenciales={credenciales}
+        abierto={ventana === "anuncios"}
+        onAbiertoChange={(siguiente) => setVentana(siguiente ? "anuncios" : null)}
+        anuncios={anuncios}
+        onAnuncios={setAnuncios}
+        yo={usuario?.perfil_id ?? null}
+        areas={areas}
+        areaPorDefecto={areaDelFiltro?.id ?? null}
+        perfilesPorId={perfilesPorId}
+        onSalir={onSalir}
+      />
       <AparienciaDialog
         abierto={ventana === "apariencia"}
         onAbiertoChange={(siguiente) => setVentana(siguiente ? "apariencia" : null)}
@@ -2365,6 +2541,7 @@ export function Tablero({
             perfiles={perfiles}
             etiquetas={etiquetas}
             proyectoPorDefecto={proyectoDelFormulario}
+            areaPorDefecto={areaParaNuevos}
             onCrearProyecto={crearProyecto}
             onCrearEtiqueta={crearEtiqueta}
             onCreados={agregarCreados}
@@ -2422,6 +2599,7 @@ export function Tablero({
         usuario={usuario}
         perfiles={perfiles}
         catalogo={catalogo}
+        areas={areas}
         etiquetas={etiquetas}
         onCrearProyecto={crearProyecto}
         onCrearEtiqueta={crearEtiqueta}

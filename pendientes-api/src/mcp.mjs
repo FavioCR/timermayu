@@ -31,6 +31,11 @@ quién sabe más de qué ("Junior sabe más de frontend"), cómo se trabaja, a q
 de recomendar responsable o proyecto y síguela. Si el usuario pide que se recuerde algo para el equipo, escríbelo con
 escribir_memoria: agregar para sumar una nota al final; reemplazar (con la version que leíste) solo para corregir o
 reordenar lo que ya hay, conservando lo demás. No escribas nada por tu cuenta: propónlo.
+Áreas: el equipo se divide en áreas (Desarrollo, RRHH, Marketing, Operaciones…), cada una con sus personas (ver_contexto).
+Cada pendiente es de un área; si no la indicas, queda en la de su responsable o en la tuya. Todos ven todas las áreas.
+El tipo (feat, fix…) es solo para las áreas que lo usan (usa_tipos); en las demás déjalo sin tipo y usa etiquetas.
+Anuncios: avisos para todo el equipo o para un área (feriados, reuniones, cambios…). ver_anuncios los muestra;
+publicar_anuncio publica uno y le avisa a todos sus destinatarios: solo cuando el usuario lo pida, y muéstrale antes el texto.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -261,7 +266,8 @@ const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 5
 const campos = {
   estado: { type: 'string', enum: ESTADOS, description: 'pendiente = Por hacer, haciendo, hecho.' },
   proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre; "ninguno" lo deja sin proyecto.' },
-  tipo: { type: ['string', 'null'], enum: [...TIPOS, null], description: 'Tipo de trabajo, como en los commits convencionales; null es sin tipo.' },
+  area: { type: 'string', description: 'Nombre del área (las de ver_contexto: Desarrollo, Marketing, RRHH…); "ninguna" lo deja sin área.' },
+  tipo: { type: ['string', 'null'], enum: [...TIPOS, null], description: 'Tipo de trabajo, como en los commits convencionales; null es sin tipo. Solo en áreas que usan tipos (usa_tipos).' },
   etiquetas: { type: 'array', items: { type: 'string' }, description: 'Nombres de etiquetas que ya existen (reemplaza las que tenga).' },
   revisores: { type: 'array', items: { type: 'string' }, description: 'Nombres de los perfiles a los que se les pide revisarlo cada vez que llega a Hecho (reemplaza los que tenga).' },
 };
@@ -298,6 +304,7 @@ export const HERRAMIENTAS = [
         estado: campos.estado,
         responsable: perfilParam('Solo los de este responsable'),
         proyecto: campos.proyecto,
+        area: { ...campos.area, description: 'Solo los de esta área; "ninguna": los que no tienen área.' },
         etiqueta: { type: 'string', description: 'Solo los que tengan esta etiqueta.' },
         buscar: { type: 'string', description: 'Texto a buscar en el título y el inicio de la descripción, o un número (#12).' },
         incluir_hechos: { type: 'boolean', description: 'Incluir también los de Hecho (los más recientes primero).' },
@@ -334,6 +341,7 @@ export const HERRAMIENTAS = [
         estado: campos.estado,
         responsable: perfilParam('Responsable'),
         proyecto: campos.proyecto,
+        area: campos.area,
         tipo: campos.tipo,
         etiquetas: campos.etiquetas,
         revisores: campos.revisores,
@@ -345,7 +353,7 @@ export const HERRAMIENTAS = [
   {
     name: 'actualizar_pendiente',
     title: 'Actualizar un pendiente',
-    description: 'Cambia lo que se indique de un pendiente: título, estado (moverlo de columna), responsable, proyecto, tipo, etiquetas, revisores o descripción. Pasarlo a hecho les pide la revisión a sus revisores.',
+    description: 'Cambia lo que se indique de un pendiente: título, estado (moverlo de columna), responsable, proyecto, área, tipo, etiquetas, revisores o descripción. Pasarlo a hecho les pide la revisión a sus revisores.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -354,6 +362,7 @@ export const HERRAMIENTAS = [
         estado: campos.estado,
         responsable: perfilParam('Nuevo responsable'),
         proyecto: campos.proyecto,
+        area: campos.area,
         tipo: campos.tipo,
         etiquetas: campos.etiquetas,
         revisores: campos.revisores,
@@ -561,6 +570,36 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'ver_anuncios',
+    title: 'Ver los anuncios',
+    description: 'Los anuncios del equipo (los fijados y los últimos), para todos o para un área, con quién los publicó y quién ya los leyó. '
+      + 'Los que son para ti y lees aquí quedan leídos.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        solo_sin_leer: { type: 'boolean', description: 'Solo los que son para ti y todavía no leíste.' },
+        area: { type: 'string', description: 'Solo los de esta área; "todos": solo los que son para todo el equipo.' },
+      },
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'publicar_anuncio',
+    title: 'Publicar un anuncio',
+    description: 'Publica un anuncio para todo el equipo o para un área: les llega a todos sus destinatarios a la campana (y al correo). '
+      + 'Solo cuando el usuario lo pida, con el texto que él aprobó.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        texto: { type: 'string', description: 'El anuncio, en Markdown simple (hasta 5000 caracteres). La primera línea es el título que se ve en los avisos.' },
+        area: { type: 'string', description: 'Para qué área (de ver_contexto). Sin área: para todo el equipo.' },
+        fijar: { type: 'boolean', description: 'Dejarlo fijado arriba, para que se vea siempre (por ejemplo, un feriado o una regla).' },
+      },
+      required: ['texto'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'leer_observaciones',
     title: 'Pedir que la IA lea el chat',
     description: 'Le pide a la IA del tablero que lea ya el chat de un pendiente en Hecho y actualice sus observaciones (normalmente lo hace sola '
@@ -590,8 +629,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   const enlace = (id) => `${urlTablero}?p=${id}`;
   let cache;
   async function catalogo() {
-    cache ??= await Promise.all([api('GET', '/perfiles'), api('GET', '/proyectos'), api('GET', '/organizaciones'), api('GET', '/etiquetas')])
-      .then(([{ perfiles }, { proyectos }, { organizaciones }, { etiquetas }]) => ({ perfiles, proyectos, organizaciones, etiquetas }));
+    cache ??= await Promise.all([api('GET', '/perfiles'), api('GET', '/proyectos'), api('GET', '/organizaciones'), api('GET', '/etiquetas'), api('GET', '/areas')])
+      .then(([{ perfiles }, { proyectos }, { organizaciones }, { etiquetas }, { areas }]) => ({ perfiles, proyectos, organizaciones, etiquetas, areas }));
     return cache;
   }
   const nombreDe = (cat, id) => (id ? cat.perfiles.find((p) => p.id === id)?.nombre ?? id : null);
@@ -624,6 +663,14 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     }
     throw new ErrorDeHerramienta(`No hay un proyecto "${valor}". Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
   }
+  function areaDe(cat, valor) {
+    const buscado = normal(valor);
+    if (['', 'ninguna', 'ninguno', 'sin area'].includes(buscado)) return null;
+    const area = cat.areas.find((a) => a.id === valor || normal(a.nombre) === buscado);
+    if (!area) throw new ErrorDeHerramienta(`No hay un área "${valor}". Áreas: ${cat.areas.map((a) => a.nombre).join(', ') || 'ninguna'}.`);
+    return area.id;
+  }
+  const nombreDeArea = (cat, id) => (id ? cat.areas.find((a) => a.id === id)?.nombre ?? id : null);
   function etiquetaDe(cat, valor) {
     const etiqueta = cat.etiquetas.find((e) => e.id === valor || normal(e.nombre) === normal(valor));
     if (!etiqueta) throw new ErrorDeHerramienta(`No hay una etiqueta "${valor}". Etiquetas: ${cat.etiquetas.map((e) => e.nombre).join(', ') || 'ninguna'}.`);
@@ -674,6 +721,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       estado: p.estado,
       responsable: nombreDe(cat, p.perfil_id),
       proyecto: proyectoEtiqueta(cat, p.proyecto_id),
+      ...(p.area_id && { area: nombreDeArea(cat, p.area_id) }),
       tipo: p.tipo,
       etiquetas: p.etiquetas.map((id) => cat.etiquetas.find((e) => e.id === id)?.nombre ?? id),
       ...(p.resumen && { inicio_de_descripcion: p.resumen }),
@@ -713,6 +761,22 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     };
   }
 
+  // Un anuncio con nombres: para quién es, quiénes lo leyeron y a quiénes les falta.
+  function anuncioResumen(cat, a) {
+    return {
+      id: a.id,
+      de: a.autor,
+      ...(a.via && { via_agente: true }),
+      para: a.area_id ? `Área ${nombreDeArea(cat, a.area_id)}` : 'Todo el equipo',
+      texto: a.texto,
+      ...(a.fijado && { fijado: true }),
+      en: a.creado_en,
+      ...(a.editado_en && { editado_en: a.editado_en }),
+      leido_por: a.lecturas.map((l) => nombreDe(cat, l.perfil_id)),
+      falta_leer: a.destinatarios.filter((id) => !a.lecturas.some((l) => l.perfil_id === id)).map((id) => nombreDe(cat, id)),
+    };
+  }
+
   // Los campos que se pueden poner al crear o actualizar, ya como los pide el API.
   async function cambiosDe(args, { crear, quienHabla }) {
     const cat = await catalogo();
@@ -721,6 +785,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if ('estado' in args) cambios.estado = args.estado;
     if ('responsable' in args) cambios.perfil_id = perfilDe(cat, args.responsable, quienHabla);
     if ('proyecto' in args) cambios.proyecto_id = proyectoDe(cat, args.proyecto);
+    if ('area' in args) cambios.area_id = areaDe(cat, args.area);
     if ('tipo' in args) cambios.tipo = args.tipo;
     if ('etiquetas' in args) cambios.etiquetas = (args.etiquetas ?? []).map((e) => etiquetaDe(cat, e));
     if ('revisores' in args) cambios.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r, quienHabla)).filter(Boolean);
@@ -737,7 +802,12 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         api('GET', '/yo'), catalogo(), esAgente ? api('GET', '/delegaciones') : null, api('GET', '/memoria'),
       ]);
       return {
-        yo: { perfil_id: usuario.perfil_id, nombre: usuario.nombre, ...(esAgente && { tipo: 'agente' }) },
+        yo: {
+          perfil_id: usuario.perfil_id,
+          nombre: usuario.nombre,
+          ...(esAgente && { tipo: 'agente' }),
+          areas: cat.areas.filter((a) => a.miembros.includes(usuario.perfil_id)).map((a) => a.nombre),
+        },
         ...(delegaciones && {
           // Tener el permiso no basta: además se lo tienen que ordenar.
           te_dieron_permiso: delegaciones.recibidas.map((d) => ({ nombre: nombreDe(cat, d.perfil_id), ver_avisos: d.ver_avisos, publicar: d.publicar })),
@@ -751,6 +821,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre })),
         })),
         proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),
+        areas: cat.areas.map((a) => ({ id: a.id, nombre: a.nombre, personas: a.miembros.map((id) => nombreDe(cat, id)), usa_tipos: a.usa_tipos })),
         etiquetas: cat.etiquetas.map((e) => ({ id: e.id, nombre: e.nombre })),
         estados: { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' },
         tipos: TIPOS,
@@ -761,6 +832,38 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         },
         tablero: urlTablero,
       };
+    },
+
+    async ver_anuncios(args) {
+      const [{ anuncios }, cat] = await Promise.all([api('GET', '/anuncios'), catalogo()]);
+      let lista = anuncios;
+      if (args.solo_sin_leer) lista = lista.filter((a) => a.para_mi && !a.leido);
+      if (args.area !== undefined && args.area !== null) {
+        const area = normal(args.area) === 'todos' ? null : areaDe(cat, args.area);
+        lista = lista.filter((a) => a.area_id === area);
+      }
+      const leidos = lista.filter((a) => a.para_mi && !a.leido).map((a) => a.id);
+      if (leidos.length > 0) {
+        await api('POST', '/anuncios/leidos', { ids: leidos });
+        const ahora = new Map((await api('GET', '/anuncios')).anuncios.map((a) => [a.id, a]));
+        lista = lista.map((a) => ahora.get(a.id) ?? a);
+      }
+      return {
+        anuncios: lista.map((a) => anuncioResumen(cat, a)),
+        ...(lista.length === 0 && { nota: args.solo_sin_leer ? 'No tienes anuncios sin leer.' : 'No hay anuncios.' }),
+      };
+    },
+
+    async publicar_anuncio(args) {
+      const cat = await catalogo();
+      const texto = typeof args.texto === 'string' ? args.texto.trim() : '';
+      if (!texto) throw new ErrorDeHerramienta('Indica el texto del anuncio.');
+      const areaId = args.area === undefined || args.area === null || normal(args.area) === 'todos' ? null : areaDe(cat, args.area);
+      if (args.area !== undefined && args.area !== null && normal(args.area) !== 'todos' && !areaId) {
+        throw new ErrorDeHerramienta('Indica un área, o no pongas área para que sea para todo el equipo.');
+      }
+      const { anuncio } = await api('POST', '/anuncios', { texto, area_id: areaId, fijado: Boolean(args.fijar) });
+      return { publicado: anuncioResumen(cat, anuncio), avisados: anuncio.destinatarios.length, enlace: `${urlTablero}?anuncios` };
     },
 
     async escribir_memoria(args) {
@@ -787,15 +890,18 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene bandeja: conéctate con tu perfil.' };
       const quien = await enNombreDe(args.como);
       // Los pendientes, los que ve el agente; los avisos, los de la persona. Leerlos no los marca como leídos.
-      const [{ pendientes }, avisos, cat, { observaciones }] = await Promise.all([
+      const [{ pendientes }, avisos, cat, { observaciones }, { anuncios }] = await Promise.all([
         api('GET', ''), quien.api('GET', '/notificaciones'), catalogo(), api('GET', '/observaciones?estado=abierta'),
+        quien.id === yo ? api('GET', '/anuncios') : { anuncios: [] },
       ]);
+      const anunciosSinLeer = anuncios.filter((a) => a.para_mi && !a.leido);
       const mias = observaciones.filter((o) => o.pendiente?.perfil_id === quien.id || o.perfil_id === quien.id);
       return {
         ...(quien.id !== yo && { bandeja_de: nombreDe(cat, quien.id) }),
         mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho').map((p) => resumen(cat, p)),
         me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === quien.id)).map((p) => resumen(cat, p)),
         ...(mias.length > 0 && { observaciones_abiertas: mias.map((o) => observacionResumen(cat, o)) }),
+        ...(anunciosSinLeer.length > 0 && { anuncios_sin_leer: anunciosSinLeer.map((a) => anuncioResumen(cat, a)) }),
         avisos_sin_leer: avisos.notificaciones.filter((n) => !n.leida).map(({ actividad: a }) => ({
           de: a.autor, ...(a.via && { via_agente: true }), que: a.tipo, pendiente: a.texto_pendiente, pendiente_id: a.pendiente_id, datos: a.datos, en: a.creado_en,
         })),
@@ -814,6 +920,10 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (args.proyecto !== undefined) {
         const proyecto = proyectoDe(cat, args.proyecto);
         lista = lista.filter((p) => p.proyecto_id === proyecto);
+      }
+      if (args.area !== undefined) {
+        const area = areaDe(cat, args.area);
+        lista = lista.filter((p) => (p.area_id ?? null) === area);
       }
       if (args.etiqueta) {
         const etiqueta = etiquetaDe(cat, args.etiqueta);

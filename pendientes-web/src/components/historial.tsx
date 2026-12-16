@@ -9,6 +9,8 @@ import {
   Folder,
   Forward,
   GitCommitHorizontal,
+  LayoutGrid,
+  Megaphone,
   MessageSquare,
   MessageSquareWarning,
   Paperclip,
@@ -47,6 +49,8 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   revisado: CheckCheck,
   observaciones: MessageSquareWarning,
   observacion: MessageSquareWarning,
+  area: LayoutGrid,
+  anuncio: Megaphone,
 }
 
 function agruparPorDia(items: Actividad[]) {

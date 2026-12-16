@@ -99,6 +99,11 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
         }[datos.accion as string] ?? "cambió una observación"
       return conTitulo ? `${que} de ${titulo}` : que
     }
+    case "area":
+      if (!datos.a) return conTitulo ? `quitó ${titulo} del área ${datos.de}` : `lo quitó del área ${datos.de}`
+      return conTitulo ? `pasó ${titulo} al área ${datos.a}` : `lo pasó al área ${datos.a}`
+    case "anuncio":
+      return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ""}: ${titulo}`
   }
 }
 

@@ -165,6 +165,8 @@ type Props = {
   perfiles: Perfil[]
   etiquetas: Etiqueta[]
   proyectoPorDefecto: string | null
+  // El área del tablero que se está viendo: lo creado va ahí (undefined: la de su responsable o la de quien lo crea).
+  areaPorDefecto?: string | null
   onCrearProyecto: (datos: { nombre: string; organizacion_id: string | null }) => Promise<Proyecto | null>
   onCrearEtiqueta: (nombre: string) => Promise<Etiqueta | null>
   onCreados: (pendientes: Pendiente[]) => void
@@ -179,6 +181,7 @@ function Contenido({
   perfiles,
   etiquetas,
   proyectoPorDefecto,
+  areaPorDefecto,
   onCrearProyecto,
   onCrearEtiqueta,
   onCreados,
@@ -343,6 +346,7 @@ function Contenido({
         const nuevo = await api.crear(credenciales, {
           texto: propuesta.texto.trim(),
           proyecto_id: propuesta.proyecto_id,
+          ...(areaPorDefecto !== undefined && { area_id: areaPorDefecto }),
           estado: propuesta.estado,
           tipo: propuesta.tipo,
           perfil_id: propuesta.perfil_id,

@@ -64,6 +64,9 @@ const MAX_NOTA = 500;
 // La memoria del equipo: lo que cabe en las instrucciones de la IA; de sus versiones se guardan las últimas.
 const MAX_MEMORIA = 20000;
 const VERSIONES_DE_MEMORIA = 100;
+const MAX_ANUNCIO = 5000;
+// Los anuncios que se listan (los fijados siempre van, aunque sean viejos).
+const ANUNCIOS_LISTADOS = 50;
 // Lo que se sube para un mensaje y no se llega a enviar se borra pasado un día.
 const VIDA_BORRADOR_MS = 24 * 60 * 60 * 1000;
 const MAX_MIEMBROS = 100;
@@ -206,6 +209,11 @@ const REVISADO_PATH = new RegExp(`^/api/pendientes/${UUID}/revisado$`);
 const ETIQUETA_PATH = new RegExp(`^/api/pendientes/etiquetas/${UUID}$`);
 // La memoria del equipo: un documento de notas que escriben personas e IAs (quién sabe más de qué, cómo se trabaja…).
 const MEMORIA_PATH = '/api/pendientes/memoria';
+const AREAS_PATH = '/api/pendientes/areas';
+const AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}$`);
+const ANUNCIOS_PATH = '/api/pendientes/anuncios';
+const ANUNCIOS_LEIDOS_PATH = '/api/pendientes/anuncios/leidos';
+const ANUNCIO_PATH = new RegExp(`^/api/pendientes/anuncios/${UUID}$`);
 const CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}$`);
 const NOTAS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/notas$`);
 const RECURSOS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/recursos$`);
@@ -233,16 +241,16 @@ export const PERMITIDO_AL_DELEGADO = [
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
-  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH];
+  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
-  PENDIENTE_DE_OBSERVACION_PATH];
+  PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, ANUNCIO_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
-const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
+const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
   rebotado_en, rebotado_por, rebote_nota, rebote_visto_en,
   (SELECT COUNT(*) FROM comentarios c WHERE c.pendiente_id = pendientes.id) AS num_comentarios,
   (SELECT COUNT(*) FROM archivos a WHERE a.pendiente_id = pendientes.id AND a.borrador = 0 AND a.subido IS NULL) AS num_archivos,
@@ -254,6 +262,9 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, estado, tipo, perfil
   (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores,
   (SELECT COUNT(*) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id AND ob.estado = 'abierta') AS num_observaciones,
   (SELECT MAX(ob.actualizado_en) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id) AS observaciones_en`;
+const SELECT_AREA = `SELECT id, nombre, color, usa_tipos, creado_en,
+  (SELECT json_group_array(perfil_id) FROM area_miembros m WHERE m.area_id = areas.id) AS miembros FROM areas`;
+const SELECT_ANUNCIO = 'SELECT id, texto, area_id, perfil_id, autor, via, fijado, creado_en, editado_en FROM anuncios';
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
@@ -712,6 +723,53 @@ const MIGRACIONES = [
       );
     `);
   },
+  // Áreas del equipo (Desarrollo, RRHH, Marketing, Operaciones…): cada persona está en una o varias y cada pendiente es de
+  // una. Todos ven todo; el área sirve para que cada uno vea primero lo suyo. `usa_tipos`: si sus pendientes llevan el tipo
+  // de los commits (feat, fix…), que es cosa de Desarrollo. Si ya había pendientes, eran de Desarrollo, con todas las personas.
+  // Anuncios: avisos para todo el equipo o para un área, que cualquiera publica; se sabe quién los leyó.
+  (db) => {
+    db.exec(`
+      CREATE TABLE areas (
+        id TEXT PRIMARY KEY,
+        nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        color TEXT NOT NULL,
+        usa_tipos INTEGER NOT NULL DEFAULT 0 CHECK (usa_tipos IN (0, 1)),
+        creado_en TEXT NOT NULL
+      );
+      CREATE TABLE area_miembros (
+        area_id TEXT NOT NULL REFERENCES areas(id) ON DELETE CASCADE,
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        PRIMARY KEY (area_id, perfil_id)
+      );
+      CREATE INDEX area_miembros_perfil ON area_miembros (perfil_id);
+      ALTER TABLE pendientes ADD COLUMN area_id TEXT REFERENCES areas(id) ON DELETE SET NULL;
+      CREATE INDEX pendientes_area ON pendientes (area_id);
+      CREATE TABLE anuncios (
+        id TEXT PRIMARY KEY,
+        texto TEXT NOT NULL,
+        area_id TEXT REFERENCES areas(id) ON DELETE CASCADE,
+        perfil_id TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        autor TEXT NOT NULL,
+        via TEXT,
+        fijado INTEGER NOT NULL DEFAULT 0 CHECK (fijado IN (0, 1)),
+        creado_en TEXT NOT NULL,
+        editado_en TEXT
+      );
+      CREATE INDEX anuncios_fecha ON anuncios (creado_en);
+      CREATE TABLE anuncio_lecturas (
+        anuncio_id TEXT NOT NULL REFERENCES anuncios(id) ON DELETE CASCADE,
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        leido_en TEXT NOT NULL,
+        PRIMARY KEY (anuncio_id, perfil_id)
+      );
+    `);
+    if (db.prepare('SELECT 1 FROM pendientes LIMIT 1').get()) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO areas (id, nombre, color, usa_tipos, creado_en) VALUES (?, 'Desarrollo', '#2563EB', 1, ?)").run(id, new Date().toISOString());
+      db.prepare("INSERT INTO area_miembros (area_id, perfil_id) SELECT ?, id FROM perfiles WHERE tipo = 'persona'").run(id);
+      db.prepare('UPDATE pendientes SET area_id = ?').run(id);
+    }
+  },
 ];
 
 function json(res, status, body) {
@@ -1024,6 +1082,7 @@ export function parsePendiente(input, { partial = false } = {}) {
   const changes = {};
   if (!partial || 'texto' in input) changes.texto = nombreValido(input.texto, MAX_TEXTO, 'texto_invalido');
   if ('proyecto_id' in input) changes.proyecto_id = idOpcional(input, 'proyecto_id', 'proyecto_invalido');
+  if ('area_id' in input) changes.area_id = idOpcional(input, 'area_id', 'area_invalida');
   if ('estado' in input) {
     if (!ESTADOS.includes(input.estado)) throw httpError(422, 'estado_invalido');
     changes.estado = input.estado;
@@ -1253,6 +1312,48 @@ export function parseAgregadoAMemoria(input) {
   return { agregar: input.agregar.trim() };
 }
 
+// Un área: nombre, color, quiénes están (ids de perfiles) y si sus pendientes llevan tipo de commit (feat, fix…).
+export function parseArea(input, { partial = false } = {}) {
+  const changes = {};
+  if (!partial || 'nombre' in input) changes.nombre = nombreValido(input.nombre, MAX_NOMBRE, 'nombre_invalido');
+  if ('color' in input) changes.color = colorValido(input.color);
+  if ('usa_tipos' in input) {
+    if (typeof input.usa_tipos !== 'boolean') throw httpError(422, 'usa_tipos_invalido');
+    changes.usa_tipos = input.usa_tipos;
+  }
+  if ('miembros' in input) {
+    const { miembros } = input;
+    if (!Array.isArray(miembros) || miembros.length > MAX_MIEMBROS || miembros.some((id) => typeof id !== 'string' || id.length > 64)) {
+      throw httpError(422, 'miembros_invalidos');
+    }
+    changes.miembros = [...new Set(miembros)];
+  }
+  return changes;
+}
+
+// Un anuncio: su texto (Markdown), para qué área es (null: para todo el equipo) y si queda fijado arriba.
+export function parseAnuncio(input, { partial = false } = {}) {
+  const changes = {};
+  if (!partial || 'texto' in input) {
+    const texto = typeof input.texto === 'string' ? input.texto.trim() : '';
+    if (!texto || texto.length > MAX_ANUNCIO) throw httpError(422, 'texto_invalido');
+    changes.texto = texto;
+  }
+  if ('area_id' in input) changes.area_id = idOpcional(input, 'area_id', 'area_invalida');
+  if ('fijado' in input) {
+    if (typeof input.fijado !== 'boolean') throw httpError(422, 'fijado_invalido');
+    changes.fijado = input.fijado;
+  }
+  return changes;
+}
+
+// Los anuncios que alguien ya leyó.
+export function parseAnunciosLeidos(input) {
+  const { ids } = input;
+  if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => typeof id !== 'string' || !id || id.length > 64)) throw httpError(422, 'ids_invalidos');
+  return [...new Set(ids)];
+}
+
 export function parseEtiqueta(input, { partial = false } = {}) {
   const changes = {};
   if (!partial || 'nombre' in input) changes.nombre = nombreValido(input.nombre, MAX_ETIQUETA, 'nombre_invalido');
@@ -1454,6 +1555,7 @@ function transaction(db, work) {
 // node:sqlite devuelve objetos sin prototipo; se copian para que se comporten como objetos normales.
 const fila = (row) => (row ? { ...row } : null);
 const perfilFila = (row) => (row ? { ...row, tiene_contrasena: Boolean(row.tiene_contrasena) } : null);
+const areaFila = (row) => (row ? { ...row, usa_tipos: Boolean(row.usa_tipos), miembros: JSON.parse(row.miembros).sort() } : null);
 const organizacionFila = (row) => (row ? { ...row, compartida: Boolean(row.compartida), miembros: JSON.parse(row.miembros).sort() } : null);
 const actividadFila = (row) => (row ? { ...row, datos: row.datos ? JSON.parse(row.datos) : null } : null);
 const pendienteFila = (row) => (row
@@ -1744,6 +1846,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     if (despues.proyecto_id !== antes.proyecto_id) {
       registrar(quien, despues, 'proyecto', { de: etiquetaDeProyecto(antes.proyecto_id), a: etiquetaDeProyecto(despues.proyecto_id) }, interesados);
     }
+    if (despues.area_id !== antes.area_id) registrar(quien, despues, 'area', { de: nombreDeArea(antes.area_id), a: nombreDeArea(despues.area_id) }, interesados);
     if ('descripcion' in changes && changes.descripcion !== antes.descripcion) anotarDescripcion(quien, despues, antes.descripcion, changes.descripcion);
     if (despues.tipo !== antes.tipo) registrar(quien, despues, 'tipo', { de: antes.tipo, a: despues.tipo }, interesados);
     const agregadas = despues.etiquetas.filter((id) => !antes.etiquetas.includes(id));
@@ -1815,6 +1918,46 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   function verificarProyecto(yo, proyectoId) {
     if (proyectoId && !proyecto(yo, proyectoId)) throw httpError(422, 'proyecto_invalido');
   }
+
+  const area = (id) => areaFila(db.prepare(`${SELECT_AREA} WHERE id = ?`).get(id));
+  function verificarArea(areaId) {
+    if (areaId && !area(areaId)) throw httpError(422, 'area_invalida');
+  }
+  // El área (la primera por nombre) de una persona, o null si no está en ninguna.
+  const areaDePerfil = (perfilId) => (perfilId
+    ? db.prepare('SELECT a.id FROM area_miembros m JOIN areas a ON a.id = m.area_id WHERE m.perfil_id = ? ORDER BY a.nombre LIMIT 1').get(perfilId)?.id ?? null
+    : null);
+  const nombreDeArea = (id) => (id ? db.prepare('SELECT nombre FROM areas WHERE id = ?').get(id)?.nombre ?? null : null);
+  function ponerMiembrosDeArea(areaId, miembros) {
+    const existentes = miembros.filter((id) => db.prepare('SELECT 1 FROM perfiles WHERE id = ?').get(id));
+    if (existentes.length !== miembros.length) throw httpError(422, 'miembros_invalidos');
+    db.prepare('DELETE FROM area_miembros WHERE area_id = ?').run(areaId);
+    const insertar = db.prepare('INSERT INTO area_miembros (area_id, perfil_id) VALUES (?, ?)');
+    for (const id of miembros) insertar.run(areaId, id);
+  }
+
+  // A quiénes va un anuncio: las personas del área, o todas si es para el equipo (los agentes no leen anuncios).
+  const destinatariosDe = (areaId) => (areaId
+    ? db.prepare("SELECT m.perfil_id AS id FROM area_miembros m JOIN perfiles p ON p.id = m.perfil_id WHERE m.area_id = ? AND p.tipo = 'persona'").all(areaId)
+    : db.prepare("SELECT id FROM perfiles WHERE tipo = 'persona'").all()).map((row) => row.id);
+  // Lo que se ve de un anuncio: quiénes deben leerlo (sin su autor), quiénes ya lo leyeron, y si es para `yo` y lo leyó.
+  function anuncioFila(row, yo) {
+    if (!row) return null;
+    const destinatarios = destinatariosDe(row.area_id).filter((id) => id !== row.perfil_id);
+    const lecturas = db.prepare('SELECT perfil_id, leido_en FROM anuncio_lecturas WHERE anuncio_id = ? ORDER BY leido_en').all(row.id).map(fila)
+      .filter((lectura) => destinatarios.includes(lectura.perfil_id));
+    return {
+      ...row,
+      fijado: Boolean(row.fijado),
+      destinatarios,
+      lecturas,
+      para_mi: yo !== null && destinatarios.includes(yo),
+      leido: yo === null || row.perfil_id === yo || lecturas.some((lectura) => lectura.perfil_id === yo),
+    };
+  }
+  const anuncio = (yo, id) => anuncioFila(db.prepare(`${SELECT_ANUNCIO} WHERE id = ?`).get(id), yo);
+  // La primera línea con texto, sin las marcas de Markdown del principio: lo que se ve en la campana y en el correo.
+  const tituloDeAnuncio = (texto) => (texto.split('\n').map((linea) => linea.replace(/^[\s#>*\-]+/, '').trim()).find(Boolean) ?? texto).slice(0, 120);
 
   function verificarOrganizacion(yo, organizacionId) {
     if (organizacionId && !organizacion(yo, organizacionId)) throw httpError(422, 'organizacion_invalida');
@@ -2060,6 +2203,122 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     },
     memoriaParaIA() {
       return this.memoria().texto.trim();
+    },
+
+    // Áreas: las ve y las cambia cualquiera, como las etiquetas.
+    listarAreas: () => db.prepare(`${SELECT_AREA} ORDER BY nombre, creado_en`).all().map(areaFila),
+    crearArea({ nombre, color, usa_tipos: usaTipos = false, miembros = [] }) {
+      const { total } = db.prepare('SELECT COUNT(*) AS total FROM areas').get();
+      const id = randomUUID();
+      return transaction(db, () => {
+        sinDuplicados('area_duplicada', () => db.prepare('INSERT INTO areas (id, nombre, color, usa_tipos, creado_en) VALUES (?, ?, ?, ?, ?)')
+          .run(id, nombre, color ?? COLORES[total % COLORES.length], usaTipos ? 1 : 0, new Date().toISOString()));
+        ponerMiembrosDeArea(id, miembros);
+        return area(id);
+      });
+    },
+    actualizarArea(id, { miembros, ...changes }) {
+      if (!area(id)) return null;
+      const columnas = { ...changes, ...('usa_tipos' in changes ? { usa_tipos: changes.usa_tipos ? 1 : 0 } : {}) };
+      const campos = Object.keys(columnas);
+      return transaction(db, () => {
+        if (campos.length) {
+          sinDuplicados('area_duplicada', () => db.prepare(`UPDATE areas SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`)
+            .run(...campos.map((campo) => columnas[campo]), id));
+        }
+        if (miembros) ponerMiembrosDeArea(id, miembros);
+        return area(id);
+      });
+    },
+    // Sus pendientes quedan sin área (ON DELETE SET NULL) y sus anuncios se van con ella (ON DELETE CASCADE).
+    borrarArea(id) {
+      return transaction(db, () => {
+        if (!area(id)) return false;
+        db.prepare("DELETE FROM actividad WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') IN (SELECT id FROM anuncios WHERE area_id = ?)").run(id);
+        db.prepare('DELETE FROM areas WHERE id = ?').run(id);
+        return true;
+      });
+    },
+    // Si los pendientes de esa área llevan tipo de commit. Sin área, como siempre: sí.
+    usaTipos: (areaId) => !areaId || Boolean(area(areaId)?.usa_tipos),
+
+    // Los fijados y los últimos anuncios, de lo más nuevo a lo más viejo, con los fijados primero.
+    listarAnuncios: (yo) => db.prepare(`${SELECT_ANUNCIO} WHERE fijado = 1
+        OR id IN (SELECT id FROM anuncios WHERE fijado = 0 ORDER BY creado_en DESC, rowid DESC LIMIT ?)
+      ORDER BY fijado DESC, creado_en DESC, rowid DESC`).all(ANUNCIOS_LISTADOS).map((row) => anuncioFila(row, yo)),
+
+    // Cualquiera publica, para todo el equipo o para un área. Le llega a cada destinatario a la campana (y al correo).
+    crearAnuncio(quien, { texto, area_id: areaId = null, fijado = false }) {
+      verificarArea(areaId);
+      const id = randomUUID();
+      const ahora = new Date().toISOString();
+      return transaction(db, () => {
+        db.prepare('INSERT INTO anuncios (id, texto, area_id, perfil_id, autor, via, fijado, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, texto, areaId, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, fijado ? 1 : 0, ahora);
+        const actividadId = randomUUID();
+        db.prepare(`INSERT INTO actividad (id, pendiente_id, texto_pendiente, perfil_id, autor, via, tipo, datos, privado_de, creado_en)
+          VALUES (?, NULL, ?, ?, ?, ?, 'anuncio', ?, NULL, ?)`)
+          .run(actividadId, tituloDeAnuncio(texto), quien.perfil_id, quien.nombre, quien.via?.nombre ?? null,
+            JSON.stringify({ anuncio_id: id, area: nombreDeArea(areaId), extracto: texto.slice(0, 300) }), ahora);
+        const avisar = db.prepare('INSERT INTO notificaciones (id, perfil_id, actividad_id, leida_en, creado_en) VALUES (?, ?, ?, NULL, ?)');
+        const elQueLoHizo = quien.via?.id ?? quien.perfil_id;
+        for (const perfilId of destinatariosDe(areaId)) {
+          if (perfilId !== elQueLoHizo && perfilId !== quien.perfil_id) avisar.run(randomUUID(), perfilId, actividadId, ahora);
+        }
+        return anuncio(quien.perfil_id, id);
+      });
+    },
+
+    // El texto y el área los cambia su autor; fijarlo o soltarlo, cualquiera.
+    actualizarAnuncio(quien, id, changes) {
+      const actual = anuncio(quien.perfil_id, id);
+      if (!actual) return null;
+      if (('texto' in changes || 'area_id' in changes) && (actual.perfil_id === null || actual.perfil_id !== quien.perfil_id)) {
+        throw httpError(403, 'solo_el_autor');
+      }
+      if ('area_id' in changes) verificarArea(changes.area_id);
+      const columnas = { ...changes, ...('fijado' in changes ? { fijado: changes.fijado ? 1 : 0 } : {}) };
+      if ('texto' in changes && changes.texto !== actual.texto) columnas.editado_en = new Date().toISOString();
+      const campos = Object.keys(columnas);
+      return transaction(db, () => {
+        if (campos.length) {
+          db.prepare(`UPDATE anuncios SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`).run(...campos.map((campo) => columnas[campo]), id);
+        }
+        if ('texto' in changes || 'area_id' in changes) {
+          const despues = anuncio(quien.perfil_id, id);
+          db.prepare(`UPDATE actividad SET texto_pendiente = ?, datos = json_set(datos, '$.extracto', ?, '$.area', ?)
+            WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') = ?`)
+            .run(tituloDeAnuncio(despues.texto), despues.texto.slice(0, 300), nombreDeArea(despues.area_id), id);
+        }
+        return anuncio(quien.perfil_id, id);
+      });
+    },
+
+    // Solo su autor lo borra; se van también sus avisos.
+    borrarAnuncio(quien, id) {
+      const actual = anuncio(quien.perfil_id, id);
+      if (!actual) return false;
+      if (actual.perfil_id === null || actual.perfil_id !== quien.perfil_id) throw httpError(403, 'solo_el_autor');
+      transaction(db, () => {
+        db.prepare("DELETE FROM actividad WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') = ?").run(id);
+        db.prepare('DELETE FROM anuncios WHERE id = ?').run(id);
+      });
+      return true;
+    },
+
+    // Leerlos también deja leído su aviso en la campana.
+    marcarAnunciosLeidos(yo, ids) {
+      if (!yo) return;
+      const ahora = new Date().toISOString();
+      transaction(db, () => {
+        const leer = db.prepare('INSERT OR IGNORE INTO anuncio_lecturas (anuncio_id, perfil_id, leido_en) SELECT id, ?, ? FROM anuncios WHERE id = ?');
+        const avisoLeido = db.prepare(`UPDATE notificaciones SET leida_en = ? WHERE perfil_id = ? AND leida_en IS NULL AND actividad_id IN
+          (SELECT id FROM actividad WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') = ?)`);
+        for (const id of ids) {
+          leer.run(yo, ahora, id);
+          avisoLeido.run(ahora, yo, id);
+        }
+      });
     },
 
     crearEtiqueta({ nombre, color }) {
@@ -2331,8 +2590,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // tanto alguien le puso (o le quitó) el tipo a mano, la respuesta no lo pisa. Devuelve el tipo puesto, o null.
     async elegirTipo(id, bases) {
       const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
-      const item = db.prepare('SELECT id, texto, proyecto_id, tipo FROM pendientes WHERE id = ?').get(id);
-      if (!proveedor || !claves[proveedor] || !item || item.tipo) return null;
+      const item = db.prepare('SELECT id, texto, proyecto_id, area_id, tipo FROM pendientes WHERE id = ?').get(id);
+      if (!proveedor || !claves[proveedor] || !item || item.tipo || !this.usaTipos(item.area_id)) return null;
       const proyecto = etiquetaDeProyecto(item.proyecto_id);
       const tipo = await pedirTipo({
         proveedor,
@@ -2426,6 +2685,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const creado = this.crearPendiente(quien, {
         texto: (texto ?? actual.titulo).slice(0, MAX_TEXTO),
         proyecto_id: original.proyecto_id,
+        area_id: original.area_id,
         perfil_id: perfilId === undefined ? actual.perfil_id : perfilId,
         etiquetas: original.etiquetas,
         revisores: original.revisores,
@@ -2570,6 +2830,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       verificarPerfil(changes.perfil_id);
       verificarProyecto(yo, changes.proyecto_id);
       if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
+      verificarArea(changes.area_id);
+      // Sin área dicha, la de quien lo va a hacer o, si no tiene responsable (o él no está en ninguna), la de quien lo crea.
+      const areaId = 'area_id' in changes ? changes.area_id : areaDePerfil(changes.perfil_id) ?? areaDePerfil(yo);
       const now = new Date().toISOString();
       const id = randomUUID();
       return transaction(db, () => {
@@ -2578,10 +2841,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         const estado = changes.estado ?? 'pendiente';
         const descripcion = changes.descripcion ?? null;
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
-        db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en, hecho_en,
-            descripcion, resumen, num_imagenes)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(id, changes.texto, changes.proyecto_id ?? null, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
+        db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
+            hecho_en, descripcion, resumen, num_imagenes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
             estado === 'hecho' ? now : null, descripcion, resumen, numImagenes);
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
         if (changes.revisores) ponerRevisores(id, changes.revisores);
@@ -2604,14 +2867,15 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     async actualizarPendiente(quien, id, changes) {
       const yo = quien.perfil_id;
-      const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, creado_por, descripcion FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`)
-        .get(id, yo);
+      const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion FROM pendientes
+        WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
       if (!filaAntes) return null;
       const { etiquetas: etiquetasAntes, revisores: revisoresAntes } = pendiente(yo, id);
       const antes = { ...filaAntes, etiquetas: etiquetasAntes, revisores: revisoresAntes };
       verificarPerfil(changes.perfil_id);
       verificarProyecto(yo, changes.proyecto_id);
       if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
+      verificarArea(changes.area_id);
       const now = new Date().toISOString();
       const { etiquetas, revisores, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
@@ -3747,10 +4011,11 @@ export function createApp(options = {}) {
     const pendienteDeArchivos = deRuta(ARCHIVOS_PATH) ?? deRuta(ARCHIVO_REPETIDO_PATH) ?? deRuta(REUSAR_ARCHIVO_PATH);
     if (pendienteDeArchivos) return { tipo: 'archivos', pendiente_id: pendienteDeArchivos };
     if (deRuta(ARCHIVO_PATH)) return { tipo: 'archivos', pendiente_id: repo.pendienteDeArchivo(deRuta(ARCHIVO_PATH)) };
-    if ([PERFILES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ETIQUETAS_PATH].includes(pathname)
-      || [PERFIL_PATH, CONTRASENA_PATH, ORGANIZACION_PATH, PROYECTO_PATH, ETIQUETA_PATH].some((ruta) => ruta.test(pathname))) {
+    if ([PERFILES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ETIQUETAS_PATH, AREAS_PATH].includes(pathname)
+      || [PERFIL_PATH, CONTRASENA_PATH, ORGANIZACION_PATH, PROYECTO_PATH, ETIQUETA_PATH, AREA_PATH].some((ruta) => ruta.test(pathname))) {
       return { tipo: 'catalogo' };
     }
+    if (pathname === ANUNCIOS_PATH || pathname === ANUNCIOS_LEIDOS_PATH || ANUNCIO_PATH.test(pathname)) return { tipo: 'anuncios' };
     if (pathname === IA_PATH) return { tipo: 'ia' };
     if (pathname === MEMORIA_PATH) return { tipo: 'memoria' };
     return null;
@@ -4109,7 +4374,7 @@ export function createApp(options = {}) {
         const changes = parsePendiente(await readJson(req));
         const creado = repo.crearPendiente(usuario, changes);
         // Sin "tipo" en el pedido (null es "sin tipo" a propósito), la IA lo elige si está configurada.
-        const eligiendoTipo = !('tipo' in changes) && repo.tipoAutomatico();
+        const eligiendoTipo = !('tipo' in changes) && repo.tipoAutomatico() && repo.usaTipos(creado.area_id);
         if (eligiendoTipo) elegirTipo(creado.id);
         return json(res, 201, { pendiente: creado, eligiendo_tipo: eligiendoTipo });
       }
@@ -4159,6 +4424,26 @@ export function createApp(options = {}) {
         return enviar(200, 'etiqueta', repo.actualizarEtiqueta(etiquetaId, parseEtiqueta(await readJson(req), { partial: true })));
       }
       if (etiquetaId && req.method === 'DELETE') return listo(repo.borrarEtiqueta(etiquetaId));
+
+      if (url.pathname === AREAS_PATH && req.method === 'GET') return json(res, 200, { areas: repo.listarAreas() });
+      if (url.pathname === AREAS_PATH && req.method === 'POST') return json(res, 201, { area: repo.crearArea(parseArea(await readJson(req))) });
+      const areaId = url.pathname.match(AREA_PATH)?.[1];
+      if (areaId && req.method === 'PATCH') return enviar(200, 'area', repo.actualizarArea(areaId, parseArea(await readJson(req), { partial: true })));
+      if (areaId && req.method === 'DELETE') return listo(repo.borrarArea(areaId));
+
+      if (url.pathname === ANUNCIOS_PATH && req.method === 'GET') return json(res, 200, { anuncios: repo.listarAnuncios(yo) });
+      if (url.pathname === ANUNCIOS_PATH && req.method === 'POST') {
+        return json(res, 201, { anuncio: repo.crearAnuncio(usuario, parseAnuncio(await readJson(req))) });
+      }
+      if (url.pathname === ANUNCIOS_LEIDOS_PATH && req.method === 'POST') {
+        repo.marcarAnunciosLeidos(yo, parseAnunciosLeidos(await readJson(req)));
+        return listo(true);
+      }
+      const anuncioId = url.pathname.match(ANUNCIO_PATH)?.[1];
+      if (anuncioId && req.method === 'PATCH') {
+        return enviar(200, 'anuncio', repo.actualizarAnuncio(usuario, anuncioId, parseAnuncio(await readJson(req), { partial: true })));
+      }
+      if (anuncioId && req.method === 'DELETE') return listo(repo.borrarAnuncio(usuario, anuncioId));
 
       if (url.pathname === MEMORIA_PATH && req.method === 'GET') return json(res, 200, { memoria: repo.memoria() });
       if (url.pathname === MEMORIA_PATH && req.method === 'PUT') return json(res, 200, { memoria: repo.guardarMemoria(usuario, parseMemoria(await readJson(req))) });
@@ -4229,7 +4514,7 @@ export function createApp(options = {}) {
         const derivado = repo.crearDesdeObservacion(usuario, observacionADerivar, parsePendienteDeObservacion(await readJson(req)), urlTablero);
         if (!derivado) return json(res, 404, { error: 'not_found' });
         // Como al crear cualquier pendiente sin tipo: la IA lo elige.
-        const eligiendoTipo = repo.tipoAutomatico();
+        const eligiendoTipo = repo.tipoAutomatico() && repo.usaTipos(derivado.pendiente.area_id);
         if (eligiendoTipo) elegirTipo(derivado.pendiente.id);
         return json(res, 201, { ...derivado, eligiendo_tipo: eligiendoTipo });
       }

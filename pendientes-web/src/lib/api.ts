@@ -14,6 +14,8 @@ export type Pendiente = {
   numero: number
   texto: string
   proyecto_id: string | null
+  // El área (Desarrollo, RRHH, Marketing…) de la que es; null: sin área.
+  area_id: string | null
   estado: Estado
   // feat, fix… como en los commits convencionales; null si no se eligió.
   tipo: TipoTrabajo | null
@@ -53,7 +55,7 @@ export type Pendiente = {
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
 
 export type CambiosPendiente = Partial<
-  Pick<Pendiente, "texto" | "proyecto_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores"> & { descripcion: string | null }
+  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores"> & { descripcion: string | null }
 >
 
 // Etiquetas de todo el equipo: el sprint, por ejemplo.
@@ -155,6 +157,28 @@ export type Organizacion = {
 
 // La memoria del equipo: un documento de notas (Markdown) que escriben personas e IAs y que leen la IA del tablero y los
 // agentes del MCP. version 0: nadie escribió todavía.
+// Un área del equipo (Desarrollo, RRHH, Marketing, Operaciones…) con sus personas. usa_tipos: sus pendientes llevan el
+// tipo de los commits (feat, fix…), que es cosa de Desarrollo.
+export type Area = { id: string; nombre: string; color: string; usa_tipos: boolean; miembros: string[]; creado_en: string }
+
+// Un aviso para todo el equipo (area_id null) o para un área. destinatarios: las personas a las que va (sin su autor);
+// lecturas: cuáles ya lo leyeron. para_mi y leido: de quien entró.
+export type Anuncio = {
+  id: string
+  texto: string
+  area_id: string | null
+  perfil_id: string | null
+  autor: string
+  via: string | null
+  fijado: boolean
+  creado_en: string
+  editado_en: string | null
+  destinatarios: string[]
+  lecturas: { perfil_id: string; leido_en: string }[]
+  para_mi: boolean
+  leido: boolean
+}
+
 export type Memoria = { texto: string; version: number; editado_por: string | null; via: string | null; actualizado_en: string | null }
 
 export type Proyecto = {
@@ -185,9 +209,14 @@ export type TipoActividad =
   | "revisado"
   | "observaciones"
   | "observacion"
+  | "area"
+  | "anuncio"
 
 // Lo que se anota según el tipo: de/a en los cambios, extracto y menciones (ids de perfil) en los mensajes, etc.
 export type DatosActividad = {
+  // En un anuncio: cuál y para qué área (null: para todos).
+  anuncio_id?: string
+  area?: string | null
   de?: string | null
   a?: string | null
   a_id?: string | null
@@ -362,7 +391,7 @@ const MENSAJES: Record<string, string> = {
   correo_invalido: "Ese correo no parece válido.",
   telefono_invalido: "Escribe el teléfono con código de país, por ejemplo +506 8888 8888.",
   comentario_invalido: "Escribe el mensaje (máximo 2000 caracteres).",
-  solo_el_autor: "Solo quien escribió el mensaje lo puede borrar.",
+  solo_el_autor: "Solo quien lo escribió lo puede cambiar o borrar.",
   aprobar_con_perfil: "Para aprobar, entra con tu perfil.",
   aprobar_solo_hechos: "Solo se aprueba lo que está en Hecho.",
   aprobar_lo_propio: "Lo que está a tu cargo lo aprueba otra persona.",
@@ -376,6 +405,8 @@ const MENSAJES: Record<string, string> = {
   revisores_invalidos: "Elige a quién pedirle la revisión.",
   observacion_derivada: "Esa observación ya tiene su pendiente.",
   memoria_cambio: "Alguien cambió la memoria mientras escribías.",
+  area_duplicada: "Ya hay un área con ese nombre.",
+  area_invalida: "Esa área ya no existe.",
   memoria_muy_larga: "La memoria quedó demasiado larga (hasta 20 000 caracteres).",
   version_invalida: "Vuelve a abrir la memoria e intenta de nuevo.",
   observaciones_solo_hechos: "La IA busca observaciones en los pendientes que están en Hecho.",
@@ -771,6 +802,8 @@ export const api = {
     datos: {
       texto: string
       proyecto_id: string | null
+      // Sin área (undefined), la de su responsable o la de quien lo crea.
+      area_id?: string | null
       estado?: Estado
       // Sin tipo (undefined), la IA lo elige si está configurada; null es "sin tipo" a propósito.
       tipo?: TipoTrabajo | null
@@ -921,6 +954,23 @@ export const api = {
     actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "miembros">>) =>
       pedir<{ organizacion: Organizacion }>(credenciales, "PATCH", `/organizaciones/${id}`, cambios).then((data) => data.organizacion),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/organizaciones/${id}`),
+  },
+  areas: {
+    listar: (credenciales: string) => pedir<{ areas: Area[] }>(credenciales, "GET", "/areas").then((data) => data.areas),
+    crear: (credenciales: string, datos: { nombre: string; color?: string; usa_tipos?: boolean; miembros?: string[] }) =>
+      pedir<{ area: Area }>(credenciales, "POST", "/areas", datos).then((data) => data.area),
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Area, "nombre" | "color" | "usa_tipos" | "miembros">>) =>
+      pedir<{ area: Area }>(credenciales, "PATCH", `/areas/${id}`, cambios).then((data) => data.area),
+    borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/areas/${id}`),
+  },
+  anuncios: {
+    listar: (credenciales: string) => pedir<{ anuncios: Anuncio[] }>(credenciales, "GET", "/anuncios").then((data) => data.anuncios),
+    publicar: (credenciales: string, datos: { texto: string; area_id: string | null; fijado: boolean }) =>
+      pedir<{ anuncio: Anuncio }>(credenciales, "POST", "/anuncios", datos).then((data) => data.anuncio),
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Anuncio, "texto" | "area_id" | "fijado">>) =>
+      pedir<{ anuncio: Anuncio }>(credenciales, "PATCH", `/anuncios/${id}`, cambios).then((data) => data.anuncio),
+    borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/anuncios/${id}`),
+    leidos: (credenciales: string, ids: string[]) => pedir<{ ok: true }>(credenciales, "POST", "/anuncios/leidos", { ids }),
   },
   memoria: {
     leer: (credenciales: string) => pedir<{ memoria: Memoria }>(credenciales, "GET", "/memoria").then((data) => data.memoria),

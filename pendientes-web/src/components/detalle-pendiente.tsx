@@ -24,6 +24,7 @@ import {
   esNoAutorizado,
   conReintentos,
   mensajeDeError,
+  type Area,
   type CambiosPendiente,
   type Estado,
   type Etiqueta,
@@ -48,6 +49,8 @@ const EditorDescripcion = lazy(() => import("@/components/editor-descripcion"))
 
 // La descripción se guarda sola cuando se deja de escribir este tiempo.
 const GUARDAR_DESPUES_MS = 800
+// En el selector de área: dejarlo sin área.
+const SIN_AREA = "sin-area"
 
 const fechaLarga = new Intl.DateTimeFormat("es", { day: "numeric", month: "long", year: "numeric" })
 
@@ -58,6 +61,7 @@ type Props = {
   perfiles: Perfil[]
   catalogo: Catalogo
   etiquetas: Etiqueta[]
+  areas: Area[]
   onCrearProyecto: (datos: { nombre: string; organizacion_id: string | null }) => Promise<Proyecto | null>
   onCrearEtiqueta: (nombre: string) => Promise<Etiqueta | null>
   onBorrarEtiqueta: (etiqueta: Etiqueta) => void
@@ -158,6 +162,7 @@ function Contenido({
   usuario,
   perfiles,
   catalogo,
+  areas,
   etiquetas,
   onCrearProyecto,
   onCrearEtiqueta,
@@ -358,6 +363,8 @@ function Contenido({
 
   const estadoGuardado = guardando ? "Guardando…" : guardado ? "Guardado" : ""
   const organizacion = organizacionDe(catalogo, pendiente.proyecto_id)
+  const suArea = pendiente.area_id ? areas.find((area) => area.id === pendiente.area_id) : undefined
+  const usaTipos = !suArea || suArea.usa_tipos
   const privado = organizacion !== null && !organizacion.compartida
   const perfilesPorId = new Map(perfiles.map((perfil) => [perfil.id, perfil]))
   const asignado = pendiente.perfil_id ? perfilesPorId.get(pendiente.perfil_id) : undefined
@@ -476,15 +483,43 @@ function Contenido({
             </>
           )}
 
-          <dt className="text-muted-foreground">Tipo</dt>
-          <dd>
-            <TipoSelect
-              etiqueta="Tipo del pendiente"
-              valor={pendiente.tipo}
-              onCambiar={(tipo) => onCambiar(id, { tipo })}
-              className="w-full sm:w-64"
-            />
-          </dd>
+          {areas.length > 0 && (
+            <>
+              <dt className="text-muted-foreground">Área</dt>
+              <dd>
+                <Select value={pendiente.area_id ?? SIN_AREA} onValueChange={(valor) => onCambiar(id, { area_id: valor === SIN_AREA ? null : valor })}>
+                  <SelectTrigger aria-label="Área del pendiente" size="sm" className="w-full sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {areas.map((area) => (
+                      <SelectItem key={area.id} value={area.id}>
+                        <span className="size-2 rounded-full" style={{ backgroundColor: area.color }} /> {area.nombre}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value={SIN_AREA}>
+                      <span className="size-2 rounded-full border border-dashed border-muted-foreground" /> Sin área
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </dd>
+            </>
+          )}
+
+          {/* El tipo de commit es de Desarrollo: en las áreas que no lo usan no se ofrece (salvo que ya tenga uno). */}
+          {(usaTipos || pendiente.tipo) && (
+            <>
+              <dt className="text-muted-foreground">Tipo</dt>
+              <dd>
+                <TipoSelect
+                  etiqueta="Tipo del pendiente"
+                  valor={pendiente.tipo}
+                  onCambiar={(tipo) => onCambiar(id, { tipo })}
+                  className="w-full sm:w-64"
+                />
+              </dd>
+            </>
+          )}
 
           <dt className="text-muted-foreground">Responsable</dt>
           <dd className="flex flex-wrap items-center gap-2">

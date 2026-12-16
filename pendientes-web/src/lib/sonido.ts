@@ -82,5 +82,7 @@ export function esParaSonar(notificacion: Notificacion, yo: string) {
   // Un rebote siempre: le llega a quien lo tiene a cargo y a quien lo creó.
   if (tipo === "rebotado") return true
   if (tipo === "revision") return Boolean(datos?.revisores_ids?.includes(yo))
+  // Un anuncio le llega solo a quien va dirigido.
+  if (tipo === "anuncio") return true
   return false
 }

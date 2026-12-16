@@ -6,7 +6,7 @@ import { CLIENTE } from "@/lib/api"
 // pedir lo suyo. Se lee con fetch y no con EventSource porque la contraseña va en un encabezado.
 // "conectado" llega al reconectar, por si se perdió algo mientras tanto; "presencia", cuando alguien entra o sale de línea.
 export type Cambio = {
-  tipo: "pendientes" | "comentarios" | "archivos" | "catalogo" | "ia" | "presencia" | "conectado" | "observaciones" | "memoria"
+  tipo: "pendientes" | "comentarios" | "archivos" | "catalogo" | "ia" | "presencia" | "conectado" | "observaciones" | "memoria" | "anuncios"
   pendiente_id?: string | null
 }
 
@@ -40,6 +40,10 @@ const SILENCIO_MAXIMO_MS = 25_000
 function avisar(cambio: Cambio) {
   for (const oyente of oyentes) oyente(cambio)
 }
+
+// El servidor no le avisa a la pestaña que hizo un cambio: con esto, ella misma les avisa a sus partes (por ejemplo, a la
+// campana cuando se leyó un anuncio, que deja leído su aviso).
+export const avisarEnEstaPestana = (cambio: Cambio) => avisar(cambio)
 
 function ponerConexion(nueva: Conexion) {
   conexion = nueva

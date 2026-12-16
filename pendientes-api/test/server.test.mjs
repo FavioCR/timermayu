@@ -1072,6 +1072,110 @@ test('memoria del equipo: un documento de notas que escriben todos, sin pisarse,
   assert.deepEqual((await favio.data('PUT', '/memoria', { texto: '', version: 2 })).memoria.texto, '');
 });
 
+test('áreas: cada persona está en las suyas y cada pendiente es de una, que sale de quien lo hace o de quien lo crea', async (t) => {
+  const { call, data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  await data('POST', '/perfiles', { nombre: 'Kenny' });
+  const { perfiles } = await data('GET', '/perfiles');
+  const id = (nombre) => perfiles.find((p) => p.nombre === nombre).id;
+
+  // Sin áreas, todo sigue como antes.
+  assert.deepEqual((await data('GET', '/areas')).areas, []);
+  assert.equal((await diego.data('POST', '', { texto: 'De antes' })).pendiente.area_id, null);
+
+  const { area: desarrollo } = await data('POST', '/areas', { nombre: ' Desarrollo ', usa_tipos: true, miembros: [id('Junior'), id('Diego'), id('Diego')] });
+  const { area: marketing } = await diego.data('POST', '/areas', { nombre: 'Marketing', miembros: [id('Favio')] });
+  assert.deepEqual([desarrollo.nombre, desarrollo.usa_tipos, desarrollo.miembros], ['Desarrollo', true, [id('Diego'), id('Junior')].sort()]);
+  assert.deepEqual([marketing.usa_tipos, marketing.miembros], [false, [id('Favio')]]);
+  assert.match(marketing.color, /^#[0-9A-F]{6}$/i);
+  assert.equal((await call('POST', '/areas', { nombre: 'marketing' })).status, 409);
+  assert.equal((await call('POST', '/areas', { nombre: 'Ventas', miembros: ['00000000-0000-0000-0000-000000000000'] })).status, 422);
+  assert.equal((await call('POST', '/areas', { nombre: 'Ventas', usa_tipos: 'si' })).status, 422);
+  assert.deepEqual((await favio.data('GET', '/areas')).areas.map((a) => a.nombre), ['Desarrollo', 'Marketing']);
+
+  // Sin decir el área: la de quien lo va a hacer; si no tiene responsable, la de quien lo crea. Se puede dejar sin área.
+  const campana = (await favio.data('POST', '', { texto: 'Campaña de enero' })).pendiente;
+  assert.equal(campana.area_id, marketing.id);
+  assert.equal((await favio.data('POST', '', { texto: 'La landing', perfil_id: id('Junior') })).pendiente.area_id, desarrollo.id);
+  assert.equal((await favio.data('POST', '', { texto: 'Para Kenny', perfil_id: id('Kenny') })).pendiente.area_id, marketing.id);
+  assert.equal((await favio.data('POST', '', { texto: 'Sin área', area_id: null })).pendiente.area_id, null);
+  assert.equal((await favio.call('POST', '', { texto: 'X', area_id: '00000000-0000-0000-0000-000000000000' })).status, 422);
+  assert.equal((await favio.call('POST', '', { texto: 'X', area_id: 3 })).status, 422);
+
+  // Cambiarlo de área queda en el historial y le avisa a quien lo creó.
+  assert.equal((await diego.data('PATCH', `/${campana.id}`, { area_id: desarrollo.id })).pendiente.area_id, desarrollo.id);
+  const { actividad } = await diego.data('GET', `/${campana.id}/actividad`);
+  assert.deepEqual(actividad.find((a) => a.tipo === 'area').datos, { de: 'Marketing', a: 'Desarrollo' });
+  assert.ok((await favio.data('GET', '/notificaciones')).notificaciones.some((n) => n.actividad.tipo === 'area'));
+
+  // Cualquiera cambia sus personas; al borrarla, sus pendientes quedan sin área.
+  const { area } = await favio.data('PATCH', `/areas/${marketing.id}`, { miembros: [id('Favio'), id('Kenny')], color: '#123456' });
+  assert.deepEqual([area.miembros, area.color], [[id('Favio'), id('Kenny')].sort(), '#123456']);
+  assert.equal((await favio.call('PATCH', `/areas/${marketing.id}`, { nombre: 'desarrollo' })).status, 409);
+  assert.equal((await favio.call('DELETE', `/areas/${desarrollo.id}`)).status, 200);
+  assert.equal((await favio.call('DELETE', `/areas/${desarrollo.id}`)).status, 404);
+  const { pendientes } = await diego.data('GET', '');
+  assert.equal(pendientes.find((p) => p.id === campana.id).area_id, null);
+  assert.deepEqual((await data('GET', '/areas')).areas.map((a) => a.nombre), ['Marketing']);
+});
+
+test('anuncios: cualquiera publica para todos o para un área, les llega a la campana y se sabe quién los leyó', async (t) => {
+  const { call, data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  await data('POST', '/perfiles', { nombre: 'Kenny' });
+  const { perfiles } = await data('GET', '/perfiles');
+  const id = (nombre) => perfiles.find((p) => p.nombre === nombre).id;
+  const { area: rrhh } = await data('POST', '/areas', { nombre: 'RRHH', miembros: [id('Favio'), id('Kenny')] });
+  const avisosDe = async (quien) => (await quien.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'anuncio');
+
+  // Para todos: les llega a todas las personas menos a quien lo publicó.
+  const { anuncio } = await favio.data('POST', '/anuncios', { texto: '  ## Feriado el lunes\nNo se trabaja.  ' });
+  assert.deepEqual([anuncio.texto, anuncio.area_id, anuncio.autor, anuncio.fijado, anuncio.leido, anuncio.para_mi],
+    ['## Feriado el lunes\nNo se trabaja.', null, 'Favio', false, true, false]);
+  assert.deepEqual(anuncio.destinatarios.sort(), [id('Diego'), id('Junior'), id('Kenny')].sort());
+  const [aviso] = await avisosDe(diego);
+  assert.deepEqual([aviso.leida, aviso.actividad.texto_pendiente, aviso.actividad.pendiente_id, aviso.actividad.datos.anuncio_id, aviso.actividad.datos.area],
+    [false, 'Feriado el lunes', null, anuncio.id, null]);
+  assert.equal((await avisosDe(favio)).length, 0);
+
+  // Para un área: solo a los suyos.
+  const { anuncio: deArea } = await diego.data('POST', '/anuncios', { texto: 'Entrevistas el martes', area_id: rrhh.id, fijado: true });
+  assert.deepEqual(deArea.destinatarios.sort(), [id('Favio'), id('Kenny')].sort());
+  assert.equal((await avisosDe(junior)).length, 1);
+  assert.equal((await avisosDe(favio))[0].actividad.datos.area, 'RRHH');
+
+  // Todos los ven; los fijados primero. Leerlos deja leído su aviso.
+  let { anuncios } = await junior.data('GET', '/anuncios');
+  assert.deepEqual(anuncios.map((a) => [a.id, a.para_mi, a.leido]), [[deArea.id, false, false], [anuncio.id, true, false]]);
+  assert.equal((await junior.call('POST', '/anuncios/leidos', { ids: [anuncio.id, anuncio.id, '00000000-0000-0000-0000-000000000000'] })).status, 200);
+  ({ anuncios } = await favio.data('GET', '/anuncios'));
+  assert.deepEqual(anuncios.find((a) => a.id === anuncio.id).lecturas.map((l) => l.perfil_id), [id('Junior')]);
+  assert.equal((await avisosDe(junior))[0].leida, true);
+  assert.equal((await diego.data('GET', '/anuncios')).anuncios.find((a) => a.id === anuncio.id).leido, false);
+
+  // Su autor lo corrige (y el aviso dice lo nuevo); fijarlo o soltarlo, cualquiera; borrarlo, solo su autor.
+  const editado = (await favio.data('PATCH', `/anuncios/${anuncio.id}`, { texto: 'Feriado el martes' })).anuncio;
+  assert.ok(editado.editado_en);
+  assert.equal((await avisosDe(diego))[0].actividad.texto_pendiente, 'Feriado el martes');
+  assert.equal((await diego.call('PATCH', `/anuncios/${anuncio.id}`, { texto: 'Otra cosa' })).status, 403);
+  assert.equal((await junior.data('PATCH', `/anuncios/${anuncio.id}`, { fijado: true })).anuncio.fijado, true);
+  assert.equal((await diego.call('DELETE', `/anuncios/${anuncio.id}`)).status, 403);
+  assert.equal((await favio.call('DELETE', `/anuncios/${anuncio.id}`)).status, 200);
+  assert.equal((await avisosDe(diego)).length, 0);
+  assert.equal((await favio.call('PATCH', `/anuncios/${anuncio.id}`, { fijado: false })).status, 404);
+
+  for (const cuerpo of [{ texto: '  ' }, { texto: 'x'.repeat(5001) }, { texto: 'A', area_id: '00000000-0000-0000-0000-000000000000' }, { texto: 'A', fijado: 'si' }]) {
+    assert.equal((await favio.call('POST', '/anuncios', cuerpo)).status, 422, JSON.stringify(cuerpo).slice(0, 40));
+  }
+  assert.equal((await favio.call('POST', '/anuncios/leidos', { ids: 'x' })).status, 422);
+  // Al borrar el área se van sus anuncios.
+  await call('DELETE', `/areas/${rrhh.id}`);
+  assert.deepEqual((await data('GET', '/anuncios')).anuncios, []);
+});
+
 test('rechaza JSON roto y rutas desconocidas', async (t) => {
   const { base, call } = await startServer(t);
   const broken = await fetch(`${base}/api/pendientes`, { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: '{' });
@@ -1418,6 +1522,12 @@ test('IA: elige el tipo de lo que se crea sin tipo, sin pisar lo que se pone a m
     assert.equal(await tipoDe(pendiente.id), null);
     assert.ok(!(await diego.data('GET', `/${pendiente.id}/actividad`)).actividad.some((a) => a.tipo === 'tipo'));
   }
+
+  // En un área que no usa tipos de commit (Marketing, RRHH…) no se le pregunta; en una que sí, como siempre.
+  const { area: marketing } = await data('POST', '/areas', { nombre: 'Marketing' });
+  const { area: desarrollo } = await data('POST', '/areas', { nombre: 'Desarrollo', usa_tipos: true });
+  assert.equal((await crear({ texto: 'Campaña de verano', area_id: marketing.id })).eligiendo_tipo, false);
+  assert.equal((await crear({ texto: 'El carrito falla', area_id: desarrollo.id })).eligiendo_tipo, true);
 
   // El equipo lo puede apagar.
   assert.equal((await data('PUT', '/ia', { tipo_automatico: false })).ia.tipo_automatico, false);

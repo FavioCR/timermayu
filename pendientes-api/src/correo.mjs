@@ -69,6 +69,10 @@ export function describir(actividad, yo) {
       return `${observacionesDeIA(datos)} en ${titulo}`;
     case 'observacion':
       return `${decisionDeObservacion(datos)} de ${titulo}`;
+    case 'area':
+      return datos.a ? `pasó ${titulo} al área ${datos.a}` : `quitó ${titulo} del área ${datos.de}`;
+    case 'anuncio':
+      return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ''}: ${titulo}`;
     default:
       return `cambió ${titulo}`;
   }
@@ -164,6 +168,8 @@ const CABECERA = `<meta charset="utf-8"><meta name="viewport" content="width=dev
 // (PNG, porque Gmail no muestra SVG; el SVG de al lado es su fuente) se publican con el tablero, en /pendientes/correo.
 export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], urlTablero, ahora = Date.now() }) {
   const enlace = (pendienteId) => pendienteId && `${urlTablero}?p=${pendienteId}`;
+  // Un anuncio abre los anuncios del tablero.
+  const enlaceDe = (actividad) => (actividad.tipo === 'anuncio' ? `${urlTablero}?anuncios` : enlace(actividad.pendiente_id));
   const frase = (actividad) => `${autorDe(actividad)} ${describir(actividad, perfil.id)}`;
   const enCaja = { rebotado: new Set(rebotados.map((item) => item.id)), revision: new Set(porRevisar.map((item) => item.id)) };
   const lista = avisos.filter((actividad) => !enCaja[actividad.tipo]?.has(actividad.pendiente_id));
@@ -230,7 +236,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
       `• ${frase(actividad)} (${haceCuanto(actividad.creado_en, ahora)})`,
       ...(ubicacionDe(actividad) ? [`  ${ubicacionDe(actividad)}`] : []),
       ...(detalleDe(actividad) ? detalleDe(actividad).split('\n').map((linea) => `  > ${linea}`) : []),
-      ...(enlace(actividad.pendiente_id) ? [`  ${enlace(actividad.pendiente_id)}`] : []),
+      ...(enlaceDe(actividad) ? [`  ${enlaceDe(actividad)}`] : []),
       '',
     ]),
     ...(resto > 0 ? [`Y ${resto === 1 ? 'un aviso más' : `${resto} avisos más`} en el tablero.`, ''] : []),
@@ -287,7 +293,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
           <td valign="top" style="font-family:${FUENTE};font-size:14.5px;line-height:21px;color:#111827">
             ${ubicacionHtml(actividad)}
-            ${conEnlace(enlace(actividad.pendiente_id), fraseHtml(actividad), '#111827')}
+            ${conEnlace(enlaceDe(actividad), fraseHtml(actividad), '#111827')}
             ${detalle ? `<div style="font-size:13.5px;line-height:20px;color:#4b5563;padding-top:2px;white-space:pre-line">${escapar(detalle)}</div>` : ''}
           </td>
           <td class="hora" width="96" valign="top" align="right" style="width:96px;padding-left:8px;font-family:${FUENTE};font-size:13px;line-height:21px;color:#6b7280;white-space:nowrap">${escapar(haceCuanto(actividad.creado_en, ahora))}</td>

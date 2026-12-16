@@ -332,6 +332,45 @@ test('con el MCP se ven y se atienden las observaciones que la IA anotó del cha
   assert.match((await herramienta(diego.auth, 'atender_observacion', { observacion: observacion.id, accion: 'descartar' })).datos, /409: observacion_derivada/);
 });
 
+test('con el MCP se usan las áreas y se ven y publican anuncios', async (t) => {
+  const { api, conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const favio = await conContrasena('Favio');
+  const { datos: { area: rrhh } } = await api('POST', '/areas', { nombre: 'RRHH', miembros: [favio.perfil.id] });
+  await api('POST', '/areas', { nombre: 'Desarrollo', usa_tipos: true, miembros: [diego.perfil.id] });
+
+  const contexto = (await herramienta(favio.auth, 'ver_contexto')).datos;
+  assert.deepEqual(contexto.yo.areas, ['RRHH']);
+  assert.deepEqual(contexto.areas.map((a) => [a.nombre, a.personas, a.usa_tipos]), [['Desarrollo', ['Diego'], true], ['RRHH', ['Favio'], false]]);
+
+  // Sin decir el área, la de quien lo hace; se puede cambiar y filtrar por área.
+  const creado = (await herramienta(favio.auth, 'crear_pendiente', { titulo: 'Contratar diseñador', responsable: 'yo' })).datos.creado;
+  assert.equal(creado.area, 'RRHH');
+  const otro = (await herramienta(favio.auth, 'crear_pendiente', { titulo: 'Arreglar el login', area: 'desarrollo' })).datos.creado;
+  assert.equal(otro.area, 'Desarrollo');
+  assert.equal((await herramienta(favio.auth, 'actualizar_pendiente', { pendiente: `#${otro.numero}`, area: 'ninguna' })).datos.actualizado.area, undefined);
+  assert.deepEqual((await herramienta(favio.auth, 'listar_pendientes', { area: 'RRHH' })).datos.pendientes.map((p) => p.titulo), ['Contratar diseñador']);
+  const mala = await herramienta(favio.auth, 'crear_pendiente', { titulo: 'X', area: 'Ventas' });
+  assert.equal(mala.error, true);
+  assert.match(mala.datos, /No hay un área "Ventas". Áreas: Desarrollo, RRHH/);
+
+  // Publicar: para todos o para un área.
+  const publicado = (await herramienta(favio.auth, 'publicar_anuncio', { texto: 'Feriado el lunes', fijar: true })).datos;
+  assert.deepEqual([publicado.publicado.para, publicado.publicado.fijado, publicado.avisados], ['Todo el equipo', true, 2]);
+  assert.equal((await herramienta(diego.auth, 'publicar_anuncio', { texto: 'Entrevistas el martes', area: 'RRHH' })).datos.publicado.para, 'Área RRHH');
+  assert.equal((await herramienta(diego.auth, 'publicar_anuncio', { texto: '  ' })).error, true);
+
+  // Lo sin leer sale en la bandeja; verlo lo deja leído.
+  assert.deepEqual((await herramienta(diego.auth, 'mi_bandeja')).datos.anuncios_sin_leer.map((a) => a.texto), ['Feriado el lunes']);
+  const vistos = (await herramienta(diego.auth, 'ver_anuncios', { solo_sin_leer: true })).datos.anuncios;
+  assert.deepEqual(vistos.map((a) => [a.de, a.texto, a.falta_leer]), [['Favio', 'Feriado el lunes', ['Junior']]]);
+  assert.equal((await herramienta(diego.auth, 'mi_bandeja')).datos.anuncios_sin_leer, undefined);
+  const todos = (await herramienta(favio.auth, 'ver_anuncios')).datos.anuncios;
+  assert.deepEqual(todos.map((a) => [a.texto, a.leido_por]), [['Feriado el lunes', ['Diego']], ['Entrevistas el martes', ['Favio']]]);
+  assert.deepEqual((await herramienta(favio.auth, 'ver_anuncios', { area: 'rrhh' })).datos.anuncios.map((a) => a.texto), ['Entrevistas el martes']);
+  assert.equal(rrhh.nombre, 'RRHH');
+});
+
 test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PKCE, renovación y revocación', async (t) => {
   const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');
