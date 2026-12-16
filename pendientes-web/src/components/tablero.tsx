@@ -748,11 +748,12 @@ export function Tablero({
     [perfiles, organizacionesPorId]
   )
   const personasDelFiltro = useMemo(() => personasDe(organizacionesFiltradas), [personasDe, organizacionesFiltradas])
-  // Una persona sigue elegida si está en alguna de las áreas que se ven o tiene algo de ellas a su cargo.
+  // Las personas de las áreas que se ven: las que están en alguna o tienen algo de ellas a su cargo. Un área sin nadie
+  // no tiene personas; "Sin área" las tiene a todas.
   const estaEnArea = useCallback(
     (perfilId: string, areaId: string | null) => {
       const area = areaId && areaId !== SIN_AREA ? areasPorId.get(areaId) : undefined
-      if (!area || area.miembros.length === 0 || area.miembros.includes(perfilId)) return true
+      if (!area || area.miembros.includes(perfilId)) return true
       return tarjetas.some((tarjeta) => tarjeta.perfil_id === perfilId && tarjeta.area_id === area.id)
     },
     [areasPorId, tarjetas]
@@ -2120,14 +2121,10 @@ export function Tablero({
                   <Layers /> Todos
                 </Filtro>
                 {[
-                  // Viendo un área: sus personas, y quien tenga algo de ella aunque no esté.
+                  // Viendo una o varias áreas: sus personas, y quien tenga algo de ellas aunque no esté.
                   ...personasDelFiltro.filter(
                     (perfil) =>
-                      !areaDelFiltro ||
-                      areaDelFiltro.miembros.length === 0 ||
-                      areaDelFiltro.miembros.includes(perfil.id) ||
-                      asignadosEnAlcance.has(perfil.id) ||
-                      perfilesFiltrados.includes(perfil.id)
+                      estaEnAreas(perfil.id, areasFiltradas) || asignadosEnAlcance.has(perfil.id) || perfilesFiltrados.includes(perfil.id)
                   ),
                   null,
                 ].map((perfil) => {
