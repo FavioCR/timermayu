@@ -193,7 +193,7 @@ export function ProyectosDialog({
     }
   }
 
-  const cambiarOrganizacion = (organizacion: Organizacion, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida">>) =>
+  const cambiarOrganizacion = (organizacion: Organizacion, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "solo_involucrados">>) =>
     intentar(async () => {
       const nueva = await api.organizaciones.actualizar(credenciales, organizacion.id, cambios)
       onCatalogo((actual) => conOrganizacion(actual, nueva))
@@ -317,8 +317,9 @@ export function ProyectosDialog({
                       <p className="flex items-center gap-1 text-xs text-muted-foreground [&_svg]:size-3">
                         {organizacion ? (
                           <>
-                            {organizacion.compartida ? <Users /> : <Lock />}
-                            {organizacion.compartida ? "Compartida" : "Privada"} · {deQuien(organizacion)} · {plural(total, "pendiente", "pendientes")}
+                            {!organizacion.compartida ? <Lock /> : organizacion.solo_involucrados ? <UsersRound /> : <Users />}
+                            {!organizacion.compartida ? "Privada" : organizacion.solo_involucrados ? "Solo sus involucrados" : "Compartida"} ·{" "}
+                            {deQuien(organizacion)} · {plural(total, "pendiente", "pendientes")}
                           </>
                         ) : (
                           <>Proyectos sueltos · los ve todo el equipo</>
@@ -371,6 +372,21 @@ export function ProyectosDialog({
                               ) : (
                                 <>
                                   <Users /> Compartirla con el equipo
+                                </>
+                              )}
+                            </DropdownMenuItem>
+                          )}
+                          {organizacion.compartida && (organizacion.solo_involucrados || conPerfil) && (
+                            <DropdownMenuItem
+                              onSelect={() => cambiarOrganizacion(organizacion, { solo_involucrados: !organizacion.solo_involucrados })}
+                            >
+                              {organizacion.solo_involucrados ? (
+                                <>
+                                  <Users /> Que la vea todo el equipo
+                                </>
+                              ) : (
+                                <>
+                                  <UsersRound /> Que solo la vean sus involucrados
                                 </>
                               )}
                             </DropdownMenuItem>

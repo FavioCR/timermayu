@@ -34,7 +34,9 @@ export function InvolucradosMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="min-w-60">
-        <DropdownMenuLabel className="font-normal text-muted-foreground">Involucrados en {organizacion.nombre}</DropdownMenuLabel>
+        <DropdownMenuLabel className="font-normal text-muted-foreground">
+          {organizacion.solo_involucrados ? `Quiénes ven ${organizacion.nombre}` : `Involucrados en ${organizacion.nombre}`}
+        </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {perfiles.map((perfil) => (
           <DropdownMenuCheckboxItem

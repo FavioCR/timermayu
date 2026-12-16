@@ -301,23 +301,30 @@ const MAX_AREAS_DE_ANUNCIO = 50;
 const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en
   FROM checklists`;
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
-const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
+const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, solo_involucrados, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
 const SELECT_PROYECTO = 'SELECT id, nombre, organizacion_id, creado_en FROM proyectos';
 
-// Lo privado de una organización (sus proyectos y los pendientes de esos proyectos) solo lo ve su dueño.
-// El único parámetro es el perfil que pregunta (NULL para la cuenta del equipo, que solo ve lo compartido).
-const PROYECTOS_VISIBLES = `SELECT pr.id FROM proyectos pr LEFT JOIN organizaciones o ON o.id = pr.organizacion_id
-  WHERE pr.organizacion_id IS NULL OR o.compartida = 1 OR o.duenio_id = ?`;
+// Una organización (con sus proyectos y los pendientes de esos proyectos) la ve su dueño y, si es compartida, todo el
+// equipo; si además es «solo involucrados», solo sus involucrados. Una privada solo la ve su dueño.
+// `o` es la organización y `yo` el perfil que pregunta (NULL para la cuenta del equipo, que solo ve lo abierto a todos).
+const ORGANIZACION_VISIBLE = (o, yo) => `(${o}.duenio_id = ${yo} OR (${o}.compartida = 1 AND (${o}.solo_involucrados = 0
+  OR EXISTS (SELECT 1 FROM organizacion_miembros mv WHERE mv.organizacion_id = ${o}.id AND mv.perfil_id = ${yo}))))`;
+// Las consultas de visibilidad llevan un único parámetro, el perfil que pregunta: (SELECT ? AS yo) lo deja usarlo varias veces.
+const ORGANIZACIONES_VISIBLES = `SELECT ov.id FROM organizaciones ov CROSS JOIN (SELECT ? AS yo) qo WHERE ${ORGANIZACION_VISIBLE('ov', 'qo.yo')}`;
+const PROYECTOS_VISIBLES = `SELECT pr.id FROM proyectos pr CROSS JOIN (SELECT ? AS yo) qp LEFT JOIN organizaciones o ON o.id = pr.organizacion_id
+  WHERE pr.organizacion_id IS NULL OR ${ORGANIZACION_VISIBLE('o', 'qp.yo')}`;
 const PENDIENTE_VISIBLE = `(proyecto_id IS NULL OR proyecto_id IN (${PROYECTOS_VISIBLES}))`;
-// El historial de un pendiente se ve si se ve el pendiente. El de uno ya borrado guarda en privado_de
-// al dueño de la organización privada en la que estaba (o NULL si lo veía todo el equipo).
+// El historial de un pendiente se ve si se ve el pendiente. El de uno ya borrado guarda en privado_de la organización
+// en la que estaba si no la veía todo el equipo (o NULL si sí), y se ve si se ve esa organización. Las filas de antes
+// guardan al dueño de la organización privada, y esas solo las ve él.
 // Lleva dos parámetros, los dos el perfil que pregunta.
 // La organización y el proyecto de un pendiente (para el correo), en una consulta sobre pendientes.
 const UBICACION = `(SELECT o.nombre FROM proyectos pr JOIN organizaciones o ON o.id = pr.organizacion_id WHERE pr.id = proyecto_id) AS organizacion,
   (SELECT nombre FROM proyectos WHERE id = proyecto_id) AS proyecto`;
 const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})
-  OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR a.privado_de = ?)))`;
+  OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR EXISTS (SELECT 1 FROM (SELECT ? AS yo) qa
+    LEFT JOIN organizaciones oa ON oa.id = a.privado_de WHERE a.privado_de = qa.yo OR (oa.id IS NOT NULL AND ${ORGANIZACION_VISIBLE('oa', 'qa.yo')})))))`;
 const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
 const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, avisos_ia, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
@@ -858,6 +865,10 @@ const MIGRACIONES = [
       CREATE INDEX pendientes_por_recordar ON pendientes (recordar_en) WHERE recordar_en IS NOT NULL AND recordado_en IS NULL;
     `);
   },
+  // Organizaciones compartidas «solo involucrados»: las ven sus involucrados (y su dueño), no todo el equipo.
+  (db) => {
+    db.exec('ALTER TABLE organizaciones ADD COLUMN solo_involucrados INTEGER NOT NULL DEFAULT 0 CHECK (solo_involucrados IN (0, 1))');
+  },
 ];
 
 function json(res, status, body) {
@@ -1392,6 +1403,10 @@ export function parseOrganizacion(input, { partial = false } = {}) {
     if (typeof input.compartida !== 'boolean') throw httpError(422, 'compartida_invalida');
     changes.compartida = input.compartida;
   }
+  if ('solo_involucrados' in input) {
+    if (typeof input.solo_involucrados !== 'boolean') throw httpError(422, 'solo_involucrados_invalido');
+    changes.solo_involucrados = input.solo_involucrados;
+  }
   if ('miembros' in input) {
     const { miembros } = input;
     if (!Array.isArray(miembros) || miembros.length > MAX_MIEMBROS || miembros.some((id) => typeof id !== 'string' || id.length > 64)) {
@@ -1748,7 +1763,9 @@ function transaction(db, work) {
 const fila = (row) => (row ? { ...row } : null);
 const perfilFila = (row) => (row ? { ...row, tiene_contrasena: Boolean(row.tiene_contrasena) } : null);
 const areaFila = (row) => (row ? { ...row, usa_tipos: Boolean(row.usa_tipos), miembros: JSON.parse(row.miembros).sort() } : null);
-const organizacionFila = (row) => (row ? { ...row, compartida: Boolean(row.compartida), miembros: JSON.parse(row.miembros).sort() } : null);
+const organizacionFila = (row) => (row
+  ? { ...row, compartida: Boolean(row.compartida), solo_involucrados: Boolean(row.solo_involucrados), miembros: JSON.parse(row.miembros).sort() }
+  : null);
 const actividadFila = (row) => (row ? { ...row, datos: row.datos ? JSON.parse(row.datos) : null } : null);
 const pendienteFila = (row) => (row
   ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones),
@@ -1959,12 +1976,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   }
   const etiqueta = (id) => fila(db.prepare('SELECT id, nombre, color, creado_en FROM etiquetas WHERE id = ?').get(id));
   const perfil = (id) => perfilFila(db.prepare(`${SELECT_PERFIL} WHERE id = ?`).get(id));
-  const organizacion = (yo, id) => organizacionFila(db.prepare(`${SELECT_ORGANIZACION} WHERE id = ? AND (compartida = 1 OR duenio_id = ?)`).get(id, yo));
+  const organizacion = (yo, id) => organizacionFila(db.prepare(`${SELECT_ORGANIZACION} WHERE id = ? AND id IN (${ORGANIZACIONES_VISIBLES})`).get(id, yo));
   const proyecto = (yo, id) => fila(db.prepare(`${SELECT_PROYECTO} WHERE id = ? AND id IN (${PROYECTOS_VISIBLES})`).get(id, yo));
 
-  // Si el pendiente está en una organización privada, el id de su dueño; si no, null.
-  const privadoDe = (pendienteId) => db.prepare(`SELECT o.duenio_id FROM pendientes p JOIN proyectos pr ON pr.id = p.proyecto_id
-    JOIN organizaciones o ON o.id = pr.organizacion_id WHERE p.id = ? AND o.compartida = 0`).get(pendienteId)?.duenio_id ?? null;
+  // Si el pendiente está en una organización que no ve todo el equipo (privada o solo involucrados), su id; si no, null.
+  const privadoDe = (pendienteId) => db.prepare(`SELECT o.id FROM pendientes p JOIN proyectos pr ON pr.id = p.proyecto_id
+    JOIN organizaciones o ON o.id = pr.organizacion_id WHERE p.id = ? AND (o.compartida = 0 OR o.solo_involucrados = 1)`).get(pendienteId)?.id ?? null;
+  const veElPendiente = (perfilId, pendienteId) => Boolean(db.prepare(`SELECT 1 FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(pendienteId, perfilId));
 
   // El historial guarda nombres y no solo ids: así se sigue leyendo aunque el perfil o el proyecto ya no existan.
   const nombreDePerfil = (id) => (id ? db.prepare('SELECT nombre FROM perfiles WHERE id = ?').get(id)?.nombre ?? null : null);
@@ -1991,7 +2009,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   const normalizarNombre = (nombre) => String(nombre ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().replace(/^@/, '').toLocaleLowerCase('es');
 
   // Anota un cambio en el historial y avisa a los perfiles de `avisar`, salvo a quien lo hizo.
-  // De un pendiente privado solo se avisa a su dueño, que es el único que lo ve.
+  // De un pendiente que no ve todo el equipo solo se avisa a quien lo ve.
   // La campana avisa por tres cosas: te asignan algo, te mencionan con @ (una vez por mención; responder a tu mensaje
   // cuenta como mencionarte) o alguien más cambia un pendiente que creaste.
   function registrar(quien, item, tipo, datos = null, avisar = []) {
@@ -2005,7 +2023,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Lo que un agente hace por alguien también se le avisa a esa persona (y no al agente, que fue quien lo hizo).
     const elQueLoHizo = quien.via?.id ?? quien.perfil_id;
     for (const perfilId of new Set(quien.via ? [...avisar, quien.perfil_id] : avisar)) {
-      if (perfilId && perfilId !== elQueLoHizo && (!privado || perfilId === privado)) avisarA.run(randomUUID(), id, ahora, perfilId);
+      if (perfilId && perfilId !== elQueLoHizo && (!privado || veElPendiente(perfilId, item.id))) avisarA.run(randomUUID(), id, ahora, perfilId);
     }
   }
 
@@ -4284,12 +4302,16 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     },
 
     // Sus pendientes quedan sin asignar (ON DELETE SET NULL) y sus organizaciones compartidas pasan al equipo.
-    // Un perfil con contraseña solo se quita a sí mismo, y no mientras tenga organizaciones privadas.
+    // Un perfil con contraseña solo se quita a sí mismo, y no mientras tenga organizaciones privadas, ni mientras sea el
+    // único que ve una de solo involucrados (nadie más la vería).
     async borrarPerfil(yo, id) {
       const actual = perfil(id);
       if (!actual) return false;
       if (actual.tiene_contrasena && id !== yo) throw httpError(403, 'solo_el_mismo');
-      if (db.prepare('SELECT 1 FROM organizaciones WHERE duenio_id = ? AND compartida = 0').get(id)) throw httpError(409, 'perfil_con_privadas');
+      const unicoQueLaVe = db.prepare(`SELECT 1 FROM organizaciones o CROSS JOIN (SELECT ? AS yo) q WHERE (o.duenio_id = q.yo AND o.compartida = 0)
+        OR (o.compartida = 1 AND o.solo_involucrados = 1 AND ${ORGANIZACION_VISIBLE('o', 'q.yo')} AND (o.duenio_id IS NULL OR o.duenio_id = q.yo)
+          AND NOT EXISTS (SELECT 1 FROM organizacion_miembros m WHERE m.organizacion_id = o.id AND m.perfil_id <> q.yo))`).get(id);
+      if (unicoQueLaVe) throw httpError(409, 'perfil_con_privadas');
       if (db.prepare('SELECT 1 FROM cursos WHERE perfil_id = ?').get(id)) throw httpError(409, 'perfil_con_notas');
       // Las imágenes que le quedaron sueltas de notas ya borradas se van con él (ON DELETE CASCADE).
       const contenidos = db.prepare('SELECT sha256 FROM nota_imagenes WHERE perfil_id = ?').all(id).map((row) => row.sha256);
@@ -4301,32 +4323,53 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return true;
     },
 
-    listarOrganizaciones: (yo) => db.prepare(`${SELECT_ORGANIZACION} WHERE compartida = 1 OR duenio_id = ? ORDER BY nombre, creado_en`)
+    listarOrganizaciones: (yo) => db.prepare(`${SELECT_ORGANIZACION} WHERE id IN (${ORGANIZACIONES_VISIBLES}) ORDER BY nombre, creado_en`)
       .all(yo).map(organizacionFila),
 
-    // La cuenta del equipo crea organizaciones sin dueño, que siempre son compartidas.
-    // Si no se dicen sus involucrados, en una compartida son todos los perfiles; en una privada, solo su dueño.
-    crearOrganizacion(yo, { nombre, color, compartida = true, miembros }) {
+    // La cuenta del equipo crea organizaciones sin dueño, que siempre son compartidas y abiertas a todos.
+    // Si no se dicen sus involucrados, en una compartida son todos los perfiles; en una de solo involucrados, quien la crea;
+    // en una privada, solo su dueño. Quien crea una de solo involucrados queda siempre entre ellos.
+    crearOrganizacion(yo, { nombre, color, compartida = true, solo_involucrados: soloInvolucrados = false, miembros }) {
       const { total } = db.prepare('SELECT COUNT(*) AS total FROM organizaciones').get();
       const id = randomUUID();
       const esCompartida = yo === null || compartida;
+      if (soloInvolucrados && yo === null) throw httpError(422, 'solo_involucrados_sin_perfil');
+      const restringida = esCompartida && soloInvolucrados;
+      const involucrados = !esCompartida ? [yo]
+        : restringida ? [...new Set([yo, ...(miembros ?? [])])]
+          : (miembros ?? db.prepare('SELECT id FROM perfiles').all().map((p) => p.id));
       return transaction(db, () => {
-        sinDuplicados('organizacion_duplicada', () => db.prepare(`INSERT INTO organizaciones (id, nombre, color, duenio_id, compartida, creado_en)
-          VALUES (?, ?, ?, ?, ?, ?)`).run(id, nombre, color ?? COLORES[total % COLORES.length], yo, esCompartida ? 1 : 0, new Date().toISOString()));
-        ponerMiembros(id, !esCompartida ? [yo] : (miembros ?? db.prepare('SELECT id FROM perfiles').all().map((p) => p.id)));
+        sinDuplicados('organizacion_duplicada', () => db.prepare(`INSERT INTO organizaciones (id, nombre, color, duenio_id, compartida, solo_involucrados, creado_en)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, nombre, color ?? COLORES[total % COLORES.length], yo, esCompartida ? 1 : 0, restringida ? 1 : 0,
+          new Date().toISOString()));
+        ponerMiembros(id, involucrados);
         return organizacion(yo, id);
       });
     },
 
     // Los involucrados de una compartida los cambia cualquiera que la ve, como sus proyectos; lo demás, quien la administra.
     // Una privada solo tiene a su dueño: al volverla privada quedan solo él.
+    // Volverla de solo involucrados pide un perfil (la cuenta del equipo dejaría de verla), y quien lo hace queda entre
+    // ellos; una de solo involucrados sin dueño necesita al menos un involucrado, o nadie la vería.
     actualizarOrganizacion(yo, id, { miembros, ...changes }) {
       const org = Object.keys(changes).length ? administrable(yo, id) : organizacion(yo, id);
       if (!org) return null;
       if (changes.compartida === false && org.duenio_id === null) throw httpError(422, 'organizacion_del_equipo');
       const compartida = changes.compartida ?? org.compartida;
       if (miembros && !compartida) throw httpError(422, 'miembros_en_privada');
-      const columnas = { ...changes, ...('compartida' in changes ? { compartida: changes.compartida ? 1 : 0 } : {}) };
+      const seRestringe = changes.solo_involucrados === true && !org.solo_involucrados;
+      if (seRestringe && yo === null) throw httpError(422, 'solo_involucrados_sin_perfil');
+      if (seRestringe && compartida) {
+        const actuales = miembros ?? org.miembros;
+        if (!actuales.includes(yo)) miembros = [...actuales, yo];
+      }
+      const soloInvolucrados = changes.solo_involucrados ?? org.solo_involucrados;
+      if (compartida && soloInvolucrados && org.duenio_id === null && miembros && miembros.length === 0) throw httpError(422, 'sin_involucrados');
+      const columnas = {
+        ...changes,
+        ...('compartida' in changes ? { compartida: changes.compartida ? 1 : 0 } : {}),
+        ...('solo_involucrados' in changes ? { solo_involucrados: changes.solo_involucrados ? 1 : 0 } : {}),
+      };
       const campos = Object.keys(columnas);
       return transaction(db, () => {
         if (campos.length) {

@@ -1051,6 +1051,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           id: o.id,
           nombre: o.nombre,
           compartida: o.compartida,
+          ...(o.solo_involucrados && { solo_involucrados: true }),
           proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre })),
         })),
         proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),

@@ -205,8 +205,10 @@ export type Organizacion = {
   color: string
   duenio_id: string | null
   compartida: boolean
+  // Compartida pero solo con sus involucrados: el resto del equipo no la ve.
+  solo_involucrados: boolean
   creado_en: string
-  // Ids de sus involucrados: a quiénes se filtra y asigna dentro de ella.
+  // Ids de sus involucrados: a quiénes se filtra y asigna dentro de ella (y, si es de solo involucrados, quiénes la ven).
   miembros: string[]
 }
 
@@ -520,6 +522,8 @@ const MENSAJES: Record<string, string> = {
   solo_el_duenio: "Solo quien creó la organización puede cambiarla o borrarla.",
   miembros_invalidos: "Alguna de esas personas ya no existe. Recarga la página.",
   miembros_en_privada: "Una organización privada solo es de su dueño. Compártela para agregar personas.",
+  solo_involucrados_sin_perfil: "Entra con tu perfil para que solo la vean sus involucrados: la cuenta del equipo dejaría de verla.",
+  sin_involucrados: "Deja al menos a una persona: si no, nadie la vería.",
   proyecto_duplicado: "Ya hay un proyecto con ese nombre en esa organización.",
   proyecto_con_pendientes: "Todavía tiene pendientes: muévelos a otro proyecto o bórralos antes.",
   descripcion_invalida: "La descripción es demasiado larga.",
@@ -1051,7 +1055,7 @@ export const api = {
       pedir<{ organizaciones: Organizacion[] }>(credenciales, "GET", "/organizaciones").then((data) => data.organizaciones),
     crear: (credenciales: string, datos: { nombre: string; color: string; compartida: boolean }) =>
       pedir<{ organizacion: Organizacion }>(credenciales, "POST", "/organizaciones", datos).then((data) => data.organizacion),
-    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "miembros">>) =>
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "solo_involucrados" | "miembros">>) =>
       pedir<{ organizacion: Organizacion }>(credenciales, "PATCH", `/organizaciones/${id}`, cambios).then((data) => data.organizacion),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/organizaciones/${id}`),
   },

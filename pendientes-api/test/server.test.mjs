@@ -411,6 +411,68 @@ test('cada organización tiene sus involucrados: en una compartida los cambia cu
   assert.deepEqual((await diego.data('GET', '/organizaciones')).organizaciones.find((o) => o.id === vendeizi.id).miembros, ids(diego));
 });
 
+test('una organización de solo involucrados la ven sus involucrados y su dueño, no el resto del equipo', async (t) => {
+  const { call, data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const ids = (...perfiles) => perfiles.map((perfil) => perfil.perfil.id).sort();
+  const equipo = { call, data };
+  const ve = async (quien, id) => (await quien.data('GET', '/organizaciones')).organizaciones.some((o) => o.id === id);
+
+  // La cuenta del equipo no la crea así (dejaría de verla); quien la crea queda entre los involucrados.
+  assert.equal((await call('POST', '/organizaciones', { nombre: 'X', solo_involucrados: true })).status, 422);
+  const { organizacion: practi } = await diego.data('POST', '/organizaciones', { nombre: 'Practi', solo_involucrados: true, miembros: [favio.perfil.id] });
+  assert.deepEqual([practi.compartida, practi.solo_involucrados, practi.miembros], [true, true, ids(diego, favio)]);
+  const { proyecto: kimba } = await diego.data('POST', '/proyectos', { nombre: 'Kimba', organizacion_id: practi.id });
+  const { pendiente: secreto } = await diego.data('POST', '', { texto: 'Lanzar Kimba', proyecto_id: kimba.id, perfil_id: favio.perfil.id });
+  await diego.data('POST', `/${secreto.id}/comentarios`, { texto: '@Junior @Favio miren esto' });
+
+  // Favio la ve; Franklin y la cuenta del equipo no ven nada de ella, ni les llega aviso.
+  assert.equal(await ve(favio, practi.id), true);
+  assert.equal((await favio.data('GET', `/${secreto.id}`)).pendiente.texto, 'Lanzar Kimba');
+  for (const otro of [junior, equipo]) {
+    assert.equal(await ve(otro, practi.id), false);
+    assert.equal((await otro.data('GET', '/proyectos')).proyectos.some((p) => p.id === kimba.id), false);
+    assert.equal((await otro.call('GET', `/${secreto.id}`)).status, 404);
+    assert.equal((await otro.call('POST', '/proyectos', { nombre: 'colado', organizacion_id: practi.id })).status, 422);
+    assert.equal((await otro.data('GET', '/actividad')).actividad.some((a) => a.pendiente_id === secreto.id), false);
+  }
+  assert.equal((await favio.data('GET', '/notificaciones')).notificaciones.some((n) => n.actividad.pendiente_id === secreto.id), true);
+  assert.equal((await junior.data('GET', '/notificaciones')).notificaciones.some((n) => n.actividad.pendiente_id === secreto.id), false);
+
+  // Un involucrado suma a otro, que desde entonces la ve; al sacarlo deja de verla.
+  await favio.data('PATCH', `/organizaciones/${practi.id}`, { miembros: ids(diego, favio, junior) });
+  assert.equal(await ve(junior, practi.id), true);
+  await diego.data('PATCH', `/organizaciones/${practi.id}`, { miembros: ids(favio) });
+  assert.equal(await ve(junior, practi.id), false);
+  // Su dueño la sigue viendo aunque no esté entre los involucrados.
+  assert.equal(await ve(diego, practi.id), true);
+
+  // Lo borrado guarda en el historial la organización: lo siguen viendo solo quienes la ven.
+  await diego.data('DELETE', `/${secreto.id}`);
+  const borrado = (quien) => quien.data('GET', '/actividad').then(({ actividad }) => actividad.some((a) => a.texto_pendiente === 'Lanzar Kimba'));
+  assert.deepEqual([await borrado(diego), await borrado(favio), await borrado(junior), await borrado(equipo)], [true, true, false, false]);
+
+  // Una del equipo se vuelve de solo involucrados con un perfil, que queda entre ellos; sin involucrados no queda.
+  const { organizacion: mayugo } = await data('POST', '/organizaciones', { nombre: 'Mayugo', miembros: [favio.perfil.id] });
+  assert.equal((await call('PATCH', `/organizaciones/${mayugo.id}`, { solo_involucrados: true })).status, 422);
+  const restringida = (await diego.data('PATCH', `/organizaciones/${mayugo.id}`, { solo_involucrados: true })).organizacion;
+  assert.deepEqual([restringida.solo_involucrados, restringida.miembros], [true, ids(diego, favio)]);
+  assert.deepEqual([await ve(junior, mayugo.id), await ve(equipo, mayugo.id)], [false, false]);
+  assert.equal((await diego.call('PATCH', `/organizaciones/${mayugo.id}`, { miembros: [] })).status, 422);
+  // Y al abrirla de nuevo la ve todo el equipo.
+  assert.equal((await diego.data('PATCH', `/organizaciones/${mayugo.id}`, { solo_involucrados: false })).organizacion.solo_involucrados, false);
+  assert.deepEqual([await ve(junior, mayugo.id), await ve(equipo, mayugo.id)], [true, true]);
+
+  // Quien es el único que ve una de solo involucrados no se puede quitar: nadie más la vería.
+  const { organizacion: sola } = await favio.data('POST', '/organizaciones', { nombre: 'Sola', solo_involucrados: true });
+  assert.equal((await favio.call('DELETE', `/perfiles/${favio.perfil.id}`)).status, 409);
+  await favio.data('PATCH', `/organizaciones/${sola.id}`, { miembros: ids(favio, junior) });
+  // (En Practi es el único involucrado, pero también la ve Diego, su dueño.)
+  assert.equal((await favio.call('DELETE', `/perfiles/${favio.perfil.id}`)).status, 200);
+});
+
 test('las altas simultáneas no se pierden y lo nuevo queda arriba', async (t) => {
   const { data } = await startServer(t);
   await Promise.all(Array.from({ length: 20 }, (_, i) => data('POST', '', { texto: `Pendiente ${i}` })));
