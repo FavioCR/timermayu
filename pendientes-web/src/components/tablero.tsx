@@ -91,6 +91,7 @@ import { MarcasDeTarjeta } from "@/components/urgente"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
 import { McpDialog } from "@/components/mcp-dialog"
+import { NuevaTarjeta, type DatosNuevaTarjeta } from "@/components/nueva-tarjeta"
 import { IlustracionColumna } from "@/components/ilustraciones"
 import { InvolucradosMenu } from "@/components/involucrados-menu"
 import {
@@ -163,6 +164,7 @@ import {
   type Usuario,
 } from "@/lib/api"
 import { enlaceDePendiente, enlaceWhatsApp, unirNombres } from "@/lib/actividad"
+import { descripcionDeTexto } from "@/lib/formato"
 import { APARIENCIA_NORMAL, aplicarApariencia } from "@/lib/apariencia"
 import { coincide } from "@/lib/buscar"
 import { agrupar, conOrganizacion, conProyecto, involucrados, organizacionDe, SIN_ORGANIZACION, type Catalogo } from "@/lib/catalogo"
@@ -1174,6 +1176,64 @@ export function Tablero({
       avisarPorWhatsApp(nuevo)
     } catch (err) {
       fallar(err)
+    }
+  }
+
+  // La tarjeta en blanco de Por hacer: igual que la barra de arriba, pero con lo que se eligió en ella. Lo creado se
+  // abre en el panel lateral, para completar lo que falte.
+  // Con la IA, lo escrito es el pedido: llena lo que no se eligió, el título y la descripción.
+  async function crearEnColumna(elegido: DatosNuevaTarjeta, { conIa }: { conIa: boolean }) {
+    try {
+      let datos = elegido
+      let detalle: string | null = null
+      let etiquetasDeIa: string[] = []
+      if (conIa) {
+        const [sugerencia] = await api.ia.sugerir(credenciales, elegido.texto, elegido.proyecto_id, [], areaParaNuevos)
+        if (!sugerencia) {
+          setError("La IA no propuso nada con eso. Escribe un poco más de qué se trata, o usa Crear.")
+          return false
+        }
+        const proyecto = elegido.proyecto_id ?? sugerencia.proyecto_id
+        const personas = involucrados(perfiles, organizacionDe(catalogo, proyecto))
+        const perfil = elegido.perfil_id ?? sugerencia.perfil_id
+        datos = {
+          texto: sugerencia.texto.trim() || elegido.texto,
+          tipo: elegido.tipo ?? sugerencia.tipo,
+          proyecto_id: proyecto,
+          perfil_id: perfil && personas.some((persona) => persona.id === perfil) ? perfil : null,
+        }
+        detalle = sugerencia.detalle?.trim() || null
+        etiquetasDeIa = sugerencia.etiquetas.filter((id) => etiquetasPorId.has(id))
+      }
+      const areaDeEsta = areaParaNuevos !== undefined ? areaParaNuevos : (areaDePersona(areas, datos.perfil_id) ?? areaDePersona(areas, yoId))
+      const tiposDeEsta = tiposDelArea(areas, areaDeEsta)
+      const separado = datos.tipo ? { tipo: datos.tipo, texto: datos.texto } : separarTipo(datos.texto, tiposDeEsta)
+      const organizacion = organizacionDe(catalogo, datos.proyecto_id)
+      const delFiltro = marcaFiltrada && !marcaFiltrada.startsWith(PREFIJO_TIPO) ? [marcaFiltrada] : []
+      const nuevo = await api.crear(credenciales, {
+        texto: separado.texto,
+        proyecto_id: datos.proyecto_id,
+        ...(areaParaNuevos !== undefined && { area_id: areaParaNuevos }),
+        estado: "pendiente",
+        // Un tipo que no es del área donde queda no va: sin tipo, la IA del equipo lo elige.
+        tipo: separado.tipo && tiposDeEsta.some((tipo) => tipo.clave === separado.tipo) ? separado.tipo : undefined,
+        perfil_id: datos.perfil_id,
+        etiquetas: [...new Set([...delFiltro, ...etiquetasDeIa])],
+        revisores: organizacion && !organizacion.compartida ? [] : revisoresDelFormulario,
+        ...(detalle && { descripcion: descripcionDeTexto(detalle) }),
+      })
+      setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
+      if (nuevo.eligiendoTipo) {
+        setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
+        dejarDeElegir(nuevo.id, 65_000)
+      }
+      setError("")
+      setAbierto(nuevo.id)
+      avisarPorWhatsApp(nuevo)
+      return true
+    } catch (err) {
+      fallar(err)
+      return false
     }
   }
 
@@ -2312,6 +2372,17 @@ export function Tablero({
                           </Button>
                         </EmptyContent>
                       </Empty>
+                    )}
+                    {columna.id === "pendiente" && (
+                      <NuevaTarjeta
+                        inicial={{ proyecto_id: proyectoDelFormulario, perfil_id: responsableDelFormulario === NADIE ? null : responsableDelFormulario }}
+                        perfiles={perfiles}
+                        catalogo={catalogo}
+                        tiposPara={(perfilId) =>
+                          tiposDelArea(areas, areaParaNuevos !== undefined ? areaParaNuevos : (areaDePersona(areas, perfilId) ?? areaDePersona(areas, yoId)))
+                        }
+                        onCrear={crearEnColumna}
+                      />
                     )}
                     {cantidad === 0 && archivadosAbajo === 0 && (
                       <Empty className="m-3 w-auto gap-3 rounded-none border border-[color-mix(in_oklab,var(--tono)_22%,var(--color-border))] p-6">

@@ -1,3 +1,14 @@
+// Un texto suelto (lo que propone la IA) como descripción de un pendiente: un párrafo por línea y, debajo, sus imágenes.
+export const descripcionDeTexto = (detalle: string, imagenes: { url: string; nombre: string }[] = []) =>
+  JSON.stringify([
+    ...detalle
+      .split("\n")
+      .map((linea) => linea.trim())
+      .filter(Boolean)
+      .map((linea) => ({ type: "paragraph", content: [{ type: "text", text: linea, styles: {} }] })),
+    ...imagenes.map(({ url, nombre }) => ({ type: "image", props: { url, name: nombre, showPreview: true } })),
+  ])
+
 // El texto de un mensaje sin los signos de su Markdown (ver components/texto-con-formato), para las citas y los avisos.
 export function sinFormato(texto: string) {
   return texto

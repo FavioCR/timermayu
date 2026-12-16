@@ -28,6 +28,7 @@ import {
   type Sugerencia,
 } from "@/lib/api"
 import { traeArchivos } from "@/lib/archivos"
+import { descripcionDeTexto } from "@/lib/formato"
 import { involucrados, organizacionDe, type Catalogo } from "@/lib/catalogo"
 import { imagenParaIA } from "@/lib/comprimir-imagen"
 import { COLUMNAS, NADIE } from "@/lib/estados"
@@ -57,16 +58,8 @@ const enBase64 = (archivo: File) =>
     lector.readAsDataURL(archivo)
   })
 
-// El detalle que propone la IA queda como la descripción del pendiente: un párrafo por línea y, debajo, sus imágenes.
-const descripcionDe = (detalle: string, imagenes: { url: string; nombre: string }[] = []) =>
-  JSON.stringify([
-    ...detalle
-      .split("\n")
-      .map((linea) => linea.trim())
-      .filter(Boolean)
-      .map((linea) => ({ type: "paragraph", content: [{ type: "text", text: linea, styles: {} }] })),
-    ...imagenes.map(({ url, nombre }) => ({ type: "image", props: { url, name: nombre, showPreview: true } })),
-  ])
+// El detalle que propone la IA queda como la descripción del pendiente.
+const descripcionDe = descripcionDeTexto
 
 const imagenesDe = (event: { clipboardData: DataTransfer } | { dataTransfer: DataTransfer }) =>
   [...("clipboardData" in event ? event.clipboardData : event.dataTransfer).files].filter((archivo) => archivo.type.startsWith("image/"))
