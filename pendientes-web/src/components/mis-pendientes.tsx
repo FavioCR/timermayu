@@ -84,7 +84,7 @@ export function MisPendientes({
                             </span>
                           )}
                           <span className="block text-sm font-medium break-words">
-                            {pendiente.tipo && <InsigniaTipo tipo={pendiente.tipo} className="mr-1.5 align-[1px]" />}
+                            {pendiente.tipo && <InsigniaTipo tipo={pendiente.tipo} areaId={pendiente.area_id} className="mr-1.5 align-[1px]" />}
                             {pendiente.texto}
                           </span>
                         </span>

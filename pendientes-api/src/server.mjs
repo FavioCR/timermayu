@@ -29,6 +29,7 @@ import {
   pedirRedaccion,
   pedirTipo,
   PROVEEDORES_IA,
+  TIPOS_CONVENCIONALES,
 } from './ia.mjs';
 import { armarResumen, crearCorreo } from './correo.mjs';
 import { crearSubidas, SUBIDA_PATH } from './adjuntos.mjs';
@@ -172,8 +173,61 @@ const UNIR_DESCRIPCION_MS = 10 * 60 * 1000;
 // Escribir la descripción enseguida de crearlo ("Crear con IA" pone así sus imágenes) es parte de crearlo.
 const DESCRIBIR_AL_CREAR_MS = 2 * 60 * 1000;
 const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
-// El tipo de trabajo, como en los commits convencionales.
-export const TIPOS = ['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'style', 'chore', 'ci'];
+// Los tipos de trabajo de siempre (commits convencionales): los de un pendiente sin área.
+export const TIPOS = TIPOS_CONVENCIONALES.map((tipo) => tipo.clave);
+// Cada área tiene sus tipos (fix, feat… en Desarrollo; post, campaña… en Marketing), que se crean y borran. Las plantillas
+// los ponen de una vez. La clave es lo que se ve en la tarjeta y lo que se escribe antes del título ("post: …").
+export const PLANTILLAS_DE_TIPOS = [
+  { id: 'desarrollo', nombre: 'Desarrollo', tipos: TIPOS_CONVENCIONALES },
+  {
+    id: 'marketing',
+    nombre: 'Marketing',
+    tipos: [
+      { clave: 'post', descripcion: 'Publicación en redes', color: '#DB2777' },
+      { clave: 'campaña', descripcion: 'Campaña', color: '#7C3AED' },
+      { clave: 'diseño', descripcion: 'Pieza gráfica', color: '#EA580C' },
+      { clave: 'video', descripcion: 'Video o reel', color: '#DC2626' },
+      { clave: 'copy', descripcion: 'Textos', color: '#2563EB' },
+      { clave: 'email', descripcion: 'Correo o newsletter', color: '#0891B2' },
+      { clave: 'ads', descripcion: 'Publicidad pagada', color: '#CA8A04' },
+      { clave: 'evento', descripcion: 'Evento o activación', color: '#059669' },
+      { clave: 'métricas', descripcion: 'Reportes y métricas', color: '#64748B' },
+    ],
+  },
+  {
+    id: 'operaciones',
+    nombre: 'Operaciones',
+    tipos: [
+      { clave: 'compra', descripcion: 'Compra o pedido', color: '#059669' },
+      { clave: 'proveedor', descripcion: 'Proveedores', color: '#7C3AED' },
+      { clave: 'logística', descripcion: 'Envíos y entregas', color: '#2563EB' },
+      { clave: 'inventario', descripcion: 'Stock e inventario', color: '#CA8A04' },
+      { clave: 'soporte', descripcion: 'Atención a clientes', color: '#DB2777' },
+      { clave: 'incidencia', descripcion: 'Algo que falló', color: '#DC2626' },
+      { clave: 'trámite', descripcion: 'Trámites y documentos', color: '#0891B2' },
+      { clave: 'pago', descripcion: 'Pagos y cobros', color: '#EA580C' },
+      { clave: 'proceso', descripcion: 'Mejorar un proceso', color: '#64748B' },
+    ],
+  },
+  {
+    id: 'rrhh',
+    nombre: 'RRHH',
+    tipos: [
+      { clave: 'selección', descripcion: 'Buscar y contratar', color: '#2563EB' },
+      { clave: 'ingreso', descripcion: 'Bienvenida de alguien nuevo', color: '#059669' },
+      { clave: 'nómina', descripcion: 'Sueldos y pagos', color: '#CA8A04' },
+      { clave: 'capacitación', descripcion: 'Formación', color: '#7C3AED' },
+      { clave: 'evaluación', descripcion: 'Desempeño', color: '#EA580C' },
+      { clave: 'bienestar', descripcion: 'Clima y bienestar', color: '#DB2777' },
+      { clave: 'trámite', descripcion: 'Contratos y documentos', color: '#0891B2' },
+      { clave: 'salida', descripcion: 'Alguien que se va', color: '#64748B' },
+    ],
+  },
+];
+const MAX_CLAVE_TIPO = 20;
+const MAX_DESCRIPCION_TIPO = 80;
+const MAX_TIPOS_POR_AREA = 40;
+const sinTildes = (texto) => texto.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const COLORES = ['#2563EB', '#DB2777', '#059669', '#7C3AED', '#EA580C', '#0891B2', '#CA8A04', '#DC2626'];
 const PERFILES_INICIALES = ['Favio', 'Diego', 'Junior'];
 const UUID = '([0-9a-f-]{36})';
@@ -235,6 +289,8 @@ const ETIQUETA_PATH = new RegExp(`^/api/pendientes/etiquetas/${UUID}$`);
 const MEMORIA_PATH = '/api/pendientes/memoria';
 const AREAS_PATH = '/api/pendientes/areas';
 const AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}$`);
+const TIPOS_DE_AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}/tipos$`);
+const TIPO_DE_AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}/tipos/${UUID}$`);
 const ANUNCIOS_PATH = '/api/pendientes/anuncios';
 const ANUNCIOS_LEIDOS_PATH = '/api/pendientes/anuncios/leidos';
 const ANUNCIO_PATH = new RegExp(`^/api/pendientes/anuncios/${UUID}$`);
@@ -275,7 +331,7 @@ const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, 
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
-  PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH];
+  PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, TIPOS_DE_AREA_PATH, TIPO_DE_AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -294,8 +350,10 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tip
   (SELECT json_group_array(rv.perfil_id ORDER BY rv.rowid) FROM pendiente_revisores rv WHERE rv.pendiente_id = pendientes.id) AS revisores,
   (SELECT COUNT(*) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id AND ob.estado = 'abierta') AS num_observaciones,
   (SELECT MAX(ob.actualizado_en) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id) AS observaciones_en`;
-const SELECT_AREA = `SELECT id, nombre, color, usa_tipos, creado_en,
-  (SELECT json_group_array(perfil_id) FROM area_miembros m WHERE m.area_id = areas.id) AS miembros FROM areas`;
+const SELECT_AREA = `SELECT id, nombre, color, creado_en,
+  (SELECT json_group_array(perfil_id) FROM area_miembros m WHERE m.area_id = areas.id) AS miembros,
+  (SELECT json_group_array(json_object('id', t.id, 'clave', t.clave, 'descripcion', t.descripcion, 'color', t.color))
+    FROM (SELECT * FROM tipos_de_area WHERE area_id = areas.id ORDER BY posicion, creado_en) t) AS tipos FROM areas`;
 const SELECT_ANUNCIO = 'SELECT id, texto, area_id, areas, perfil_id, autor, via, fijado, creado_en, editado_en FROM anuncios';
 const MAX_AREAS_DE_ANUNCIO = 50;
 const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en
@@ -869,6 +927,28 @@ const MIGRACIONES = [
   (db) => {
     db.exec('ALTER TABLE organizaciones ADD COLUMN solo_involucrados INTEGER NOT NULL DEFAULT 0 CHECK (solo_involucrados IN (0, 1))');
   },
+  // Los tipos de cada área. Las que usaban tipos se quedan con los de siempre (Desarrollo); las que se llaman como una
+  // plantilla (Marketing, Operaciones, RRHH), con los de ella.
+  (db) => {
+    db.exec(`
+      CREATE TABLE tipos_de_area (
+        id TEXT PRIMARY KEY,
+        area_id TEXT NOT NULL REFERENCES areas(id) ON DELETE CASCADE,
+        clave TEXT NOT NULL,
+        descripcion TEXT,
+        color TEXT NOT NULL,
+        posicion INTEGER NOT NULL,
+        creado_en TEXT NOT NULL,
+        UNIQUE (area_id, clave)
+      );
+    `);
+    const ahora = new Date().toISOString();
+    const insertar = db.prepare('INSERT INTO tipos_de_area (id, area_id, clave, descripcion, color, posicion, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const { id, nombre, usa_tipos: usaTipos } of db.prepare('SELECT id, nombre, usa_tipos FROM areas').all()) {
+      const plantilla = usaTipos ? PLANTILLAS_DE_TIPOS[0] : PLANTILLAS_DE_TIPOS.find((p) => sinTildes(p.nombre) === sinTildes(nombre));
+      plantilla?.tipos.forEach((tipo, i) => insertar.run(randomUUID(), id, tipo.clave, tipo.descripcion, tipo.color, i, ahora));
+    }
+  },
 ];
 
 function json(res, status, body) {
@@ -1197,8 +1277,9 @@ export function parsePendiente(input, { partial = false } = {}) {
   }
   if ('perfil_id' in input) changes.perfil_id = idOpcional(input, 'perfil_id', 'perfil_invalido');
   if ('tipo' in input) {
-    if (input.tipo !== null && !TIPOS.includes(input.tipo)) throw httpError(422, 'tipo_invalido');
-    changes.tipo = input.tipo;
+    // Que sea de los del área del pendiente se mira al guardarlo.
+    if (input.tipo !== null && (typeof input.tipo !== 'string' || !input.tipo.trim() || input.tipo.length > MAX_CLAVE_TIPO)) throw httpError(422, 'tipo_invalido');
+    changes.tipo = input.tipo === null ? null : input.tipo.trim().toLocaleLowerCase('es');
   }
   if ('etiquetas' in input) {
     const { etiquetas } = input;
@@ -1431,9 +1512,11 @@ export function parseAgregadoAMemoria(input) {
   return { agregar: input.agregar.trim() };
 }
 
-// Un área: nombre, color, quiénes están (ids de perfiles) y si sus pendientes llevan tipo de commit (feat, fix…).
+// Un área: nombre, color y quiénes están (ids de perfiles). Al crearla, `plantilla` le pone sus tipos (ver
+// PLANTILLAS_DE_TIPOS); usa_tipos, de antes, le pone los de Desarrollo (true) o se los quita todos (false).
 export function parseArea(input, { partial = false } = {}) {
   const changes = {};
+  if (!partial && input.plantilla != null) changes.plantilla = plantillaValida(input.plantilla);
   if (!partial || 'nombre' in input) changes.nombre = nombreValido(input.nombre, MAX_NOMBRE, 'nombre_invalido');
   if ('color' in input) changes.color = colorValido(input.color);
   if ('usa_tipos' in input) {
@@ -1447,6 +1530,31 @@ export function parseArea(input, { partial = false } = {}) {
     }
     changes.miembros = [...new Set(miembros)];
   }
+  return changes;
+}
+
+function plantillaValida(id) {
+  if (!PLANTILLAS_DE_TIPOS.some((plantilla) => plantilla.id === id)) throw httpError(422, 'plantilla_invalida');
+  return id;
+}
+
+// Un tipo de un área: su clave (corta, sin espacios: "fix", "post"), qué es y su color. O, para agregar varios de una
+// vez, { plantilla }.
+export function parseTipoDeArea(input, { partial = false } = {}) {
+  if (!partial && input.plantilla !== undefined) return { plantilla: plantillaValida(input.plantilla) };
+  const changes = {};
+  if (!partial || 'clave' in input) {
+    const clave = typeof input.clave === 'string' ? input.clave.trim().replace(/:$/, '').toLocaleLowerCase('es') : '';
+    if (!clave || clave.length > MAX_CLAVE_TIPO || !/^[\p{L}\p{N}_-]+$/u.test(clave)) throw httpError(422, 'clave_de_tipo_invalida');
+    changes.clave = clave;
+  }
+  if ('descripcion' in input) {
+    if (input.descripcion !== null && (typeof input.descripcion !== 'string' || input.descripcion.length > MAX_DESCRIPCION_TIPO)) {
+      throw httpError(422, 'descripcion_invalida');
+    }
+    changes.descripcion = input.descripcion?.trim() || null;
+  }
+  if ('color' in input) changes.color = colorValido(input.color);
   return changes;
 }
 
@@ -1635,7 +1743,13 @@ export function parseSugerencia(input) {
   });
   if (total > MAX_BYTES_IMAGENES_IA) throw httpError(413, 'imagenes_ia_muy_grandes');
   if ((!texto && imagenes.length === 0) || texto.length > MAX_TEXTO_IA) throw httpError(422, 'texto_ia_invalido');
-  return { texto, imagenes, proyecto_id: 'proyecto_id' in input ? idOpcional(input, 'proyecto_id', 'proyecto_invalido') : null };
+  return {
+    texto,
+    imagenes,
+    proyecto_id: 'proyecto_id' in input ? idOpcional(input, 'proyecto_id', 'proyecto_invalido') : null,
+    // El área donde se van a crear (null: sin área), si ya se sabe: la IA usa sus tipos. Si no, la de cada responsable.
+    ...('area_id' in input && { area_id: idOpcional(input, 'area_id', 'area_invalida') }),
+  };
 }
 
 // En el chat o la descripción de un pendiente (pendiente_id), o en una nota (nota_id). Con `seleccion`, el texto es lo
@@ -1762,7 +1876,12 @@ function transaction(db, work) {
 // node:sqlite devuelve objetos sin prototipo; se copian para que se comporten como objetos normales.
 const fila = (row) => (row ? { ...row } : null);
 const perfilFila = (row) => (row ? { ...row, tiene_contrasena: Boolean(row.tiene_contrasena) } : null);
-const areaFila = (row) => (row ? { ...row, usa_tipos: Boolean(row.usa_tipos), miembros: JSON.parse(row.miembros).sort() } : null);
+// usa_tipos, de antes: si tiene algún tipo.
+const areaFila = (row) => {
+  if (!row) return null;
+  const tipos = JSON.parse(row.tipos);
+  return { ...row, miembros: JSON.parse(row.miembros).sort(), tipos, usa_tipos: tipos.length > 0 };
+};
 const organizacionFila = (row) => (row
   ? { ...row, compartida: Boolean(row.compartida), solo_involucrados: Boolean(row.solo_involucrados), miembros: JSON.parse(row.miembros).sort() }
   : null);
@@ -2157,6 +2276,27 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   function verificarArea(areaId) {
     if (areaId && !area(areaId)) throw httpError(422, 'area_invalida');
   }
+  // Los tipos que puede llevar un pendiente de esa área; sin área, los de siempre.
+  const tiposDeArea = (areaId) => (areaId
+    ? db.prepare('SELECT clave, descripcion, color FROM tipos_de_area WHERE area_id = ? ORDER BY posicion, creado_en').all(areaId)
+    : TIPOS_CONVENCIONALES);
+  const tipoDeArea = (areaId, tipo) => tipo == null || tiposDeArea(areaId).some((t) => t.clave === tipo);
+  function verificarTipo(areaId, tipo) {
+    if (!tipoDeArea(areaId, tipo)) throw httpError(422, 'tipo_invalido');
+  }
+  // Le agrega a un área los tipos de una plantilla que todavía no tiene.
+  function ponerPlantilla(areaId, plantillaId) {
+    const plantilla = PLANTILLAS_DE_TIPOS.find((p) => p.id === plantillaId);
+    const ya = new Set(tiposDeArea(areaId).map((t) => t.clave));
+    let posicion = db.prepare('SELECT COALESCE(MAX(posicion) + 1, 0) AS siguiente FROM tipos_de_area WHERE area_id = ?').get(areaId).siguiente;
+    const ahora = new Date().toISOString();
+    for (const tipo of plantilla.tipos) {
+      if (ya.has(tipo.clave) || ya.size >= MAX_TIPOS_POR_AREA) continue;
+      db.prepare('INSERT INTO tipos_de_area (id, area_id, clave, descripcion, color, posicion, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), areaId, tipo.clave, tipo.descripcion, tipo.color, posicion++, ahora);
+      ya.add(tipo.clave);
+    }
+  }
   // El área (la primera por nombre) de una persona, o null si no está en ninguna.
   const areaDePerfil = (perfilId) => (perfilId
     ? db.prepare('SELECT a.id FROM area_miembros m JOIN areas a ON a.id = m.area_id WHERE m.perfil_id = ? ORDER BY a.nombre LIMIT 1').get(perfilId)?.id ?? null
@@ -2516,6 +2656,17 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Crea el pendiente de hoy (`fecha`, que es el `dia` de la semana) de cada checklist activo al que le toca y todavía
     // no lo tiene, a nombre de quien hizo el checklist: va a su responsable, con sus casillas, la etiqueta «schedule»,
     // y su área, proyecto y revisores. Devuelve los ids creados.
+    // Al ponerle, cambiarle o quitarle la hora a un checklist, su pendiente de hoy (si no está en Hecho) la toma: suena a la
+    // nueva hora si todavía no pasó; sin hora, deja de sonar (lo que ya sonó queda). Devuelve si cambió algo.
+    horaDeHoy(id, { fecha, zona, ahora = Date.now() }) {
+      const lista = db.prepare('SELECT hora FROM checklists WHERE id = ?').get(id);
+      if (!lista) return false;
+      const suena = lista.hora ? instanteEnZona(fecha, lista.hora, zona) : null;
+      if (suena && Date.parse(suena) <= ahora) return false;
+      return db.prepare(`UPDATE pendientes SET recordar_en = ?, recordado_en = NULL WHERE checklist_id = ? AND fecha = ? AND estado != 'hecho'
+        AND (recordar_en IS NOT ? AND (recordado_en IS NULL OR ? IS NOT NULL))`).run(suena, id, fecha, suena, suena).changes > 0;
+    },
+
     // Con `hora`, el pendiente le suena a su responsable a esa hora (`zona`), si todavía no pasó.
     generarChecklists({ fecha, dia, zona, ahora = Date.now() }) {
       const tocan = db.prepare(`${SELECT_CHECKLIST} WHERE activo = 1 AND instr(dias, ?) > 0
@@ -2573,8 +2724,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     // Lo que suena a su hora. Un urgente sin cumplir (que no está en Hecho), cada hora desde que se marcó, si `enHorario`;
     // un recordatorio, una vez, cuando llega su hora. Le suena a su responsable; si no tiene, a las personas de su área
-    // y, si tampoco, a quien lo marcó o lo creó. De un urgente queda sin leer solo el último aviso. Devuelve los ids.
-    avisarConHora({ ahora = Date.now(), enHorario = true } = {}) {
+    // y, si tampoco, a quien lo marcó o lo creó. De un urgente queda sin leer solo el último aviso. El pendiente de hoy
+    // (`fecha`) de un checklist con hora que sigue sin completarse después de sonar, como un urgente: cada hora, en horario,
+    // hasta que pase a Hecho (urgente_avisado_en guarda el último aviso de cada hora de los dos). Devuelve los ids.
+    avisarConHora({ ahora = Date.now(), enHorario = true, fecha = null } = {}) {
       const iso = new Date(ahora).toISOString();
       const avisados = [];
       const aQuien = (item, otro) => {
@@ -2600,6 +2753,24 @@ function createRepo(db, dataDir, graciaImagenesMs) {
               marcado_en: item.urgente_en,
               responsable: nombreDePerfil(item.perfil_id),
             }, aQuien(item, item.urgente_por));
+            db.prepare('UPDATE pendientes SET urgente_avisado_en = ? WHERE id = ?').run(iso, id);
+            avisados.push(id);
+          }
+          const checklistsSinTerminar = fecha ? db.prepare(`SELECT id FROM pendientes WHERE checklist_id IS NOT NULL AND fecha = ?
+            AND estado != 'hecho' AND urgente_en IS NULL AND incumplido_en IS NULL AND recordado_en IS NOT NULL
+            AND COALESCE(urgente_avisado_en, recordado_en) <= ?`).all(fecha, new Date(ahora - HORA_MS).toISOString()) : [];
+          for (const { id } of checklistsSinTerminar) {
+            const item = deId(id);
+            db.prepare(`UPDATE notificaciones SET leida_en = ? WHERE leida_en IS NULL AND actividad_id IN
+              (SELECT id FROM actividad WHERE pendiente_id = ? AND tipo = 'checklist_sin_terminar')`).run(iso, id);
+            const hechas = item.casillas.filter((casilla) => casilla.hecho_en).length;
+            registrar({ perfil_id: null, nombre: 'Checklist diario' }, item, 'checklist_sin_terminar', {
+              horas: Math.max(1, Math.floor((ahora - Date.parse(item.recordar_en ?? item.recordado_en)) / HORA_MS)),
+              hechas,
+              total: item.casillas.length,
+              faltan: item.casillas.filter((casilla) => !casilla.hecho_en).map((casilla) => casilla.texto),
+              responsable: nombreDePerfil(item.perfil_id),
+            }, aQuien(item));
             db.prepare('UPDATE pendientes SET urgente_avisado_en = ? WHERE id = ?').run(iso, id);
             avisados.push(id);
           }
@@ -2662,21 +2833,27 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     // Áreas: las ve y las cambia cualquiera, como las etiquetas.
     listarAreas: () => db.prepare(`${SELECT_AREA} ORDER BY nombre, creado_en`).all().map(areaFila),
-    crearArea({ nombre, color, usa_tipos: usaTipos = false, miembros = [] }) {
+    plantillasDeTipos: () => PLANTILLAS_DE_TIPOS,
+    // Sin plantilla, la que se llama como ella (Marketing, Operaciones…), si hay.
+    crearArea({ nombre, color, usa_tipos: usaTipos, plantilla, miembros = [] }) {
       const { total } = db.prepare('SELECT COUNT(*) AS total FROM areas').get();
       const id = randomUUID();
       return transaction(db, () => {
-        sinDuplicados('area_duplicada', () => db.prepare('INSERT INTO areas (id, nombre, color, usa_tipos, creado_en) VALUES (?, ?, ?, ?, ?)')
-          .run(id, nombre, color ?? COLORES[total % COLORES.length], usaTipos ? 1 : 0, new Date().toISOString()));
+        sinDuplicados('area_duplicada', () => db.prepare('INSERT INTO areas (id, nombre, color, creado_en) VALUES (?, ?, ?, ?)')
+          .run(id, nombre, color ?? COLORES[total % COLORES.length], new Date().toISOString()));
         ponerMiembrosDeArea(id, miembros);
+        const deNombre = usaTipos === false ? null : PLANTILLAS_DE_TIPOS.find((p) => sinTildes(p.nombre) === sinTildes(nombre))?.id;
+        const suPlantilla = plantilla ?? (usaTipos ? 'desarrollo' : deNombre);
+        if (suPlantilla) ponerPlantilla(id, suPlantilla);
         return area(id);
       });
     },
-    actualizarArea(id, { miembros, ...changes }) {
+    actualizarArea(id, { miembros, usa_tipos: usaTipos, ...columnas }) {
       if (!area(id)) return null;
-      const columnas = { ...changes, ...('usa_tipos' in changes ? { usa_tipos: changes.usa_tipos ? 1 : 0 } : {}) };
       const campos = Object.keys(columnas);
       return transaction(db, () => {
+        if (usaTipos === true && !tiposDeArea(id).length) ponerPlantilla(id, 'desarrollo');
+        if (usaTipos === false) this.borrarTiposDeArea(id);
         if (campos.length) {
           sinDuplicados('area_duplicada', () => db.prepare(`UPDATE areas SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`)
             .run(...campos.map((campo) => columnas[campo]), id));
@@ -2701,8 +2878,54 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         return true;
       });
     },
-    // Si los pendientes de esa área llevan tipo de commit. Sin área, como siempre: sí.
-    usaTipos: (areaId) => !areaId || Boolean(area(areaId)?.usa_tipos),
+    // Si los pendientes de esa área llevan tipo: si tiene alguno. Sin área, como siempre: sí.
+    usaTipos: (areaId) => tiposDeArea(areaId).length > 0,
+    tiposDeArea,
+
+    // Tipos de un área: los crea, cambia y borra cualquiera, como las áreas. Cambiar la clave la cambia en sus
+    // pendientes; borrarlo se lo quita a ellos.
+    crearTipoDeArea(areaId, cambios) {
+      if (!area(areaId)) return null;
+      return transaction(db, () => {
+        if (cambios.plantilla) {
+          ponerPlantilla(areaId, cambios.plantilla);
+          return area(areaId);
+        }
+        const { total, siguiente } = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(posicion) + 1, 0) AS siguiente FROM tipos_de_area WHERE area_id = ?').get(areaId);
+        if (total >= MAX_TIPOS_POR_AREA) throw httpError(422, 'demasiados_tipos');
+        sinDuplicados('tipo_duplicado', () => db.prepare('INSERT INTO tipos_de_area (id, area_id, clave, descripcion, color, posicion, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(randomUUID(), areaId, cambios.clave, cambios.descripcion ?? null, cambios.color ?? COLORES[total % COLORES.length], siguiente, new Date().toISOString()));
+        return area(areaId);
+      });
+    },
+    actualizarTipoDeArea(areaId, tipoId, cambios) {
+      const antes = db.prepare('SELECT clave FROM tipos_de_area WHERE id = ? AND area_id = ?').get(tipoId, areaId);
+      if (!antes) return null;
+      return transaction(db, () => {
+        const campos = Object.keys(cambios);
+        if (campos.length) {
+          sinDuplicados('tipo_duplicado', () => db.prepare(`UPDATE tipos_de_area SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`)
+            .run(...campos.map((campo) => cambios[campo]), tipoId));
+        }
+        if (cambios.clave && cambios.clave !== antes.clave) {
+          db.prepare('UPDATE pendientes SET tipo = ? WHERE area_id = ? AND tipo = ?').run(cambios.clave, areaId, antes.clave);
+        }
+        return area(areaId);
+      });
+    },
+    borrarTipoDeArea(areaId, tipoId) {
+      const tipo = db.prepare('SELECT clave FROM tipos_de_area WHERE id = ? AND area_id = ?').get(tipoId, areaId);
+      if (!tipo) return null;
+      return transaction(db, () => {
+        db.prepare('DELETE FROM tipos_de_area WHERE id = ?').run(tipoId);
+        db.prepare('UPDATE pendientes SET tipo = NULL WHERE area_id = ? AND tipo = ?').run(areaId, tipo.clave);
+        return area(areaId);
+      });
+    },
+    borrarTiposDeArea(areaId) {
+      db.prepare('DELETE FROM tipos_de_area WHERE area_id = ?').run(areaId);
+      db.prepare('UPDATE pendientes SET tipo = NULL WHERE area_id = ?').run(areaId);
+    },
 
     // Los fijados y los últimos anuncios, de lo más nuevo a lo más viejo, con los fijados primero.
     listarAnuncios: (yo) => db.prepare(`${SELECT_ANUNCIO} WHERE fijado = 1
@@ -2954,8 +3177,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Le pasa el texto (y las imágenes, si vienen) a la IA con los nombres de las personas y de los proyectos que ve
     // quien pregunta (sin correos ni teléfonos) y devuelve los pendientes que propone, sin crear nada: el tablero los
     // muestra para revisarlos.
-    async sugerirPendientes(yo, { texto, imagenes = [], proyecto_id: proyectoId }, bases) {
+    async sugerirPendientes(yo, { texto, imagenes = [], proyecto_id: proyectoId, area_id: areaFija }, bases) {
       verificarProyecto(yo, proyectoId);
+      verificarArea(areaFija);
       const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
       if (!proveedor) throw httpError(422, 'ia_no_configurada');
       if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
@@ -2964,7 +3188,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         .map(({ id }) => ({ id, etiqueta: etiquetaDeProyecto(id) }))
         .sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'));
       const etiquetas = this.listarEtiquetas();
+      // Los tipos: los del área donde se van a crear o, si no se sabe, los de cada área (cada uno con el de su responsable).
+      const areas = this.listarAreas();
+      const porClave = new Map(areas.flatMap((a) => a.tipos).map((t) => [t.clave, t]));
+      const tipos = areaFija !== undefined ? tiposDeArea(areaFija) : areas.length ? [...porClave.values()] : TIPOS_CONVENCIONALES;
       const sistema = instruccionesIA({
+        tipos,
+        tiposPorArea: areaFija === undefined && areas.length > 1 ? areas.map((a) => ({ area: a.nombre, tipos: a.tipos })) : null,
         personas: personas.map((p) => p.nombre),
         proyectos: proyectos.map((p) => p.etiqueta),
         etiquetas: etiquetas.map((e) => e.nombre),
@@ -2981,6 +3211,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         sistema,
         texto: texto || 'Saca los pendientes de las imágenes.',
         imagenes,
+        tipos,
       });
       // La IA contesta con nombres: se pasan a ids. Un proyecto vale con su etiqueta completa o, si no se repite, solo con su nombre.
       const normal = (valor) => valor.trim().replace(/^@/, '').toLocaleLowerCase('es');
@@ -2997,16 +3228,20 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         .filter((numero) => numero >= 1 && numero <= imagenes.length)
         .map((numero) => numero - 1);
       const lista = sugerencias.slice(0, MAX_SUGERENCIAS);
-      return lista.map((sugerencia) => ({
+      return lista.map((sugerencia) => {
+        const perfilId = perfilDe(sugerencia.responsable);
+        const suArea = areaFija !== undefined ? areaFija : areaDePerfil(perfilId) ?? areaDePerfil(yo);
+        return {
         texto: sugerencia.titulo.slice(0, MAX_TEXTO),
         detalle: sugerencia.detalle,
-        perfil_id: perfilDe(sugerencia.responsable),
+        perfil_id: perfilId,
         proyecto_id: proyectoDe(sugerencia.proyecto) ?? proyectoId,
-        tipo: sugerencia.tipo,
+        tipo: tipoDeArea(suArea, sugerencia.tipo) ? sugerencia.tipo : null,
         etiquetas: [...new Set(sugerencia.etiquetas.map((nombre) => etiquetas.find((e) => normal(e.nombre) === normal(nombre))?.id).filter(Boolean))],
         estado: sugerencia.estado,
         imagenes: deLaTarea(sugerencia.imagenes, lista.length === 1),
-      }));
+        };
+      });
     },
 
     // Redacta mejor un borrador para el chat o la descripción de un pendiente que ve quien pregunta. Viajan el borrador,
@@ -3074,13 +3309,16 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
         clave: claves[proveedor],
         base: bases[proveedor],
-        sistema: instruccionesTipo({ extra: instrucciones }),
+        sistema: instruccionesTipo({ extra: instrucciones, tipos: tiposDeArea(item.area_id) }),
         texto: [`Pendiente: ${item.texto}`, ...(proyecto ? [`Proyecto: ${proyecto}`] : [])].join('\n'),
+        tipos: tiposDeArea(item.area_id),
       });
       if (!tipo) return null;
       return transaction(db, () => {
+        // Si mientras tanto pasó a otra área, ese tipo puede no ser de ella.
         const puesto = db.prepare(`UPDATE pendientes SET tipo = ? WHERE id = ? AND tipo IS NULL
-          AND NOT EXISTS (SELECT 1 FROM actividad WHERE pendiente_id = ? AND tipo = 'tipo')`).run(tipo, id, id).changes > 0;
+          AND (area_id IS NULL OR EXISTS (SELECT 1 FROM tipos_de_area t WHERE t.area_id = pendientes.area_id AND t.clave = ?))
+          AND NOT EXISTS (SELECT 1 FROM actividad WHERE pendiente_id = ? AND tipo = 'tipo')`).run(tipo, id, tipo, id).changes > 0;
         if (!puesto) return null;
         const despues = db.prepare('SELECT id, texto FROM pendientes WHERE id = ?').get(id);
         registrar({ perfil_id: null, nombre: 'IA' }, despues, 'tipo', { de: null, a: tipo, ia: true });
@@ -3453,6 +3691,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       verificarArea(changes.area_id);
       // Sin área dicha, la de quien lo va a hacer o, si no tiene responsable (o él no está en ninguna), la de quien lo crea.
       const areaId = 'area_id' in changes ? changes.area_id : areaDePerfil(changes.perfil_id) ?? areaDePerfil(yo);
+      verificarTipo(areaId, changes.tipo);
       const now = new Date().toISOString();
       const id = randomUUID();
       return transaction(db, () => {
@@ -3502,6 +3741,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       verificarProyecto(yo, changes.proyecto_id);
       if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
       verificarArea(changes.area_id);
+      const areaDespues = 'area_id' in changes ? changes.area_id : antes.area_id;
+      if ('tipo' in changes) verificarTipo(areaDespues, changes.tipo);
+      // Al pasar a otra área, un tipo que ella no tiene se cae.
+      else if (areaDespues !== antes.area_id && !tipoDeArea(areaDespues, antes.tipo)) changes = { ...changes, tipo: null };
       const now = new Date().toISOString();
       const { etiquetas, revisores, urgente, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
@@ -4512,7 +4755,11 @@ export function createApp(options = {}) {
   const horarioUrgentes = { ...HORARIO_URGENTES, ...options.horarioUrgentes };
   function avisarConHora(ahora = Date.now()) {
     const { hora } = enZona(ahora, zonaEquipo);
-    const avisados = repo.avisarConHora({ ahora, enHorario: hora >= horarioUrgentes.desde && hora < horarioUrgentes.hasta });
+    const avisados = repo.avisarConHora({
+      ahora,
+      enHorario: hora >= horarioUrgentes.desde && hora < horarioUrgentes.hasta,
+      fecha: diaEnZona(ahora, zonaEquipo).fecha,
+    });
     if (avisados.length) avisarCambio({ tipo: 'pendientes' });
     return avisados;
   }
@@ -4727,7 +4974,8 @@ export function createApp(options = {}) {
     if (pendienteDeArchivos) return { tipo: 'archivos', pendiente_id: pendienteDeArchivos };
     if (deRuta(ARCHIVO_PATH)) return { tipo: 'archivos', pendiente_id: repo.pendienteDeArchivo(deRuta(ARCHIVO_PATH)) };
     if ([PERFILES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ETIQUETAS_PATH, AREAS_PATH].includes(pathname)
-      || [PERFIL_PATH, CONTRASENA_PATH, ORGANIZACION_PATH, PROYECTO_PATH, ETIQUETA_PATH, AREA_PATH].some((ruta) => ruta.test(pathname))) {
+      || [PERFIL_PATH, CONTRASENA_PATH, ORGANIZACION_PATH, PROYECTO_PATH, ETIQUETA_PATH, AREA_PATH, TIPOS_DE_AREA_PATH, TIPO_DE_AREA_PATH]
+        .some((ruta) => ruta.test(pathname))) {
       return { tipo: 'catalogo' };
     }
     if (pathname === ANUNCIOS_PATH || pathname === ANUNCIOS_LEIDOS_PATH || ANUNCIO_PATH.test(pathname)) return { tipo: 'anuncios' };
@@ -5145,11 +5393,18 @@ export function createApp(options = {}) {
       }
       if (etiquetaId && req.method === 'DELETE') return listo(repo.borrarEtiqueta(etiquetaId));
 
-      if (url.pathname === AREAS_PATH && req.method === 'GET') return json(res, 200, { areas: repo.listarAreas() });
+      if (url.pathname === AREAS_PATH && req.method === 'GET') return json(res, 200, { areas: repo.listarAreas(), plantillas: repo.plantillasDeTipos() });
       if (url.pathname === AREAS_PATH && req.method === 'POST') return json(res, 201, { area: repo.crearArea(parseArea(await readJson(req))) });
       const areaId = url.pathname.match(AREA_PATH)?.[1];
       if (areaId && req.method === 'PATCH') return enviar(200, 'area', repo.actualizarArea(areaId, parseArea(await readJson(req), { partial: true })));
       if (areaId && req.method === 'DELETE') return listo(repo.borrarArea(areaId));
+      const areaDeTipos = url.pathname.match(TIPOS_DE_AREA_PATH)?.[1];
+      if (areaDeTipos && req.method === 'POST') return enviar(201, 'area', repo.crearTipoDeArea(areaDeTipos, parseTipoDeArea(await readJson(req))));
+      const [, areaDelTipo, tipoId] = url.pathname.match(TIPO_DE_AREA_PATH) ?? [];
+      if (tipoId && req.method === 'PATCH') {
+        return enviar(200, 'area', repo.actualizarTipoDeArea(areaDelTipo, tipoId, parseTipoDeArea(await readJson(req), { partial: true })));
+      }
+      if (tipoId && req.method === 'DELETE') return enviar(200, 'area', repo.borrarTipoDeArea(areaDelTipo, tipoId));
 
       if (url.pathname === ANUNCIOS_PATH && req.method === 'GET') return json(res, 200, { anuncios: repo.listarAnuncios(yo) });
       if (url.pathname === ANUNCIOS_PATH && req.method === 'POST') {
@@ -5173,8 +5428,12 @@ export function createApp(options = {}) {
       }
       const checklistId = url.pathname.match(CHECKLIST_PATH)?.[1];
       if (checklistId && req.method === 'PATCH') {
-        const cambiado = repo.actualizarChecklist(usuario, checklistId, parseChecklist(await readJson(req), { partial: true }));
+        const cambios = parseChecklist(await readJson(req), { partial: true });
+        const cambiado = repo.actualizarChecklist(usuario, checklistId, cambios);
         if (cambiado) revisarChecklists();
+        if (cambiado && 'hora' in cambios && repo.horaDeHoy(checklistId, { ...diaEnZona(Date.now(), zonaEquipo), zona: zonaEquipo })) {
+          avisarCambio({ tipo: 'pendientes' });
+        }
         return enviar(200, 'checklist', cambiado && repo.listarChecklists(yo).find((lista) => lista.id === checklistId));
       }
       if (checklistId && req.method === 'DELETE') return listo(repo.borrarChecklist(usuario, checklistId));

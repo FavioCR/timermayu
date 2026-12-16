@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react"
-import { Check, GitCommitHorizontal, LayoutGrid, MoreVertical, Palette, Pencil, Plus, Trash2, UserPlus, UsersRound } from "lucide-react"
+import { useEffect, useState, type FormEvent } from "react"
+import { LayoutGrid, LayoutTemplate, MoreVertical, Palette, Pencil, Plus, Tag, Trash2, UserPlus, UsersRound, X } from "lucide-react"
 
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { Button } from "@/components/ui/button"
@@ -19,14 +19,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { api, COLORES_PERFIL, esNoAutorizado, mensajeDeError, type Area, type Perfil } from "@/lib/api"
+import { api, COLORES_PERFIL, esNoAutorizado, mensajeDeError, type Area, type Perfil, type PlantillaDeTipos, type TipoDeArea } from "@/lib/api"
 
 // Las que suelen hacer falta, para crearlas con un clic cuando todavía no hay ninguna.
 const SUGERIDAS = ["Desarrollo", "RRHH", "Marketing", "Operaciones"]
 
 const porNombre = (a: Area, b: Area) => a.nombre.localeCompare(b.nombre, "es", { sensitivity: "base" })
 
-// Las áreas del equipo (Desarrollo, RRHH, Marketing…): quiénes están en cada una y si sus pendientes llevan tipo de commit.
+// Las áreas del equipo (Desarrollo, RRHH, Marketing…): quiénes están en cada una y los tipos de sus pendientes.
 // Cualquiera las crea y las cambia, como las etiquetas. Todos ven todas; el área sirve para que cada uno vea primero lo suyo.
 export function AreasDialog({
   credenciales,
@@ -53,7 +53,15 @@ export function AreasDialog({
   const [renombrando, setRenombrando] = useState<{ id: string; nombre: string } | null>(null)
   const [confirmando, setConfirmando] = useState<string | null>(null)
   const [error, setError] = useState("")
+  // El área a la que se le está agregando un tipo, con lo escrito.
+  const [nuevoTipo, setNuevoTipo] = useState<{ area: string; clave: string; descripcion: string } | null>(null)
+  const [plantillas, setPlantillas] = useState<PlantillaDeTipos[]>([])
   const personas = perfiles.filter((perfil) => perfil.tipo === "persona")
+
+  useEffect(() => {
+    if (!abierto || plantillas.length) return
+    api.areas.plantillas(credenciales).then(setPlantillas, () => {})
+  }, [abierto, credenciales, plantillas.length])
 
   async function intentar(trabajo: () => Promise<void>) {
     try {
@@ -71,11 +79,12 @@ export function AreasDialog({
 
   const crear = (nuevo: string) =>
     intentar(async () => {
-      const area = await api.areas.crear(credenciales, { nombre: nuevo, usa_tipos: nuevo.toLowerCase() === "desarrollo" })
+      // Si se llama como una plantilla (Desarrollo, Marketing, Operaciones, RRHH), el servidor le pone sus tipos.
+      const area = await api.areas.crear(credenciales, { nombre: nuevo })
       onAreas(conArea(area))
     })
 
-  async function cambiar(area: Area, cambios: Partial<Pick<Area, "nombre" | "color" | "usa_tipos" | "miembros">>) {
+  async function cambiar(area: Area, cambios: Partial<Pick<Area, "nombre" | "color" | "miembros">>) {
     onAreas(conArea({ ...area, ...cambios }))
     const listo = await intentar(async () => {
       onAreas(conArea(await api.areas.actualizar(credenciales, area.id, cambios)))
@@ -88,6 +97,21 @@ export function AreasDialog({
       await api.areas.borrar(credenciales, area.id)
       onAreas((actuales) => actuales.filter((a) => a.id !== area.id))
     })
+
+  // Los tipos: cada cambio devuelve el área con todos los suyos.
+  const conTipos = (trabajo: () => Promise<Area>) =>
+    intentar(async () => {
+      onAreas(conArea(await trabajo()))
+    })
+
+  async function agregarTipo(event: FormEvent, area: Area) {
+    event.preventDefault()
+    if (!nuevoTipo?.clave.trim()) return
+    const { clave, descripcion } = nuevoTipo
+    if (await conTipos(() => api.areas.tipos.crear(credenciales, area.id, { clave: clave.trim(), descripcion: descripcion.trim() || null }))) {
+      setNuevoTipo({ area: area.id, clave: "", descripcion: "" })
+    }
+  }
 
   async function enviar(event: FormEvent) {
     event.preventDefault()
@@ -109,6 +133,7 @@ export function AreasDialog({
       onOpenChange={(siguiente) => {
         setRenombrando(null)
         setConfirmando(null)
+        setNuevoTipo(null)
         setError("")
         onAbiertoChange(siguiente)
       }}
@@ -228,13 +253,6 @@ export function AreasDialog({
                               </DropdownMenuRadioGroup>
                             </DropdownMenuSubContent>
                           </DropdownMenuSub>
-                          <DropdownMenuCheckboxItem checked={area.usa_tipos} onCheckedChange={(usa) => cambiar(area, { usa_tipos: usa === true })}>
-                            <GitCommitHorizontal />
-                            <span className="flex flex-col">
-                              Tipos de commit
-                              <span className="text-xs text-muted-foreground">feat, fix… (para Desarrollo)</span>
-                            </span>
-                          </DropdownMenuCheckboxItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem variant="destructive" onSelect={() => setConfirmando(area.id)}>
                             <Trash2 /> Borrar área
@@ -280,10 +298,80 @@ export function AreasDialog({
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
-                {area.usa_tipos && (
-                  <p className="m-0 ml-1.5 flex items-center gap-1 border-l pl-3 text-xs text-muted-foreground">
-                    <Check className="size-3" /> Sus pendientes llevan tipo de commit (feat, fix…).
-                  </p>
+                <div className="ml-1.5 flex min-h-9 items-start gap-2 border-l pl-3 text-sm">
+                  <Tag className="mt-2 size-4 shrink-0 text-muted-foreground" />
+                  <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 py-1">
+                    {area.tipos.length === 0 && <span className="text-muted-foreground">Sin tipos: sus pendientes van sin tipo</span>}
+                    {area.tipos.map((tipo) => (
+                      <TipoDelArea
+                        key={tipo.id ?? tipo.clave}
+                        tipo={tipo}
+                        onColor={(color) => tipo.id && conTipos(() => api.areas.tipos.actualizar(credenciales, area.id, tipo.id!, { color }))}
+                        onQuitar={() => tipo.id && conTipos(() => api.areas.tipos.borrar(credenciales, area.id, tipo.id!))}
+                      />
+                    ))}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="mt-0.5 shrink-0"
+                    aria-label={`Agregar un tipo a ${area.nombre}`}
+                    onClick={() => setNuevoTipo(nuevoTipo?.area === area.id ? null : { area: area.id, clave: "", descripcion: "" })}
+                  >
+                    <Plus /> Tipo
+                  </Button>
+                  {plantillas.length > 0 && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="xs" className="mt-0.5 shrink-0" aria-label={`Ponerle una plantilla de tipos a ${area.nombre}`}>
+                          <LayoutTemplate /> Plantilla
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="max-w-80">
+                        <DropdownMenuLabel className="font-normal text-muted-foreground">Agrega los tipos que le falten</DropdownMenuLabel>
+                        <DropdownMenuSeparator />
+                        {plantillas.map((plantilla) => (
+                          <DropdownMenuItem
+                            key={plantilla.id}
+                            onSelect={() => conTipos(() => api.areas.tipos.crear(credenciales, area.id, { plantilla: plantilla.id }))}
+                          >
+                            <span className="flex min-w-0 flex-col">
+                              {plantilla.nombre}
+                              <span className="truncate font-mono text-xs text-muted-foreground">
+                                {plantilla.tipos.map((tipo) => tipo.clave).join(" · ")}
+                              </span>
+                            </span>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+                {nuevoTipo?.area === area.id && (
+                  <form onSubmit={(event) => agregarTipo(event, area)} className="ml-1.5 flex flex-wrap gap-2 border-l pl-3">
+                    <Input
+                      autoFocus
+                      aria-label="Tipo nuevo"
+                      placeholder="Tipo (p. ej. post)"
+                      className="h-8 w-36 font-mono placeholder:font-sans"
+                      maxLength={20}
+                      value={nuevoTipo.clave}
+                      onChange={(event) => setNuevoTipo({ ...nuevoTipo, clave: event.target.value.replace(/\s/g, "") })}
+                      onKeyDown={(event) => event.key === "Escape" && setNuevoTipo(null)}
+                    />
+                    <Input
+                      aria-label="Qué es"
+                      placeholder="Qué es (opcional)"
+                      className="h-8 min-w-40 flex-1"
+                      maxLength={80}
+                      value={nuevoTipo.descripcion}
+                      onChange={(event) => setNuevoTipo({ ...nuevoTipo, descripcion: event.target.value })}
+                      onKeyDown={(event) => event.key === "Escape" && setNuevoTipo(null)}
+                    />
+                    <Button type="submit" size="sm" disabled={!nuevoTipo.clave.trim()}>
+                      Agregar
+                    </Button>
+                  </form>
                 )}
               </li>
             )
@@ -291,5 +379,52 @@ export function AreasDialog({
         </ul>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// Un tipo del área: su clave en su color. Su menú cambia el color o lo quita (sus pendientes quedan sin tipo).
+function TipoDelArea({ tipo, onColor, onQuitar }: { tipo: TipoDeArea; onColor: (color: string) => void; onQuitar: () => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={tipo.descripcion ?? undefined}
+          aria-label={`Tipo ${tipo.clave}${tipo.descripcion ? `: ${tipo.descripcion}` : ""}`}
+          className="inline-flex items-center px-1.5 py-0.5 font-mono text-xs font-semibold outline-none hover:ring-2 hover:ring-current/30 focus-visible:ring-2 focus-visible:ring-ring"
+          style={{ color: tipo.color, backgroundColor: `color-mix(in oklab, ${tipo.color} 16%, transparent)` }}
+        >
+          {tipo.clave}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-52">
+        <DropdownMenuLabel className="flex flex-col font-normal">
+          <span className="font-mono font-semibold">{tipo.clave}</span>
+          {tipo.descripcion && <span className="text-xs text-muted-foreground">{tipo.descripcion}</span>}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <Palette /> Color
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup value={tipo.color.toUpperCase()} onValueChange={onColor}>
+              {COLORES_PERFIL.map((opcion) => (
+                <DropdownMenuRadioItem key={opcion} value={opcion}>
+                  <span className="size-3 rounded-full" style={{ backgroundColor: opcion }} /> {opcion}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuItem variant="destructive" onSelect={onQuitar}>
+          <X />
+          <span className="flex flex-col">
+            Quitar tipo
+            <span className="text-xs text-muted-foreground">Sus pendientes quedan sin tipo</span>
+          </span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

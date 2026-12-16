@@ -82,6 +82,8 @@ export function describir(actividad, yo) {
       return datos.urgente ? `marcó como urgente ${titulo}` : `quitó lo urgente de ${titulo}`;
     case 'urgente_sin_cumplir':
       return `sin cumplir: ${titulo} (hace ${datos.horas} h)`;
+    case 'checklist_sin_terminar':
+      return `falta terminar ${titulo}: ${datos.hechas} de ${datos.total} casillas`;
     case 'recordatorio':
       return `para ${titulo}: ya es la hora`;
     case 'recordar':

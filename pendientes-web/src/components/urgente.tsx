@@ -37,7 +37,7 @@ export function CamposUrgente({ pendiente, onCambiar }: { pendiente: Pendiente; 
           {pendiente.urgente_en
             ? pendiente.estado === "hecho"
               ? "Cumplido: ya no suena"
-              : "Le suena a su responsable cada hora (de 8:00 a 20:00) hasta que pase a Hecho"
+              : "Le suena y le notifica a su responsable cada hora (de 8:00 a 20:00) hasta que pase a Hecho"
             : "Si es urgente, le suena a su responsable cada hora hasta que pase a Hecho"}
         </span>
       </dd>
@@ -70,11 +70,12 @@ export function CamposUrgente({ pendiente, onCambiar }: { pendiente: Pendiente; 
   )
 }
 
-// En la tarjeta: urgente (en rojo) y la hora del recordatorio que todavía no sonó.
-export function MarcasDeTarjeta({ pendiente }: { pendiente: Pendiente }) {
+// En la tarjeta: urgente (en rojo) y la hora del recordatorio que todavía no sonó; en el de un checklist con hora, su hora
+// aunque ya haya sonado.
+export function MarcasDeTarjeta({ pendiente, horaDeChecklist = null }: { pendiente: Pendiente; horaDeChecklist?: string | null }) {
   const urgente = pendiente.urgente_en !== null && pendiente.estado !== "hecho"
   const recordatorio = pendiente.recordar_en && !pendiente.recordado_en ? pendiente.recordar_en : null
-  if (!urgente && !recordatorio) return null
+  if (!urgente && !recordatorio && !horaDeChecklist) return null
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {urgente && (
@@ -85,13 +86,22 @@ export function MarcasDeTarjeta({ pendiente }: { pendiente: Pendiente }) {
           <Siren /> Urgente
         </span>
       )}
-      {recordatorio && (
+      {recordatorio ? (
         <span
           className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[11px] leading-none font-medium text-amber-700 dark:text-amber-400 [&_svg]:size-3"
           title="Le suena a su responsable a esta hora"
         >
           <AlarmClock /> {cuandoSuena(recordatorio)}
         </span>
+      ) : (
+        horaDeChecklist && (
+          <span
+            className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-none font-medium text-muted-foreground [&_svg]:size-3"
+            title={pendiente.recordado_en ? `Sonó a las ${horaDeChecklist}` : `El checklist suena cada día a las ${horaDeChecklist}`}
+          >
+            <AlarmClock /> {horaDeChecklist}
+          </span>
+        )
       )}
     </div>
   )

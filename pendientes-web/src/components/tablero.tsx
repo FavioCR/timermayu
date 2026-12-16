@@ -157,6 +157,7 @@ import {
   type Etiqueta,
   type Organizacion,
   type Pendiente,
+  type TipoDeArea,
   type Perfil,
   type SinLeer,
   type Usuario,
@@ -182,7 +183,7 @@ import {
   type Lugar,
   type Pestana,
 } from "@/lib/seguimiento"
-import { separarTipo, TIPOS, tipoDe } from "@/lib/tipos"
+import { AreasDeTipos, areaDePersona, separarTipo, tipoDe, tiposDelArea, todosLosTipos } from "@/lib/tipos"
 
 const PerfilesDialog = lazy(() => import("@/components/perfiles-dialog").then((modulo) => ({ default: modulo.PerfilesDialog })))
 const IaDialog = lazy(() => import("@/components/ia-dialog").then((modulo) => ({ default: modulo.IaDialog })))
@@ -348,7 +349,8 @@ function Contador({ valor }: { valor: number }) {
   return <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs leading-none tabular-nums text-muted-foreground">{valor}</span>
 }
 
-function Filtro({ activo, className, children, ...props }: { activo: boolean } & ComponentProps<"button">) {
+// Con `marcable`, una casilla al principio: se marca y desmarca, y se pueden elegir varios.
+function Filtro({ activo, marcable = false, className, children, ...props }: { activo: boolean; marcable?: boolean } & ComponentProps<"button">) {
   return (
     <button
       type="button"
@@ -360,6 +362,17 @@ function Filtro({ activo, className, children, ...props }: { activo: boolean } &
       )}
       {...props}
     >
+      {marcable && (
+        <span
+          aria-hidden
+          className={cn(
+            "flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
+            activo ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/50"
+          )}
+        >
+          {activo && <Check className="size-3! stroke-3" />}
+        </span>
+      )}
       {children}
     </button>
   )
@@ -377,14 +390,14 @@ function FiltroMarca({
 }: {
   valor: string | null
   onCambiar: (valor: string | null) => void
-  tipos: (typeof TIPOS)[number][]
+  tipos: TipoDeArea[]
   etiquetas: Etiqueta[]
   porTipo: Map<string | null, number>
   porEtiqueta: Map<string, number>
   total: number
 }) {
   const [abierto, setAbierto] = useState(false)
-  const tipo = valor?.startsWith(PREFIJO_TIPO) ? tipos.find((t) => `${PREFIJO_TIPO}${t.id}` === valor) : undefined
+  const tipo = valor?.startsWith(PREFIJO_TIPO) ? tipos.find((t) => `${PREFIJO_TIPO}${t.clave}` === valor) : undefined
   const etiqueta = valor && !tipo ? etiquetas.find((e) => e.id === valor) : undefined
 
   function elegir(nuevo: string | null) {
@@ -401,8 +414,8 @@ function FiltroMarca({
           {tipo ? (
             <>
               <span className="size-2.5 rounded-full" style={{ backgroundColor: tipo.color }} />
-              <span className="font-mono">{tipo.id}</span>
-              <Contador valor={porTipo.get(tipo.id) ?? 0} />
+              <span className="font-mono">{tipo.clave}</span>
+              <Contador valor={porTipo.get(tipo.clave) ?? 0} />
             </>
           ) : etiqueta ? (
             <>
@@ -434,14 +447,14 @@ function FiltroMarca({
                 <CommandSeparator />
                 <CommandGroup heading="Tipo">
                   {tipos.map((t) => {
-                    const clave = `${PREFIJO_TIPO}${t.id}`
+                    const clave = `${PREFIJO_TIPO}${t.clave}`
                     return (
-                      <CommandItem key={clave} value={clave} keywords={[t.id, t.descripcion]} onSelect={() => elegir(clave)}>
+                      <CommandItem key={clave} value={clave} keywords={[t.clave, t.descripcion ?? ""]} onSelect={() => elegir(clave)}>
                         {marca(valor === clave)}
                         <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: t.color }} />
-                        <span className="font-mono">{t.id}</span>
+                        <span className="font-mono">{t.clave}</span>
                         <span className="truncate text-muted-foreground">{t.descripcion}</span>
-                        <span className="ml-auto text-xs tabular-nums text-muted-foreground">{porTipo.get(t.id) ?? 0}</span>
+                        <span className="ml-auto text-xs tabular-nums text-muted-foreground">{porTipo.get(t.clave) ?? 0}</span>
                       </CommandItem>
                     )
                   })}
@@ -771,7 +784,7 @@ export function Tablero({
   // Un tipo o una etiqueta que ya no existe deja de filtrar.
   const marcaFiltrada =
     filtroMarca !== null &&
-    (filtroMarca.startsWith(PREFIJO_TIPO) ? tipoDe(filtroMarca.slice(PREFIJO_TIPO.length) as Pendiente["tipo"]) : etiquetasPorId.has(filtroMarca))
+    (filtroMarca.startsWith(PREFIJO_TIPO) ? tipoDe(areas, null, filtroMarca.slice(PREFIJO_TIPO.length)) : etiquetasPorId.has(filtroMarca))
       ? filtroMarca
       : null
 
@@ -822,6 +835,7 @@ export function Tablero({
 
   // Los checklists que mañana crean su pendiente, con los mismos filtros (su área es la suya o la de su responsable).
   const checklists = useChecklists(credenciales)
+  const horaDeChecklists = useMemo(() => new Map(checklists.map((lista) => [lista.id, lista.hora])), [checklists])
   const manana = mananaEnElEquipo(ahora)
   const checklistsDeManana = useMemo(
     () =>
@@ -882,7 +896,10 @@ export function Tablero({
     for (const tarjeta of paraMarcas) for (const id of tarjeta.etiquetas) conteo.set(id, (conteo.get(id) ?? 0) + 1)
     return conteo
   }, [paraMarcas])
-  const tiposEnUso = TIPOS.filter((tipo) => porTipo.has(tipo.id) || marcaFiltrada === `${PREFIJO_TIPO}${tipo.id}`)
+  // Los de las áreas elegidas primero (su color manda si otra área tiene la misma clave).
+  const tiposEnUso = todosLosTipos([...areas.filter((area) => areasFiltradas.includes(area.id)), ...areas]).filter(
+    (tipo) => porTipo.has(tipo.clave) || marcaFiltrada === `${PREFIJO_TIPO}${tipo.clave}`
+  )
 
   // Los proyectos de las organizaciones elegidas en el filtro.
   const proyectosDelFiltro = grupos
@@ -1052,6 +1069,13 @@ export function Tablero({
   const privadoDelFormulario = organizacionDelFormulario !== null && !organizacionDelFormulario.compartida
   const personasDelFormulario = involucrados(perfiles, organizacionDelFormulario)
   const responsableDelFormulario = personasDelFormulario.some((perfil) => perfil.id === responsable) ? responsable : NADIE
+  // Los tipos que entiende "tipo: título" al agregar: los del área donde va a quedar (la del filtro o, como en el
+  // servidor, la de su responsable o la de quien lo crea).
+  const areaDeNuevos =
+    areaParaNuevos !== undefined
+      ? areaParaNuevos
+      : (areaDePersona(areas, responsableDelFormulario === NADIE ? null : responsableDelFormulario) ?? areaDePersona(areas, yoId))
+  const tiposDeNuevos = tiposDelArea(areas, areaDeNuevos)
   const revisoresDelFormulario = privadoDelFormulario ? [] : revisoresNuevos.filter((id) => perfilesPorId.has(id))
 
   function etiquetaDeProyecto(id: string | null) {
@@ -1121,7 +1145,7 @@ export function Tablero({
       return
     }
     // "fix: el login falla" lo crea como fix; con un tipo o etiqueta en el filtro, lo nuevo lo lleva para no desaparecer.
-    const separado = separarTipo(texto)
+    const separado = separarTipo(texto, tiposDelArea(areas, areaDeNuevos))
     const tipoDelFiltro = marcaFiltrada?.startsWith(PREFIJO_TIPO) ? (marcaFiltrada.slice(PREFIJO_TIPO.length) as Pendiente["tipo"]) : null
     try {
       const nuevo = await api.crear(credenciales, {
@@ -1663,6 +1687,7 @@ export function Tablero({
   }
 
   return (
+    <AreasDeTipos.Provider value={areas}>
     <div className="min-h-svh bg-background text-foreground">
       <header className="border-b">
         <div className="mx-auto flex max-w-[100rem] items-center gap-1.5 px-4 py-4 sm:gap-3 md:px-6 lg:px-10">
@@ -1874,7 +1899,14 @@ export function Tablero({
             <InputGroupInput
               ref={campoTexto}
               aria-label="Nuevo pendiente"
-              placeholder={areaDelFiltro && !areaDelFiltro.usa_tipos ? "¿Qué falta hacer?" : "¿Qué falta hacer? (fix: o feat: le pone tipo)"}
+              placeholder={
+                tiposDeNuevos.length
+                  ? `¿Qué falta hacer? (${tiposDeNuevos
+                      .slice(0, 2)
+                      .map((tipo) => `${tipo.clave}:`)
+                      .join(" o ")} le pone tipo)`
+                  : "¿Qué falta hacer?"
+              }
               value={texto}
               onChange={(event) => setTexto(event.target.value)}
               maxLength={500}
@@ -1996,6 +2028,7 @@ export function Tablero({
                 {areas.map((area) => (
                   <Filtro
                     key={area.id}
+                    marcable
                     activo={areasFiltradas.includes(area.id)}
                     onClick={() => elegirArea(area.id)}
                     title={misAreas.includes(area) ? "Tu área" : undefined}
@@ -2006,7 +2039,7 @@ export function Tablero({
                   </Filtro>
                 ))}
                 {((porArea.get(SIN_AREA) ?? 0) > 0 || areasFiltradas.includes(SIN_AREA)) && (
-                  <Filtro activo={areasFiltradas.includes(SIN_AREA)} onClick={() => elegirArea(SIN_AREA)}>
+                  <Filtro marcable activo={areasFiltradas.includes(SIN_AREA)} onClick={() => elegirArea(SIN_AREA)}>
                     <CircleDashed className="text-muted-foreground" /> Sin área <Contador valor={porArea.get(SIN_AREA) ?? 0} />
                   </Filtro>
                 )}
@@ -2037,6 +2070,7 @@ export function Tablero({
                       return (
                         <Filtro
                           key={clave}
+                          marcable
                           activo={organizacionesFiltradas.includes(clave)}
                           onClick={() => filtrarPorOrganizacion(clave)}
                         >
@@ -2061,6 +2095,7 @@ export function Tablero({
                       {proyectosDelFiltro.map((proyecto) => (
                         <Filtro
                           key={proyecto.id}
+                          marcable
                           activo={proyectosFiltrados.includes(proyecto.id)}
                           onClick={() => filtrarPorProyecto(proyecto.id)}
                         >
@@ -2100,6 +2135,7 @@ export function Tablero({
                   return (
                     <Filtro
                       key={clave}
+                      marcable
                       activo={perfilesFiltrados.includes(clave)}
                       onClick={() => filtrarPorPerfil(clave)}
                     >
@@ -2324,7 +2360,7 @@ export function Tablero({
                         // Viendo todas las áreas, cada tarjeta dice de cuál es.
                         const suArea = areaFiltrada === null && tarjeta.area_id ? areasPorId.get(tarjeta.area_id) : undefined
                         // El borde toma el color de su tipo; sin tipo, el de su primera etiqueta.
-                        const colorBorde = tipoDe(tarjeta.tipo)?.color ?? susEtiquetas[0]?.color
+                        const colorBorde = tipoDe(areas, tarjeta.area_id, tarjeta.tipo)?.color ?? susEtiquetas[0]?.color
                         const aviso = sinLeer.get(tarjeta.id)
                         const rebotada = tarjeta.rebotado_en !== null
                         const urgente = tarjeta.urgente_en !== null && tarjeta.estado !== "hecho"
@@ -2367,7 +2403,7 @@ export function Tablero({
                                       #{tarjeta.numero}
                                     </span>
                                     {tarjeta.tipo ? (
-                                      <InsigniaTipo tipo={tarjeta.tipo} className="mr-1.5 align-[1px]" />
+                                      <InsigniaTipo tipo={tarjeta.tipo} areaId={tarjeta.area_id} className="mr-1.5 align-[1px]" />
                                     ) : (
                                       eligiendoTipo.has(tarjeta.id) && <InsigniaEligiendo className="mr-1.5 align-[1px]" />
                                     )}
@@ -2488,7 +2524,10 @@ export function Tablero({
                                       {organizacion && !organizacion.compartida && <Lock aria-label="Privado" />}
                                     </Badge>
                                   )}
-                                  <MarcasDeTarjeta pendiente={tarjeta} />
+                                  <MarcasDeTarjeta
+                                    pendiente={tarjeta}
+                                    horaDeChecklist={tarjeta.checklist_id ? (horaDeChecklists.get(tarjeta.checklist_id) ?? null) : null}
+                                  />
                                   {tarjeta.casillas.length > 0 && (
                                     <CasillasDeTarjeta casillas={tarjeta.casillas} incumplido={Boolean(tarjeta.incumplido_en)} />
                                   )}
@@ -2585,7 +2624,7 @@ export function Tablero({
         <p className="m-0 flex items-center gap-4 rounded-none border border-dashed px-5 py-4 text-sm text-muted-foreground">
           <Keyboard className="size-6 shrink-0" />
           Arrastra las tarjetas entre columnas. Toca una tarjeta para abrir su detalle: descripción e imágenes (también se pegan con Ctrl+V o ⌘V).
-          Empieza con «fix:» o «feat:» para darle tipo. Hecho muestra primero lo último terminado; lo de hace más de 2 días se archiva y se ve al final de la columna.
+          Empieza con un tipo de su área («fix:», «post:»…) para dárselo; los tipos de cada área se crean en Áreas. Hecho muestra primero lo último terminado; lo de hace más de 2 días se archiva y se ve al final de la columna.
         </p>
       </main>
 
@@ -2814,5 +2853,6 @@ export function Tablero({
         onCerrar={() => setRecordatorio(null)}
       />
     </div>
+    </AreasDeTipos.Provider>
   )
 }

@@ -120,6 +120,8 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
       return datos.urgente ? `marcó como urgente ${conTitulo ? titulo : "el pendiente"}` : `quitó lo urgente${conTitulo ? ` de ${titulo}` : ""}`
     case "urgente_sin_cumplir":
       return `sin cumplir${conTitulo ? `: ${titulo}` : ""} (hace ${datos.horas} h)`
+    case "checklist_sin_terminar":
+      return `falta terminar${conTitulo ? ` ${titulo}` : ""}: ${datos.hechas} de ${datos.total} casillas`
     case "recordatorio":
       return conTitulo ? `para ${titulo}: ya es la hora` : "sonó: ya es la hora"
     case "recordar":
@@ -156,8 +158,9 @@ export function detalleDe(actividad: Actividad) {
         ? datos.titulo
         : null
   // De un aviso de la IA, por qué le toca a cada quien.
+  const faltan = actividad.tipo === "checklist_sin_terminar" && datos.faltan?.length ? `Falta: ${datos.faltan.join(", ")}` : null
   const motivos = actividad.tipo === "aviso_ia" ? (datos.avisados ?? []).map((avisado) => `${avisado.nombre}: ${avisado.motivo}`).join("\n") : null
-  return [(datos.extracto && sinFormato(datos.extracto)) || datos.nota, motivos, observaciones, archivos].filter(Boolean).join("\n") || null
+  return [(datos.extracto && sinFormato(datos.extracto)) || datos.nota, faltan, motivos, observaciones, archivos].filter(Boolean).join("\n") || null
 }
 
 const relativo = new Intl.RelativeTimeFormat("es", { numeric: "auto" })

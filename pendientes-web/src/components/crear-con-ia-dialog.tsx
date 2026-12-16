@@ -6,6 +6,7 @@ import { EtiquetasSelector } from "@/components/etiquetas-selector"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { TipoSelect } from "@/components/tipo-select"
+import { areaDePersona, tiposDelArea, todosLosTipos, useAreasDeTipos } from "@/lib/tipos"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -305,7 +306,7 @@ function Contenido({
     setPensando(true)
     setError("")
     try {
-      const sugerencias = await api.ia.sugerir(credenciales, texto, proyectoId, await Promise.all(adjuntas.map(enBase64)))
+      const sugerencias = await api.ia.sugerir(credenciales, texto, proyectoId, await Promise.all(adjuntas.map(enBase64)), areaPorDefecto)
       // Cada propuesta empieza con las imágenes que la IA dice que son suyas.
       setPropuestas(
         sugerencias.map((sugerencia, clave) => ({
@@ -333,6 +334,15 @@ function Contenido({
   // Sin responsable, cada uno entra arriba del tablero: se crean de abajo hacia arriba para que el primero quede primero.
   // Con responsable, cada uno va al final de su cola: se crean en orden. Las imágenes se suben al pendiente ya creado
   // y quedan debajo del detalle.
+  // Dónde va a quedar: el área del tablero o, si no hay una elegida, la de su responsable (undefined: no se sabe aún).
+  const areas = useAreasDeTipos()
+  const areaDe = (propuesta: Propuesta) => (areaPorDefecto !== undefined ? areaPorDefecto : (areaDePersona(areas, propuesta.perfil_id) ?? undefined))
+  const tipoValido = (propuesta: Propuesta) => {
+    const area = areaDe(propuesta)
+    if (!propuesta.tipo || area === undefined) return propuesta.tipo
+    return tiposDelArea(areas, area).some((tipo) => tipo.clave === propuesta.tipo) ? propuesta.tipo : null
+  }
+
   async function crear() {
     if (!listas || creando) return
     setCreando(true)
@@ -348,7 +358,8 @@ function Contenido({
           proyecto_id: propuesta.proyecto_id,
           ...(areaPorDefecto !== undefined && { area_id: areaPorDefecto }),
           estado: propuesta.estado,
-          tipo: propuesta.tipo,
+          // Un tipo que no es del área donde queda (se cambió el responsable) no va.
+          tipo: tipoValido(propuesta),
           perfil_id: propuesta.perfil_id,
           etiquetas: propuesta.etiquetas,
           ...(detalle && { descripcion: descripcionDe(detalle) }),
@@ -489,7 +500,14 @@ function Contenido({
                     className="font-medium"
                   />
                   <div className="flex flex-wrap items-center gap-2">
-                    <TipoSelect compacto valor={propuesta.tipo} onCambiar={(tipo) => cambiar(propuesta.clave, { tipo })} className="w-32" />
+                    <TipoSelect
+                      compacto
+                      valor={propuesta.tipo}
+                      areaId={areaDe(propuesta) ?? null}
+                      {...(areaDe(propuesta) === undefined && { tipos: todosLosTipos(areas) })}
+                      onCambiar={(tipo) => cambiar(propuesta.clave, { tipo })}
+                      className="w-32"
+                    />
                     <Select
                       value={propuesta.perfil_id ?? NADIE}
                       onValueChange={(valor) => cambiar(propuesta.clave, { perfil_id: valor === NADIE ? null : valor })}

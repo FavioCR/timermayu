@@ -371,7 +371,7 @@ function Contenido({
   const estadoGuardado = guardando ? "Guardando…" : guardado ? "Guardado" : ""
   const organizacion = organizacionDe(catalogo, pendiente.proyecto_id)
   const suArea = pendiente.area_id ? areas.find((area) => area.id === pendiente.area_id) : undefined
-  const usaTipos = !suArea || suArea.usa_tipos
+  const usaTipos = !suArea || suArea.tipos.length > 0
   const privado = organizacion !== null && !organizacion.compartida
   const perfilesPorId = new Map(perfiles.map((perfil) => [perfil.id, perfil]))
   const asignado = pendiente.perfil_id ? perfilesPorId.get(pendiente.perfil_id) : undefined
@@ -513,7 +513,7 @@ function Contenido({
             </>
           )}
 
-          {/* El tipo de commit es de Desarrollo: en las áreas que no lo usan no se ofrece (salvo que ya tenga uno). */}
+          {/* Los tipos de su área; en una sin tipos no se ofrece (salvo que ya tenga uno). */}
           {(usaTipos || pendiente.tipo) && (
             <>
               <dt className="text-muted-foreground">Tipo</dt>
@@ -521,6 +521,7 @@ function Contenido({
                 <TipoSelect
                   etiqueta="Tipo del pendiente"
                   valor={pendiente.tipo}
+                  areaId={pendiente.area_id}
                   onCambiar={(tipo) => onCambiar(id, { tipo })}
                   className="w-full sm:w-64"
                 />

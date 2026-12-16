@@ -15,14 +15,28 @@ const ESPERA_MS = 60_000;
 // Redactar es interactivo: mejor un error claro antes de que nginx corte la respuesta (a los 12 s).
 const ESPERA_REDACCION_MS = 11_000;
 const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
-const TIPOS = ['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'style', 'chore', 'ci'];
+// Los tipos de trabajo de siempre (commits convencionales): los de un pendiente sin área. Cada área tiene los suyos, que
+// llegan con cada pedido como [{ clave, descripcion }].
+export const TIPOS_CONVENCIONALES = [
+  { clave: 'feat', descripcion: 'Funcionalidad nueva', color: '#059669' },
+  { clave: 'fix', descripcion: 'Corregir un error', color: '#DC2626' },
+  { clave: 'refactor', descripcion: 'Reorganizar código', color: '#7C3AED' },
+  { clave: 'perf', descripcion: 'Rendimiento', color: '#EA580C' },
+  { clave: 'docs', descripcion: 'Documentación', color: '#2563EB' },
+  { clave: 'test', descripcion: 'Pruebas', color: '#0891B2' },
+  { clave: 'style', descripcion: 'Diseño y estilos', color: '#DB2777' },
+  { clave: 'chore', descripcion: 'Mantenimiento', color: '#64748B' },
+  { clave: 'ci', descripcion: 'Despliegue e integración', color: '#CA8A04' },
+];
+const clavesDe = (tipos) => tipos.map((tipo) => tipo.clave);
+const listaDeTipos = (tipos) => tipos.map((tipo) => `${tipo.clave}${tipo.descripcion ? ` (${tipo.descripcion})` : ''}`).join(', ');
 const MAX_TITULO = 500;
 const MAX_DETALLE = 4000;
 const MAX_DETALLE_ERROR = 300;
 
 // Lo que tiene que devolver la IA. Cumple las reglas del modo estricto de OpenAI (todo requerido, sin propiedades
 // extra, null para "no se sabe") y el JSON Schema que aceptan Gemini y OpenRouter.
-export const ESQUEMA_PENDIENTES = {
+export const esquemaPendientes = (tipos = TIPOS_CONVENCIONALES) => ({
   type: 'object',
   properties: {
     pendientes: {
@@ -37,7 +51,9 @@ export const ESQUEMA_PENDIENTES = {
           proyecto: { type: ['string', 'null'], description: 'Nombre exacto de un proyecto de la lista, o null.' },
           etiquetas: { type: 'array', items: { type: 'string' }, description: 'Nombres exactos de etiquetas de la lista que apliquen.' },
           // anyOf y no enum con null: Gemini solo acepta enum de textos.
-          tipo: { anyOf: [{ type: 'string', enum: TIPOS }, { type: 'null' }], description: 'Tipo de trabajo como en los commits convencionales, o null.' },
+          tipo: tipos.length
+            ? { anyOf: [{ type: 'string', enum: clavesDe(tipos) }, { type: 'null' }], description: 'Tipo de trabajo, de la lista, o null.' }
+            : { type: 'null', description: 'Sin tipos: siempre null.' },
           estado: { type: 'string', enum: ESTADOS },
           imagenes: { type: 'array', items: { type: 'integer' }, description: 'Números de las imágenes adjuntas que muestran esta tarea (1 es «Imagen 1»), o lista vacía.' },
         },
@@ -48,17 +64,19 @@ export const ESQUEMA_PENDIENTES = {
   },
   required: ['pendientes'],
   additionalProperties: false,
-};
+});
+export const ESQUEMA_PENDIENTES = esquemaPendientes();
 
-// Para elegir solo el tipo de un pendiente que se creó sin tipo.
-export const ESQUEMA_TIPO = {
+// Para elegir solo el tipo de un pendiente que se creó sin tipo, entre los de su área.
+export const esquemaTipo = (tipos = TIPOS_CONVENCIONALES) => ({
   type: 'object',
   properties: {
-    tipo: { anyOf: [{ type: 'string', enum: TIPOS }, { type: 'null' }], description: 'Tipo de trabajo como en los commits convencionales, o null.' },
+    tipo: { anyOf: [{ type: 'string', enum: clavesDe(tipos) }, { type: 'null' }], description: 'Tipo de trabajo, de la lista, o null.' },
   },
   required: ['tipo'],
   additionalProperties: false,
-};
+});
+export const ESQUEMA_TIPO = esquemaTipo();
 
 // Un borrador del chat o de la descripción, bien redactado.
 export const ESQUEMA_REDACCION = {
@@ -151,7 +169,7 @@ function limpiar(mensaje, clave) {
   return texto.replace(/\b(sk-|AIza)[\w*.-]{4,}/g, '…').slice(0, MAX_DETALLE_ERROR);
 }
 
-export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDefecto, memoria, extra, hoy }) {
+export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDefecto, memoria, extra, hoy, tipos = TIPOS_CONVENCIONALES, tiposPorArea = null }) {
   return [
     'Eres el asistente del tablero de pendientes de un equipo. Del texto que te pasan, saca las tareas concretas que alguien tiene que hacer y devuélvelas como pendientes.',
     '- Un pendiente por tarea. No repitas tareas ni inventes las que el texto no pide. Si no hay ninguna, devuelve la lista vacía.',
@@ -160,7 +178,12 @@ export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDef
     '- responsable: solo si el texto lo dice, es evidente o la memoria del equipo dice quién se encarga de eso; escribe exactamente uno de los nombres de "Personas", o null.',
     `- proyecto: escribe exactamente uno de los nombres de "Proyectos" si la tarea encaja ahí; si no, ${proyectoPorDefecto ? `"${proyectoPorDefecto}"` : 'null'}.`,
     '- etiquetas: solo nombres exactos de "Etiquetas" que el texto mencione o que claramente apliquen (un sprint, por ejemplo); si ninguna, lista vacía.',
-    '- tipo: como en los commits convencionales: feat (algo nuevo), fix (corregir un error), refactor, perf, docs, test, style, chore (mantenimiento) o ci (despliegue); null si no es trabajo de software o no está claro.',
+    tiposPorArea?.length
+      ? `- tipo: cada área tiene los suyos; usa los del área de quien lo va a hacer (o de lo que trata): ${tiposPorArea
+        .map(({ area, tipos: suyos }) => `${area}: ${suyos.length ? listaDeTipos(suyos) : 'sin tipos'}`).join('. ')}. null si ninguno encaja o no está claro.`
+      : tipos.length
+        ? `- tipo: el tipo de trabajo, uno de estos: ${listaDeTipos(tipos)}${tipos === TIPOS_CONVENCIONALES ? ' (como en los commits convencionales)' : ''}; null si ninguno encaja o no está claro.`
+        : '- tipo: siempre null.',
     '- estado: "pendiente", salvo que el texto diga que ya se está haciendo ("haciendo") o que ya está terminado ("hecho").',
     '- Si vienen imágenes (capturas de pantalla, fotos de una pizarra o de un papel, conversaciones), saca también de ellas las tareas; en el detalle anota lo que se ve que haga falta para entenderlas.',
     '- imagenes: los números de las imágenes (vienen como «Imagen 1», «Imagen 2»…) que muestran esa tarea, para adjuntarlas al pendiente; lista vacía si no hay imágenes o ninguna es de esa tarea.',
@@ -174,11 +197,11 @@ export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDef
   ].join('\n');
 }
 
-export function instruccionesTipo({ extra }) {
+export function instruccionesTipo({ extra, tipos = TIPOS_CONVENCIONALES }) {
   return [
-    'Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que se creó sin tipo: elige su tipo de trabajo como en los commits convencionales.',
-    '- feat: algo nuevo. fix: corregir un error. refactor: reordenar código sin cambiar lo que hace. perf: rendimiento. docs: documentación. test: pruebas. style: formato. chore: mantenimiento. ci: despliegue y automatización.',
-    '- null si no es trabajo de software o no está claro.',
+    `Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que se creó sin tipo: elige su tipo de trabajo${tipos === TIPOS_CONVENCIONALES ? ' como en los commits convencionales' : ''}.`,
+    ...tipos.map((tipo) => `- ${tipo.clave}${tipo.descripcion ? `: ${tipo.descripcion}` : ''}.`),
+    '- null si ninguno encaja o no está claro.',
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }
@@ -403,7 +426,7 @@ function leerJson(texto) {
 }
 
 // Lo que devolvió la IA, ya revisado: títulos no vacíos, textos recortados y estados válidos.
-export function leerPendientes(texto) {
+export function leerPendientes(texto, tipos = TIPOS_CONVENCIONALES) {
   const datos = leerJson(texto);
   const lista = Array.isArray(datos) ? datos : datos?.pendientes;
   if (!Array.isArray(lista)) throw iaError(502, 'ia_respuesta_invalida');
@@ -417,16 +440,16 @@ export function leerPendientes(texto) {
       responsable: textoO(item.responsable, 200),
       proyecto: textoO(item.proyecto, 200),
       etiquetas: (Array.isArray(item.etiquetas) ? item.etiquetas : []).map((nombre) => textoO(nombre, 200)).filter(Boolean),
-      tipo: TIPOS.includes(item.tipo) ? item.tipo : null,
+      tipo: clavesDe(tipos).includes(item.tipo) ? item.tipo : null,
       estado: ESTADOS.includes(item.estado) ? item.estado : 'pendiente',
       imagenes: [...new Set((Array.isArray(item.imagenes) ? item.imagenes : []).filter(Number.isInteger))],
     }];
   });
 }
 
-export function leerTipo(texto) {
+export function leerTipo(texto, tipos = TIPOS_CONVENCIONALES) {
   const { tipo } = leerJson(texto) ?? {};
-  return TIPOS.includes(tipo) ? tipo : null;
+  return clavesDe(tipos).includes(tipo) ? tipo : null;
 }
 
 // Lo que devolvió la IA sobre las observaciones, ya revisado: alias como texto, títulos no vacíos y estados válidos.
@@ -485,13 +508,14 @@ async function consultar({ proveedor, modelo, clave, base, sistema, texto, esque
   return pedido.leer(data);
 }
 
-export async function pedirPendientes(opciones) {
-  return leerPendientes(await consultar({ ...opciones, esquema: ESQUEMA_PENDIENTES, nombre: 'pendientes' }));
+export async function pedirPendientes({ tipos = TIPOS_CONVENCIONALES, ...opciones }) {
+  return leerPendientes(await consultar({ ...opciones, esquema: esquemaPendientes(tipos), nombre: 'pendientes' }), tipos);
 }
 
-// El tipo de un pendiente (feat, fix…) a partir de su título y su proyecto, o null.
-export async function pedirTipo(opciones) {
-  return leerTipo(await consultar({ ...opciones, esquema: ESQUEMA_TIPO, nombre: 'tipo' }));
+// El tipo de un pendiente (de los de su área) a partir de su título y su proyecto, o null.
+export async function pedirTipo({ tipos = TIPOS_CONVENCIONALES, ...opciones }) {
+  if (!tipos.length) return null;
+  return leerTipo(await consultar({ ...opciones, esquema: esquemaTipo(tipos), nombre: 'tipo' }), tipos);
 }
 
 // Las observaciones de un pendiente en Hecho (ver ESQUEMA_OBSERVACIONES). Si el modelo no acepta imágenes, se vuelve a

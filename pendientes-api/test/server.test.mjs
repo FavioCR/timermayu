@@ -1155,7 +1155,8 @@ test('áreas: cada persona está en las suyas y cada pendiente es de una, que sa
   const { area: desarrollo } = await data('POST', '/areas', { nombre: ' Desarrollo ', usa_tipos: true, miembros: [id('Junior'), id('Diego'), id('Diego')] });
   const { area: marketing } = await diego.data('POST', '/areas', { nombre: 'Marketing', miembros: [id('Favio')] });
   assert.deepEqual([desarrollo.nombre, desarrollo.usa_tipos, desarrollo.miembros], ['Desarrollo', true, [id('Diego'), id('Junior')].sort()]);
-  assert.deepEqual([marketing.usa_tipos, marketing.miembros], [false, [id('Favio')]]);
+  // Marketing se llama como una plantilla: tiene sus tipos.
+  assert.deepEqual([marketing.usa_tipos, marketing.tipos[0].clave, marketing.miembros], [true, 'post', [id('Favio')]]);
   assert.match(marketing.color, /^#[0-9A-F]{6}$/i);
   assert.equal((await call('POST', '/areas', { nombre: 'marketing' })).status, 409);
   assert.equal((await call('POST', '/areas', { nombre: 'Ventas', miembros: ['00000000-0000-0000-0000-000000000000'] })).status, 422);
@@ -1263,7 +1264,8 @@ test('valida etiquetas, ajustes de IA y textos para la IA', () => {
   assert.throws(() => parsePendiente({ texto: 'A', etiquetas: 'a' }), { message: 'etiquetas_invalidas' });
   assert.equal(parsePendiente({ texto: 'A', tipo: 'feat' }).tipo, 'feat');
   assert.equal(parsePendiente({ texto: 'A', tipo: null }, { partial: true }).tipo, null);
-  assert.throws(() => parsePendiente({ texto: 'A', tipo: 'feature' }), { message: 'tipo_invalido' });
+  assert.throws(() => parsePendiente({ texto: 'A', tipo: 7 }), { message: 'tipo_invalido' });
+  assert.equal(parsePendiente({ texto: 'A', tipo: ' Post ' }).tipo, 'post');
 
   assert.deepEqual(parseAjustesIA({ proveedor: 'openai', claves: { openai: ' sk-1234 ' }, modelos: { gemini: null } }),
     { proveedor: 'openai', claves: { openai: 'sk-1234' }, modelos: { gemini: null } });
@@ -1591,10 +1593,10 @@ test('IA: elige el tipo de lo que se crea sin tipo, sin pisar lo que se pone a m
     assert.ok(!(await diego.data('GET', `/${pendiente.id}/actividad`)).actividad.some((a) => a.tipo === 'tipo'));
   }
 
-  // En un área que no usa tipos de commit (Marketing, RRHH…) no se le pregunta; en una que sí, como siempre.
-  const { area: marketing } = await data('POST', '/areas', { nombre: 'Marketing' });
+  // En un área sin tipos no se le pregunta; en una con tipos, sí, con los suyos.
+  const { area: legal } = await data('POST', '/areas', { nombre: 'Legal' });
   const { area: desarrollo } = await data('POST', '/areas', { nombre: 'Desarrollo', usa_tipos: true });
-  assert.equal((await crear({ texto: 'Campaña de verano', area_id: marketing.id })).eligiendo_tipo, false);
+  assert.equal((await crear({ texto: 'Campaña de verano', area_id: legal.id })).eligiendo_tipo, false);
   assert.equal((await crear({ texto: 'El carrito falla', area_id: desarrollo.id })).eligiendo_tipo, true);
 
   // El equipo lo puede apagar.
@@ -3280,6 +3282,34 @@ test('un checklist con hora le suena a su responsable a esa hora cada día', asy
   const { pendiente } = await data('GET', `/${id}`);
   assert.equal(pendiente.recordar_en, `${pendiente.fecha}T13:30:00.000Z`);
   server.avisarConHora(Date.parse(pendiente.recordar_en) + 1000);
+
+  // Si sigue sin completarse, le recuerda cada hora (en horario) hasta que pase a Hecho; solo el último queda sin leer.
+  const sonó = Date.parse(pendiente.recordar_en) + 1000;
+  assert.deepEqual(server.avisarConHora(sonó + 30 * 60_000), []);
+  const enHoraDe = (h) => {
+    const { hora } = { hora: Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Lima', hour: 'numeric', hourCycle: 'h23' }).format(h)) };
+    return hora >= 8 && hora < 20;
+  };
+  assert.equal(enHoraDe(sonó + 60 * 60_000), true);
+  assert.deepEqual(server.avisarConHora(sonó + 60 * 60_000), [id]);
+  assert.deepEqual(server.avisarConHora(sonó + 2 * 60 * 60_000 + 1000), [id]);
+  const sinTerminar = (await junior.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'checklist_sin_terminar');
+  assert.deepEqual(sinTerminar.map((n) => [n.leida, n.actividad.datos.hechas, n.actividad.datos.total, n.actividad.datos.faltan]),
+    [[false, 0, 1, ['Abrir caja']], [true, 0, 1, ['Abrir caja']]]);
+  // Al completarlo (pasa a Hecho), se calla.
+  const { pendiente: conCasillas } = await data('GET', `/${id}`);
+  await junior.data('PATCH', `/casillas/${conCasillas.casillas[0].id}`, { hecha: true });
+  assert.deepEqual(server.avisarConHora(sonó + 4 * 60 * 60_000), []);
+
+  // Al ponerle hora a un checklist, el pendiente de hoy la toma (si todavía no pasó); sin hora, deja de sonar.
+  const { checklist: otro } = await diego.data('POST', '/checklists', { titulo: 'Cierre', casillas: ['Cerrar caja'], perfil_id: junior.perfil.id });
+  const hoy = (await data('GET', '')).pendientes.find((p) => p.checklist_id === otro.id);
+  assert.equal(hoy.recordar_en, null);
+  await diego.data('PATCH', `/checklists/${otro.id}`, { hora: '23:59' });
+  const conHora = (await data('GET', `/${hoy.id}`)).pendiente.recordar_en;
+  assert.equal(conHora, instanteEnZona(hoy.fecha, '23:59', 'America/Lima'));
+  await diego.data('PATCH', `/checklists/${otro.id}`, { hora: null });
+  assert.equal((await data('GET', `/${hoy.id}`)).pendiente.recordar_en, null);
   const avisos = (await junior.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'recordatorio');
   assert.deepEqual(avisos.map((n) => n.actividad.pendiente_id), [id]);
 });
@@ -3390,4 +3420,49 @@ test('avisos de la IA: de un mensaje suelto en Haciendo, la IA avisa a quien deb
   // Y el equipo lo puede apagar.
   await data('PUT', '/ia', { avisos_automaticos: false });
   assert.equal((await data('GET', '/ia')).ia.avisos_automaticos, false);
+});
+
+test('tipos por área: cada una tiene los suyos (de una plantilla o creados), y un pendiente solo lleva los de su área', async (t) => {
+  const { call, data } = await startServer(t);
+  const { areas, plantillas } = await data('GET', '/areas');
+  assert.deepEqual(areas, []);
+  assert.deepEqual(plantillas.map((p) => p.id), ['desarrollo', 'marketing', 'operaciones', 'rrhh']);
+
+  // Al crearla: con plantilla, la que se llama como ella o, si no hay, sin tipos.
+  const { area: desarrollo } = await data('POST', '/areas', { nombre: 'Desarrollo', plantilla: 'desarrollo' });
+  const { area: operaciones } = await data('POST', '/areas', { nombre: 'Operaciones' });
+  const { area: legal } = await data('POST', '/areas', { nombre: 'Legal' });
+  assert.deepEqual(desarrollo.tipos.map((tipo) => tipo.clave).slice(0, 2), ['feat', 'fix']);
+  assert.equal(operaciones.tipos[0].clave, 'compra');
+  assert.deepEqual([legal.tipos, legal.usa_tipos], [[], false]);
+  assert.equal((await call('POST', '/areas', { nombre: 'Ventas', plantilla: 'nada' })).status, 422);
+
+  // Se crean, cambian y borran; la clave va sin espacios ni repetirse en el área.
+  const conContrato = (await data('POST', `/areas/${legal.id}/tipos`, { clave: 'Contrato:', descripcion: 'Redactar o revisar un contrato', color: '#2563EB' })).area;
+  const contrato = conContrato.tipos[0];
+  assert.deepEqual([contrato.clave, contrato.descripcion, contrato.color, conContrato.usa_tipos], ['contrato', 'Redactar o revisar un contrato', '#2563EB', true]);
+  assert.equal((await call('POST', `/areas/${legal.id}/tipos`, { clave: 'contrato' })).status, 409);
+  assert.equal((await call('POST', `/areas/${legal.id}/tipos`, { clave: 'dos palabras' })).status, 422);
+  // Una plantilla agrega los que faltan, sin repetir.
+  const conPlantilla = (await data('POST', `/areas/${legal.id}/tipos`, { plantilla: 'rrhh' })).area;
+  assert.deepEqual(conPlantilla.tipos.map((tipo) => tipo.clave).slice(0, 3), ['contrato', 'selección', 'ingreso']);
+  assert.equal((await data('POST', `/areas/${legal.id}/tipos`, { plantilla: 'rrhh' })).area.tipos.length, conPlantilla.tipos.length);
+
+  // Un pendiente lleva los de su área; sin área, los de siempre.
+  assert.equal((await data('POST', '', { texto: 'Revisar el contrato', area_id: legal.id, tipo: 'contrato' })).pendiente.tipo, 'contrato');
+  assert.equal((await call('POST', '', { texto: 'Arreglar el login', area_id: legal.id, tipo: 'fix' })).status, 422);
+  assert.equal((await data('POST', '', { texto: 'Arreglar el login', area_id: null, tipo: 'fix' })).pendiente.tipo, 'fix');
+  const { pendiente } = await data('POST', '', { texto: 'Pedir cajas', area_id: operaciones.id, tipo: 'compra' });
+  // Al pasar a un área que no lo tiene, se le cae el tipo.
+  assert.equal((await data('PATCH', `/${pendiente.id}`, { area_id: desarrollo.id })).pendiente.tipo, null);
+  assert.equal((await call('PATCH', `/${pendiente.id}`, { tipo: 'compra' })).status, 422);
+
+  // Cambiar la clave la cambia en sus pendientes; borrarlo se la quita.
+  const { pendiente: otro } = await data('POST', '', { texto: 'Firmar el acuerdo', area_id: legal.id, tipo: 'contrato' });
+  await data('PATCH', `/areas/${legal.id}/tipos/${contrato.id}`, { clave: 'acuerdo', color: '#DC2626' });
+  assert.equal((await data('GET', `/${otro.id}`)).pendiente.tipo, 'acuerdo');
+  const sinAcuerdo = (await data('DELETE', `/areas/${legal.id}/tipos/${contrato.id}`)).area;
+  assert.ok(!sinAcuerdo.tipos.some((tipo) => tipo.clave === 'acuerdo'));
+  assert.equal((await data('GET', `/${otro.id}`)).pendiente.tipo, null);
+  assert.equal((await call('DELETE', `/areas/${desarrollo.id}/tipos/${contrato.id}`)).status, 404);
 });

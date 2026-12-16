@@ -7,7 +7,7 @@ import { haceCuanto } from "@/lib/actividad"
 import type { Pendiente, Perfil } from "@/lib/api"
 import type { Catalogo } from "@/lib/catalogo"
 import { COLUMNAS } from "@/lib/estados"
-import { tipoDe } from "@/lib/tipos"
+import { tipoDe, useAreasDeTipos } from "@/lib/tipos"
 
 // Lo que hace falta para mostrar «#277» en un mensaje como enlace a ese pendiente.
 export type Referencias = {
@@ -55,7 +55,7 @@ export function ReferenciaPendiente({
   referencias: Referencias
 }) {
   const columna = COLUMNAS.find((c) => c.id === pendiente.estado)
-  const tipo = tipoDe(pendiente.tipo)
+  const tipo = tipoDe(useAreasDeTipos(), pendiente.area_id, pendiente.tipo)
   const proyecto = catalogo.proyectos.find((p) => p.id === pendiente.proyecto_id)
   const organizacion = proyecto && catalogo.organizaciones.find((o) => o.id === proyecto.organizacion_id)
   const responsable = pendiente.perfil_id ? perfilesPorId.get(pendiente.perfil_id) : undefined
@@ -90,8 +90,8 @@ export function ReferenciaPendiente({
           <div className="flex items-center gap-1.5 text-muted-foreground">
             <span className="font-mono font-semibold text-foreground">#{pendiente.numero}</span>
             {tipo && (
-              <span className="rounded px-1 font-mono text-[0.7rem] font-semibold text-white" style={{ backgroundColor: tipo.color }} title={tipo.descripcion}>
-                {tipo.id}
+              <span className="rounded px-1 font-mono text-[0.7rem] font-semibold text-white" style={{ backgroundColor: tipo.color }} title={tipo.descripcion ?? undefined}>
+                {tipo.clave}
               </span>
             )}
             {columna && (

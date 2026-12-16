@@ -61,6 +61,7 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   aviso_ia: Sparkles,
   urgente: Siren,
   urgente_sin_cumplir: BellRing,
+  checklist_sin_terminar: BellRing,
   recordatorio: AlarmClock,
   recordar: AlarmClock,
 }

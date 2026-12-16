@@ -79,7 +79,7 @@ export function HechosAnteriores({
                     <CircleCheck className="mt-0.5 text-muted-foreground" />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="truncate font-medium">
-                        {pendiente.tipo && <InsigniaTipo tipo={pendiente.tipo} className="mr-1.5" />}
+                        {pendiente.tipo && <InsigniaTipo tipo={pendiente.tipo} areaId={pendiente.area_id} className="mr-1.5" />}
                         {pendiente.texto}
                       </span>
                       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">

@@ -96,11 +96,12 @@ export function esParaSonar(notificacion: Notificacion, yo: string) {
   if (tipo === "incumplido") return true
   // Lo urgente y los recordatorios le llegan solo a quien le toca: a su responsable.
   if (tipo === "urgente") return Boolean(datos?.urgente)
-  if (tipo === "urgente_sin_cumplir" || tipo === "recordatorio") return true
+  if (tipo === "urgente_sin_cumplir" || tipo === "recordatorio" || tipo === "checklist_sin_terminar") return true
   return false
 }
 
 // Lo urgente suena distinto (y más) que un aviso normal, y su aviso en la página no se va solo.
 export const esUrgente = (notificacion: Notificacion) =>
-  notificacion.actividad.tipo === "urgente_sin_cumplir" || (notificacion.actividad.tipo === "urgente" && Boolean(notificacion.actividad.datos?.urgente))
+  notificacion.actividad.tipo === "urgente_sin_cumplir" ||
+  notificacion.actividad.tipo === "checklist_sin_terminar" || (notificacion.actividad.tipo === "urgente" && Boolean(notificacion.actividad.datos?.urgente))
 

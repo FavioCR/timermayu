@@ -323,7 +323,9 @@ function Contenido({
               className="w-32"
             />
             <span className="text-xs text-muted-foreground">
-              {borrador.hora ? `Cada día le suena a su responsable a las ${borrador.hora}.` : "Sin hora: no suena, solo aparece en su tablero."}
+              {borrador.hora
+                ? `Cada día le suena a su responsable a las ${borrador.hora} y, si no lo completa, cada hora (de 8:00 a 20:00) hasta terminarlo.`
+                : "Sin hora: no suena, solo aparece en su tablero."}
             </span>
             {borrador.hora && (
               <Button type="button" size="sm" variant="ghost" onClick={() => poner({ hora: null })}>

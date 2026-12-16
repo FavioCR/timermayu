@@ -256,7 +256,7 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   assert.match(sinProyecto.datos, /No hay un proyecto "No existe"\. Proyectos: Web/);
   const sinPendiente = await herramienta(diego.auth, 'ver_pendiente', { pendiente: '#9999' });
   assert.match(sinPendiente.datos, /No encontré el pendiente #9999/);
-  const invalido = await herramienta(diego.auth, 'crear_pendiente', { titulo: '' });
+  const invalido = await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: '' });
   assert.match(invalido.datos, /422: texto_invalido/);
   const desconocida = await (await mcp(diego.auth, 'tools/call', { name: 'borrar_todo', arguments: {} })).json();
   assert.equal(desconocida.error.code, -32602);
@@ -289,7 +289,7 @@ test('con el MCP se ven y se atienden las observaciones que la IA anotó del cha
   const diego = await conContrasena('Diego');
   const favio = await conContrasena('Favio');
 
-  const { datos: { creado } } = await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Compra de planes', responsable: 'yo', tipo: 'feat' });
+  const { datos: { creado } } = await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Compra de planes', responsable: 'yo', tipo: 'feat' });
   assert.match((await herramienta(diego.auth, 'leer_observaciones', { pendiente: `#${creado.numero}` })).datos, /422: observaciones_solo_hechos/);
   await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: creado.numero, estado: 'hecho' });
   await herramienta(favio.auth, 'comentar_pendiente', { pendiente: creado.numero, texto: 'Inicio sesión y no me lleva a pagar' });
@@ -341,16 +341,16 @@ test('con el MCP se usan las áreas y se ven y publican anuncios', async (t) => 
 
   const contexto = (await herramienta(favio.auth, 'ver_contexto')).datos;
   assert.deepEqual(contexto.yo.areas, ['RRHH']);
-  assert.deepEqual(contexto.areas.map((a) => [a.nombre, a.personas, a.usa_tipos]), [['Desarrollo', ['Diego'], true], ['RRHH', ['Favio'], false]]);
+  assert.deepEqual(contexto.areas.map((a) => [a.nombre, a.personas, a.tipos[0].split(' ')[0]]), [['Desarrollo', ['Diego'], 'feat'], ['RRHH', ['Favio'], 'selección']]);
 
   // Sin decir el área, la de quien lo hace; se puede cambiar y filtrar por área.
-  const creado = (await herramienta(favio.auth, 'crear_pendiente', { titulo: 'Contratar diseñador', responsable: 'yo' })).datos.creado;
+  const creado = (await herramienta(favio.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Contratar diseñador', responsable: 'yo' })).datos.creado;
   assert.equal(creado.area, 'RRHH');
-  const otro = (await herramienta(favio.auth, 'crear_pendiente', { titulo: 'Arreglar el login', area: 'desarrollo' })).datos.creado;
+  const otro = (await herramienta(favio.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Arreglar el login', area: 'desarrollo' })).datos.creado;
   assert.equal(otro.area, 'Desarrollo');
   assert.equal((await herramienta(favio.auth, 'actualizar_pendiente', { pendiente: `#${otro.numero}`, area: 'ninguna' })).datos.actualizado.area, undefined);
   assert.deepEqual((await herramienta(favio.auth, 'listar_pendientes', { area: 'RRHH' })).datos.pendientes.map((p) => p.titulo), ['Contratar diseñador']);
-  const mala = await herramienta(favio.auth, 'crear_pendiente', { titulo: 'X', area: 'Ventas' });
+  const mala = await herramienta(favio.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'X', area: 'Ventas' });
   assert.equal(mala.error, true);
   assert.match(mala.datos, /No hay un área "Ventas". Áreas: Desarrollo, RRHH/);
 
@@ -477,7 +477,7 @@ test('el MCP adjunta desde una dirección y deja ver imágenes y archivos, sin p
   });
   const { base, herramienta } = await startServer(t, { imagenesDeRedesInternas: true });
   const { herramienta: sinRedesInternas } = await startServer(t);
-  const crear = async (h, auth) => (await h(auth, 'crear_pendiente', { titulo: 'Con archivos', tipo: null })).datos.creado;
+  const crear = async (h, auth) => (await h(auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Con archivos', tipo: null })).datos.creado;
   const pendiente = await crear(herramienta, equipo);
 
   // Un archivo de texto a la lista del pendiente; se lee con ver_archivo.
@@ -549,7 +549,7 @@ test('el MCP adjunta desde una dirección y deja ver imágenes y archivos, sin p
 test('preparar_subida da un enlace de un solo uso y un comando que sube un archivo local por partes', async (t) => {
   const { base, conContrasena, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');
-  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Subir cosas', tipo: null })).datos.creado;
+  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Subir cosas', tipo: null })).datos.creado;
   const preparar = async (args) => (await herramienta(diego.auth, 'preparar_subida', { pendiente: pendiente.id, ...args })).datos;
   const subirParte = (url, parte, { tamano, desde }) => fetch(url.replace(PUBLICA, base), {
     method: 'PUT', headers: { 'X-Tamano': String(tamano), 'X-Desde': String(desde) }, body: parte,
@@ -621,7 +621,7 @@ test('preparar_subida da un enlace de un solo uso y un comando que sube un archi
 test('adjuntar_base64: para agentes sin internet ni terminal, un archivo chico va en la llamada', async (t) => {
   const { conContrasena, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');
-  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Base64', tipo: null })).datos.creado;
+  const pendiente = (await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Base64', tipo: null })).datos.creado;
   const adjuntar = (args) => herramienta(diego.auth, 'adjuntar_base64', { pendiente: `#${pendiente.numero}`, ...args });
 
   const alChat = await adjuntar({ nombre: 'captura.png', contenido_base64: PNG.toString('base64'), donde: 'chat', mensaje: 'Así se ve' });
@@ -671,7 +671,7 @@ test('OAuth: demasiados intentos muestran la página (no JSON) y un cuerpo enorm
 test('ver_pendiente avisa de ver_archivo cuando la descripción tiene imágenes aunque no haya adjuntos', async (t) => {
   const sitio = await startSitio(t, { '/foto.png': { contenido: PNG, tipo: 'image/png' } });
   const { herramienta } = await startServer(t, { imagenesDeRedesInternas: true });
-  const pendiente = (await herramienta(equipo, 'crear_pendiente', { titulo: 'Solo imagen', tipo: null })).datos.creado;
+  const pendiente = (await herramienta(equipo, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Solo imagen', tipo: null })).datos.creado;
   const sinNada = (await herramienta(equipo, 'ver_pendiente', { pendiente: pendiente.id })).datos;
   assert.equal(sinNada.nota, undefined);
   await herramienta(equipo, 'adjuntar_desde_url', { pendiente: pendiente.id, url: `${sitio}/foto.png`, donde: 'descripcion' });
@@ -708,7 +708,7 @@ test('un agente actúa en nombre de otra persona solo con su permiso, y queda ma
   assert.doesNotMatch(await inicio(favio.auth), /cuenta es de agente/);
   assert.match((await herramienta(favio.auth, 'comentar_pendiente', { pendiente: '#1', texto: 'x', como: 'Junior' })).datos, /No encontré|Solo una cuenta de agente/);
 
-  const { creado } = (await herramienta(junior.auth, 'crear_pendiente', { titulo: 'Arreglar login', responsable: 'Favio', tipo: null })).datos;
+  const { creado } = (await herramienta(junior.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Arreglar login', responsable: 'Favio', tipo: null })).datos;
   const comentar = (args = {}) => herramienta(bot.auth, 'comentar_pendiente', { pendiente: creado.id, texto: 'Listo, @Junior', como: 'Favio', ...args });
   const bandeja = () => herramienta(bot.auth, 'mi_bandeja', { como: 'Favio' });
 
@@ -745,7 +745,7 @@ test('un agente actúa en nombre de otra persona solo con su permiso, y queda ma
   assert.deepEqual((await api('GET', `/${creado.id}`)).datos.pendiente.aprobaciones, []);
 
   // Crear, mover y pasar a otro también quedan marcados.
-  const nuevo = (await herramienta(bot.auth, 'crear_pendiente', { titulo: 'En su nombre', tipo: null, como: 'Favio' })).datos.creado;
+  const nuevo = (await herramienta(bot.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'En su nombre', tipo: null, como: 'Favio' })).datos.creado;
   assert.equal((await herramienta(bot.auth, 'actualizar_pendiente', { pendiente: nuevo.id, estado: 'haciendo', como: 'Favio' })).error, false);
   assert.equal((await herramienta(bot.auth, 'traspasar_pendiente', { pendiente: nuevo.id, a: 'Junior', como: 'Favio' })).error, false);
   const { datos: { actividad } } = await api('GET', `/${nuevo.id}/actividad`);
@@ -760,11 +760,11 @@ test('un agente actúa en nombre de otra persona solo con su permiso, y queda ma
   assert.equal((await api('GET', `/${secreto.id}/comentarios`, undefined, como(favio))).datos.comentarios.length, 0);
 
   // "yo", hablando como Favio, es Favio.
-  const deYo = (await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Para mí', responsable: 'yo', tipo: null, como: 'Favio' })).datos.creado;
+  const deYo = (await herramienta(bot.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Para mí', responsable: 'yo', tipo: null, como: 'Favio' })).datos.creado;
   assert.equal(deYo.responsable, 'Favio');
 
   // Al crear sin proyecto o sin responsable se crea igual, pero se recomienda completarlo.
-  assert.match((await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Suelto', tipo: null })).datos.recomendacion, /sin proyecto ni responsable/);
+  assert.match((await herramienta(bot.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Suelto', tipo: null })).datos.recomendacion, /sin proyecto ni responsable/);
   const abierto = (await api('POST', '/proyectos', { nombre: 'Abierto' })).datos.proyecto;
   assert.equal((await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Completo', tipo: null, proyecto: abierto.nombre, responsable: 'Favio' })).datos.recomendacion, undefined);
 
@@ -824,13 +824,12 @@ test('con el MCP se programan checklists diarios y se marcan sus casillas', asyn
   const junior = await conContrasena('Junior');
   await api('POST', '/areas', { nombre: 'Operaciones', miembros: [junior.perfil.id] });
 
-  const mal = await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: ['Abrir'], dias: ['feriado'] });
+  const mal = await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Apertura', casillas: ['Abrir'], dias: ['feriado'] });
   assert.equal(mal.error, true);
   assert.match(mal.datos, /No entiendo el día "feriado"/);
-  assert.equal((await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: [' '] })).error, true);
+  assert.equal((await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Apertura', casillas: [' '] })).error, true);
 
-  const programado = (await herramienta(diego.auth, 'programar_checklist', {
-    titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar vitrinas', 'Encender luces'], responsable: 'Junior',
+  const programado = (await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar vitrinas', 'Encender luces'], responsable: 'Junior',
   })).datos;
   assert.deepEqual([programado.programado.responsable, programado.programado.dias, programado.programado.programado_por], ['Junior', 'todos', 'Diego']);
   const numero = programado.pendiente_de_hoy.numero;
@@ -856,9 +855,9 @@ test('con el MCP se programan checklists diarios y se marcan sus casillas', asyn
   assert.deepEqual(checklists.map((c) => [c.titulo, c.dias, c.programado_por, c.ultimos_dias[0].casillas]), [['Apertura de tienda', 'todos', 'Diego', '2/3']]);
   assert.deepEqual((await herramienta(diego.auth, 'ver_checklists', { responsable: 'yo' })).datos.checklists, []);
 
-  const laborables = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Cierre', casillas: ['Cerrar caja'], dias: ['laborables'] })).datos;
+  const laborables = (await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Cierre', casillas: ['Cerrar caja'], dias: ['laborables'] })).datos;
   assert.deepEqual(laborables.programado.dias, ['lunes', 'martes', 'miercoles', 'jueves', 'viernes']);
-  const fin = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Inventario', casillas: ['Contar'], dias: ['sáb', 'Domingo'] })).datos;
+  const fin = (await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Inventario', casillas: ['Contar'], dias: ['sáb', 'Domingo'] })).datos;
   assert.deepEqual(fin.programado.dias, ['sabado', 'domingo']);
 });
 
@@ -868,7 +867,7 @@ test('con el MCP se editan las casillas, se cambia o pausa un checklist y la ban
   const junior = await conContrasena('Junior');
 
   // Casillas en un pendiente cualquiera: agregar, cambiar y quitar (por número o por texto).
-  const creado = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Preparar la feria', responsable: 'yo' })).datos.creado;
+  const creado = (await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Preparar la feria', responsable: 'yo' })).datos.creado;
   let editado = (await herramienta(diego.auth, 'editar_casillas', { pendiente: `#${creado.numero}`, agregar: ['Stand', 'Folletos', 'Banner'] })).datos.pendiente;
   assert.deepEqual(editado.casillas.map((c) => c.texto), ['Stand', 'Folletos', 'Banner']);
   editado = (await herramienta(diego.auth, 'editar_casillas', {
@@ -884,8 +883,7 @@ test('con el MCP se editan las casillas, se cambia o pausa un checklist y la ban
   assert.equal((await herramienta(diego.auth, 'mi_bandeja')).datos.checklists_de_hoy, undefined);
 
   // El checklist de hoy sale aparte en la bandeja de Junior (y no en mis_pendientes).
-  const { pendiente_de_hoy: deHoy } = (await herramienta(diego.auth, 'programar_checklist', {
-    titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar'], responsable: 'Junior',
+  const { pendiente_de_hoy: deHoy } = (await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar'], responsable: 'Junior',
   })).datos;
   let bandeja = (await herramienta(junior.auth, 'mi_bandeja')).datos;
   assert.deepEqual(bandeja.checklists_de_hoy.map((c) => [c.numero, c.marcadas, c.faltan, c.responsable]), [[deHoy.numero, '0/2', ['Abrir caja', 'Limpiar'], 'Junior']]);
@@ -918,7 +916,7 @@ test('con el MCP se marcan urgentes y recordatorios, y la bandeja trae primero l
   const { conContrasena, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');
   const junior = await conContrasena('Junior');
-  const creado = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Caja sin cambio', responsable: 'Junior', urgente: true })).datos.creado;
+  const creado = (await herramienta(diego.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Caja sin cambio', responsable: 'Junior', urgente: true })).datos.creado;
   assert.equal(creado.urgente.marcado_por, 'Diego');
   const bandeja = (await herramienta(junior.auth, 'mi_bandeja')).datos;
   assert.deepEqual(bandeja.urgentes.map((p) => p.numero), [creado.numero]);
@@ -929,8 +927,35 @@ test('con el MCP se marcan urgentes y recordatorios, y la bandeja trae primero l
   assert.match((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${creado.numero}`, recordar_en: 'mañana' })).datos, /ISO 8601/);
   assert.equal((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${creado.numero}`, recordar_en: 'ninguno' })).datos.actualizado.recordar_en, undefined);
 
-  const programado = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: ['Abrir'], hora: '8:30' })).datos.programado;
+  const programado = (await herramienta(diego.auth, 'programar_checklist', { proyecto: 'ninguno', titulo: 'Apertura', casillas: ['Abrir'], hora: '8:30' })).datos.programado;
   assert.equal(programado.suena_a_las, '08:30');
   assert.match((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura', hora: '8 de la mañana' })).datos, /HH:MM/);
   assert.equal((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura', hora: null })).datos.actualizado.suena_a_las, undefined);
+});
+
+test('con el MCP, crear un pendiente o programar un checklist exige su organización y proyecto (o "ninguno")', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const sinProyecto = await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Algo' });
+  assert.match(sinProyecto.datos, /Falta el proyecto/);
+  assert.match((await herramienta(diego.auth, 'programar_checklist', { titulo: 'Rutina', casillas: ['a'] })).datos, /Organización \/ Proyecto/);
+  assert.ok((await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Algo', proyecto: 'ninguno' })).datos.creado);
+});
+
+test('con el MCP se ven los tipos de cada área, se crean o quitan, y un tipo que no es del área se explica', async (t) => {
+  const { conContrasena, herramienta, api } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  await api('POST', '/areas', { nombre: 'Marketing', miembros: [diego.perfil.id] });
+  const contexto = (await herramienta(diego.auth, 'ver_contexto')).datos;
+  assert.match(contexto.areas[0].tipos[0], /^post \(/);
+  assert.ok(contexto.tipos_sin_area.some((tipo) => tipo.startsWith('fix')));
+
+  const editado = (await herramienta(diego.auth, 'editar_tipos', { area: 'marketing', agregar: [{ clave: 'Podcast', descripcion: 'Episodio' }], quitar: ['ads'] })).datos;
+  assert.ok(editado.tipos.includes('podcast (Episodio)'));
+  assert.ok(!editado.tipos.some((tipo) => tipo.startsWith('ads')));
+  assert.match((await herramienta(diego.auth, 'editar_tipos', { area: 'Marketing', quitar: ['nada'] })).datos, /no tiene nada/);
+
+  assert.equal((await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Grabar', proyecto: 'ninguno', area: 'Marketing', tipo: 'podcast' })).datos.creado.tipo, 'podcast');
+  assert.match((await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Arreglar', proyecto: 'ninguno', area: 'Marketing', tipo: 'fix' })).datos,
+    /no es de los del área.*Marketing: post/s);
 });

@@ -2,7 +2,8 @@ import type { Apariencia } from "@/lib/apariencia"
 
 export type Estado = "pendiente" | "haciendo" | "hecho"
 
-export type TipoTrabajo = "feat" | "fix" | "refactor" | "perf" | "docs" | "test" | "style" | "chore" | "ci"
+// El tipo de un pendiente: la clave de uno de los tipos de su área ("fix", "post"…).
+export type TipoTrabajo = string
 
 // Un pedido de revisión abierto: a quién se le pidió, quién y cuándo, y cuándo lo abrió (null: «sin leer»). Se cierra
 // cuando lo aprueba o lo rebota, si sale de Hecho o si queda a su cargo.
@@ -214,9 +215,12 @@ export type Organizacion = {
 
 // La memoria del equipo: un documento de notas (Markdown) que escriben personas e IAs y que leen la IA del tablero y los
 // agentes del MCP. version 0: nadie escribió todavía.
-// Un área del equipo (Desarrollo, RRHH, Marketing, Operaciones…) con sus personas. usa_tipos: sus pendientes llevan el
-// tipo de los commits (feat, fix…), que es cosa de Desarrollo.
-export type Area = { id: string; nombre: string; color: string; usa_tipos: boolean; miembros: string[]; creado_en: string }
+// Un área del equipo (Desarrollo, RRHH, Marketing, Operaciones…) con sus personas y los tipos que llevan sus pendientes
+// (feat, fix… en Desarrollo; post, campaña… en Marketing). usa_tipos: si tiene alguno.
+export type TipoDeArea = { id?: string; clave: string; descripcion: string | null; color: string }
+export type Area = { id: string; nombre: string; color: string; usa_tipos: boolean; miembros: string[]; tipos: TipoDeArea[]; creado_en: string }
+// Tipos listos para ponerle a un área de una vez.
+export type PlantillaDeTipos = { id: string; nombre: string; tipos: TipoDeArea[] }
 
 // Un aviso para todo el equipo (area_id null) o para un área. destinatarios: las personas a las que va (sin su autor);
 // lecturas: cuáles ya lo leyeron. para_mi y leido: de quien entró.
@@ -275,6 +279,7 @@ export type TipoActividad =
   | "aviso_ia"
   | "urgente"
   | "urgente_sin_cumplir"
+  | "checklist_sin_terminar"
   | "recordatorio"
   | "recordar"
 
@@ -538,7 +543,11 @@ const MENSAJES: Record<string, string> = {
   nota_invalida: "La nota puede tener hasta 500 caracteres.",
   respuesta_invalida: "El mensaje al que respondías ya no está.",
   etiqueta_duplicada: "Ya hay una etiqueta con ese nombre.",
-  tipo_invalido: "Ese tipo no existe. Recarga la página.",
+  tipo_invalido: "Ese tipo no es de los del área del pendiente.",
+  tipo_duplicado: "Esa área ya tiene un tipo con esa clave.",
+  clave_de_tipo_invalida: "El tipo va corto (hasta 20 letras) y sin espacios, como fix o post.",
+  demasiados_tipos: "Esa área ya tiene demasiados tipos.",
+  plantilla_invalida: "Esa plantilla no existe.",
   etiquetas_invalidas: "Alguna de esas etiquetas ya no existe. Recarga la página.",
   clave_invalida: "Esa clave no parece válida: pégala completa, sin espacios.",
   modelo_invalido: "Escribe el nombre del modelo, sin espacios.",
@@ -1061,11 +1070,23 @@ export const api = {
   },
   areas: {
     listar: (credenciales: string) => pedir<{ areas: Area[] }>(credenciales, "GET", "/areas").then((data) => data.areas),
-    crear: (credenciales: string, datos: { nombre: string; color?: string; usa_tipos?: boolean; miembros?: string[] }) =>
+    plantillas: (credenciales: string) =>
+      pedir<{ plantillas: PlantillaDeTipos[] }>(credenciales, "GET", "/areas").then((data) => data.plantillas ?? []),
+    // Sin plantilla, la que se llama como ella (Marketing, Operaciones…), si hay.
+    crear: (credenciales: string, datos: { nombre: string; color?: string; plantilla?: string; miembros?: string[] }) =>
       pedir<{ area: Area }>(credenciales, "POST", "/areas", datos).then((data) => data.area),
-    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Area, "nombre" | "color" | "usa_tipos" | "miembros">>) =>
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Area, "nombre" | "color" | "miembros">>) =>
       pedir<{ area: Area }>(credenciales, "PATCH", `/areas/${id}`, cambios).then((data) => data.area),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/areas/${id}`),
+    // Los tipos de un área: cada cambio devuelve el área con todos los suyos. Borrar uno se lo quita a sus pendientes.
+    tipos: {
+      crear: (credenciales: string, areaId: string, datos: { clave: string; descripcion?: string | null; color?: string } | { plantilla: string }) =>
+        pedir<{ area: Area }>(credenciales, "POST", `/areas/${areaId}/tipos`, datos).then((data) => data.area),
+      actualizar: (credenciales: string, areaId: string, tipoId: string, cambios: Partial<Pick<TipoDeArea, "clave" | "descripcion" | "color">>) =>
+        pedir<{ area: Area }>(credenciales, "PATCH", `/areas/${areaId}/tipos/${tipoId}`, cambios).then((data) => data.area),
+      borrar: (credenciales: string, areaId: string, tipoId: string) =>
+        pedir<{ area: Area }>(credenciales, "DELETE", `/areas/${areaId}/tipos/${tipoId}`).then((data) => data.area),
+    },
   },
   anuncios: {
     listar: (credenciales: string) => pedir<{ anuncios: Anuncio[] }>(credenciales, "GET", "/anuncios").then((data) => data.anuncios),
@@ -1119,10 +1140,12 @@ export const api = {
     // Las imágenes van en base64 dentro del JSON (sin el prefijo "data:…;base64,").
     // La IA puede tardar más de lo que el servidor web espera una respuesta (12 s): queda trabajando allá y se le
     // pregunta cada poco hasta que termina.
-    sugerir: async (credenciales: string, texto: string, proyectoId: string | null, imagenes: string[] = []) => {
+    // Con areaId (null: sin área), la IA usa los tipos de esa área; sin él, los del área de cada responsable.
+    sugerir: async (credenciales: string, texto: string, proyectoId: string | null, imagenes: string[] = [], areaId?: string | null) => {
       const { trabajo } = await pedir<{ trabajo: string }>(credenciales, "POST", "/ia/sugerir?trabajo", {
         texto,
         proyecto_id: proyectoId,
+        ...(areaId !== undefined && { area_id: areaId }),
         imagenes: imagenes.map((datos) => ({ datos })),
       })
       return (await esperarTrabajo<{ sugerencias: Sugerencia[] }>(credenciales, `/ia/sugerir/${trabajo}`)).sugerencias

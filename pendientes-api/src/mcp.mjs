@@ -12,7 +12,6 @@ import { adjuntar, DONDE, ErrorDeHerramienta, formasDeSubir, MAX_IMAGEN_DESCRIPC
 
 export const VERSIONES_MCP = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
-const TIPOS = ['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'style', 'chore', 'ci'];
 const ES_UUID = /^[0-9a-f-]{36}$/;
 const MAX_LISTA = 200;
 
@@ -33,7 +32,10 @@ escribir_memoria: agregar para sumar una nota al final; reemplazar (con la versi
 reordenar lo que ya hay, conservando lo demás. No escribas nada por tu cuenta: propónlo.
 Áreas: el equipo se divide en áreas (Desarrollo, RRHH, Marketing, Operaciones…), cada una con sus personas (ver_contexto).
 Cada pendiente es de un área; si no la indicas, queda en la de su responsable o en la tuya. Todos ven todas las áreas.
-El tipo (feat, fix…) es solo para las áreas que lo usan (usa_tipos); en las demás déjalo sin tipo y usa etiquetas.
+Tipos: cada área tiene los suyos (feat, fix… en Desarrollo; post, campaña… en Marketing; compra, proveedor… en
+Operaciones), que ver_contexto lista por área; un pendiente solo lleva uno de los de su área (sin área, los de Desarrollo).
+Si un área no tiene tipos, déjalo sin tipo y usa etiquetas. editar_tipos crea o quita tipos de un área, o le pone una
+plantilla: solo cuando el usuario lo pida.
 Anuncios: avisos para todo el equipo o para un área (feriados, reuniones, cambios…). ver_anuncios los muestra;
 publicar_anuncio publica uno y le avisa a todos sus destinatarios: solo cuando el usuario lo pida, y muéstrale antes el texto.
 Urgentes: un pendiente marcado urgente (urgente: true) le suena a su responsable enseguida y cada hora, de 8:00 a 20:00
@@ -48,9 +50,13 @@ cambia o lo pausa (solo cuando el usuario lo pida).
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
-Al crear un pendiente, indica siempre que puedas a qué proyecto va y quién es el responsable. Si el usuario no lo dijo y no
-queda claro por la conversación, pregúntaselo antes de crearlo, en un solo mensaje y con las opciones de ver_contexto; no lo
-inventes. Si prefiere dejarlo sin proyecto o sin responsable, créalo así.
+Al crear un pendiente o programar un checklist, indica siempre a qué organización y proyecto va ("Organización / Proyecto")
+y quién es el responsable. Si el usuario no lo dijo y no queda claro por la conversación, pregúntaselo antes de crearlo, en
+un solo mensaje y con las opciones de ver_contexto; no lo inventes. Si prefiere dejarlo sin proyecto, pasa proyecto "ninguno";
+sin responsable, créalo sin él.
+Chat y descripción son cosas distintas. La descripción dice QUÉ hay que hacer (contexto, requisitos, criterios); solo se
+cambia si el usuario pide cambiar lo que hay que hacer. Todo lo demás (comentarios, avances, respuestas, preguntas, pedidos,
+resultados de una revisión, notas) va como mensaje en el chat del pendiente con comentar_pendiente, nunca en la descripción.
 En los mensajes y la descripción, @Nombre menciona (y avisa) a esa persona.
 Imágenes y archivos: ver_archivo muestra una imagen o lee un archivo de texto (o da un enlace para descargarlo). Para
 adjuntar, en este orden:
@@ -277,8 +283,15 @@ const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 5
 const campos = {
   estado: { type: 'string', enum: ESTADOS, description: 'pendiente = Por hacer, haciendo, hecho.' },
   proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre; "ninguno" lo deja sin proyecto.' },
+  proyectoObligatorio: {
+    type: 'string',
+    description: 'Obligatorio: la organización y el proyecto, "Organización / Proyecto" (de ver_contexto). Si el usuario no lo dijo, pregúntaselo; "ninguno" solo si pide dejarlo sin proyecto.',
+  },
   area: { type: 'string', description: 'Nombre del área (las de ver_contexto: Desarrollo, Marketing, RRHH…); "ninguna" lo deja sin área.' },
-  tipo: { type: ['string', 'null'], enum: [...TIPOS, null], description: 'Tipo de trabajo, como en los commits convencionales; null es sin tipo. Solo en áreas que usan tipos (usa_tipos).' },
+  tipo: {
+    type: ['string', 'null'],
+    description: 'El tipo, uno de los del área del pendiente (ver_contexto los lista por área: feat, fix… en Desarrollo; post, campaña… en Marketing); null es sin tipo.',
+  },
   etiquetas: { type: 'array', items: { type: 'string' }, description: 'Nombres de etiquetas que ya existen (reemplaza las que tenga).' },
   revisores: { type: 'array', items: { type: 'string' }, description: 'Nombres de los perfiles a los que se les pide revisarlo cada vez que llega a Hecho (reemplaza los que tenga).' },
   urgente: {
@@ -351,8 +364,8 @@ export const HERRAMIENTAS = [
     name: 'crear_pendiente',
     title: 'Crear un pendiente',
     description: 'Crea un pendiente. Si no se dice el tipo, la IA del equipo lo elige (si está configurada). '
-      + 'Se recomienda indicar proyecto y responsable: si no los sabes, pregúntaselos al usuario antes de crearlo, sin inventarlos. Si prefiere no ponerlos, créalo sin ellos '
-      + '(sin responsable, queda arriba de Por hacer).',
+      + 'El proyecto es obligatorio, con su organización ("Organización / Proyecto"): si no lo sabes, pregúntaselo al usuario antes de crearlo, sin inventarlo; '
+      + 'si prefiere no ponerlo, "ninguno". Indica también el responsable (sin responsable, queda arriba de Por hacer).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -360,7 +373,7 @@ export const HERRAMIENTAS = [
         descripcion: descripcionParam,
         estado: campos.estado,
         responsable: perfilParam('Responsable'),
-        proyecto: campos.proyecto,
+        proyecto: campos.proyectoObligatorio,
         area: campos.area,
         tipo: campos.tipo,
         etiquetas: campos.etiquetas,
@@ -368,7 +381,7 @@ export const HERRAMIENTAS = [
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
       },
-      required: ['titulo'],
+      required: ['titulo', 'proyecto'],
     },
     annotations: ESCRITURA,
   },
@@ -390,8 +403,14 @@ export const HERRAMIENTAS = [
         revisores: campos.revisores,
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
-        descripcion: { ...descripcionParam, description: `Reemplaza TODA la descripción. ${descripcionParam.description} Una cadena vacía la borra.` },
-        agregar_a_descripcion: { ...descripcionParam, description: `Se agrega al final de la descripción, sin tocar lo que ya tiene. ${descripcionParam.description}` },
+        descripcion: {
+          ...descripcionParam,
+          description: `Reemplaza TODA la descripción (lo que hay que hacer). Comentarios, avances o respuestas van al chat con comentar_pendiente, no aquí. ${descripcionParam.description} Una cadena vacía la borra.`,
+        },
+        agregar_a_descripcion: {
+          ...descripcionParam,
+          description: `Se agrega al final de la descripción, sin tocar lo que ya tiene: solo para completar lo que hay que hacer (un requisito, un paso). Comentarios, avances o respuestas van al chat con comentar_pendiente. ${descripcionParam.description}`,
+        },
       },
       required: ['pendiente'],
     },
@@ -400,7 +419,8 @@ export const HERRAMIENTAS = [
   {
     name: 'comentar_pendiente',
     title: 'Escribir en el chat de un pendiente',
-    description: 'Deja un comentario en el chat de un pendiente, o responde a un mensaje. Acepta Markdown simple (**negrita**, _cursiva_, `código`, '
+    description: 'Deja un comentario en el chat de un pendiente, o responde a un mensaje. Aquí van los comentarios, avances, respuestas, preguntas y notas '
+      + '(no en la descripción, que es solo lo que hay que hacer). Acepta Markdown simple (**negrita**, _cursiva_, `código`, '
       + 'listas con - o 1., ``` bloques de código, [enlaces](url)). @Nombre menciona y avisa a esa persona. Para un mensaje con un archivo, usa adjuntar_desde_url, preparar_subida o adjuntar_base64 con donde "chat".',
     inputSchema: {
       type: 'object',
@@ -628,6 +648,35 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'editar_tipos',
+    title: 'Crear o quitar tipos de un área',
+    description: 'Los tipos de un área (lo que va antes del título: "fix", "post", "compra"…): agrega tipos nuevos, quita los que sobran o le pone '
+      + 'una plantilla (desarrollo, marketing, operaciones, rrhh: agrega los que le falten). Quitar un tipo se lo quita a sus pendientes. '
+      + 'Solo cuando el usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        area: { type: 'string', description: 'El área (de ver_contexto).' },
+        agregar: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              clave: { type: 'string', description: 'Corta, en minúscula y sin espacios (hasta 20): "post", "contrato".' },
+              descripcion: { type: 'string', description: 'Qué es, en pocas palabras.' },
+              color: { type: 'string', description: 'Color #RRGGBB (opcional).' },
+            },
+            required: ['clave'],
+          },
+        },
+        quitar: { type: 'array', items: { type: 'string' }, description: 'Claves de los tipos a quitar.' },
+        plantilla: { type: 'string', enum: ['desarrollo', 'marketing', 'operaciones', 'rrhh'] },
+      },
+      required: ['area'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'marcar_casilla',
     title: 'Marcar una casilla',
     description: 'Marca (o desmarca) una casilla del checklist de un pendiente. La primera que se marca lo pasa a Haciendo; al marcar todas, '
@@ -695,11 +744,14 @@ export const HERRAMIENTAS = [
           description: 'Qué días de la semana (lunes … domingo). Sin días: todos. También vale ["laborables"] o ["fines de semana"].',
         },
         area: { type: 'string', description: 'El área (si no se dice, la del responsable).' },
-        proyecto: { type: 'string', description: 'El proyecto, si va en uno.' },
+        proyecto: campos.proyectoObligatorio,
         revisores: { type: 'array', items: { type: 'string' }, description: 'A quiénes pedirles revisión cuando cada día llegue a Hecho.' },
-        hora: { type: ['string', 'null'], description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable. null: sin hora.' },
+        hora: {
+          type: ['string', 'null'],
+          description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable; si no lo completa, le vuelve a avisar cada hora (8:00–20:00) hasta terminarlo. null: sin hora.',
+        },
       },
-      required: ['titulo', 'casillas'],
+      required: ['titulo', 'casillas', 'proyecto'],
     },
     annotations: ESCRITURA,
   },
@@ -720,7 +772,10 @@ export const HERRAMIENTAS = [
         proyecto: { type: 'string', description: 'El proyecto ("ninguno" para quitarlo).' },
         revisores: { type: 'array', items: { type: 'string' }, description: 'La lista completa de revisores.' },
         activo: { type: 'boolean', description: 'false para pausarlo (no crea pendientes); true para reanudarlo.' },
-        hora: { type: ['string', 'null'], description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable. null: sin hora.' },
+        hora: {
+          type: ['string', 'null'],
+          description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable; si no lo completa, le vuelve a avisar cada hora (8:00–20:00) hasta terminarlo. null: sin hora.',
+        },
       },
       required: ['checklist'],
     },
@@ -752,12 +807,17 @@ const HERRAMIENTAS_DE_AGENTE = HERRAMIENTAS.map((h) => (EN_NOMBRE_DE_OTRO.includ
 const herramientasPara = (esAgente) => (esAgente ? HERRAMIENTAS_DE_AGENTE : HERRAMIENTAS);
 
 // Las herramientas, sobre `api(method, ruta, body)`: el API de Pendientes como la persona conectada.
+// Para los errores: los tipos de cada área, para que el modelo corrija.
+const TIPOS_POR_AREA = Symbol('tiposPorArea');
+
 function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario, tipoDeArchivo, esAgente, apiEnNombreDe }) {
   const enlace = (id) => `${urlTablero}?p=${id}`;
   let cache;
   async function catalogo() {
     cache ??= await Promise.all([api('GET', '/perfiles'), api('GET', '/proyectos'), api('GET', '/organizaciones'), api('GET', '/etiquetas'), api('GET', '/areas')])
-      .then(([{ perfiles }, { proyectos }, { organizaciones }, { etiquetas }, { areas }]) => ({ perfiles, proyectos, organizaciones, etiquetas, areas }));
+      .then(([{ perfiles }, { proyectos }, { organizaciones }, { etiquetas }, { areas, plantillas }]) => ({
+        perfiles, proyectos, organizaciones, etiquetas, areas, plantillas, tiposSinArea: plantillas.find((p) => p.id === 'desarrollo')?.tipos ?? [],
+      }));
     return cache;
   }
   const nombreDe = (cat, id) => (id ? cat.perfiles.find((p) => p.id === id)?.nombre ?? id : null);
@@ -780,6 +840,14 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if (!perfil) throw new ErrorDeHerramienta(`No hay un perfil "${valor}". Perfiles: ${cat.perfiles.map((p) => p.nombre).join(', ')}.`);
     return perfil.id;
   }
+  // Lo que se crea siempre dice a qué organización y proyecto va (o "ninguno", si el usuario lo pidió así).
+  async function exigirProyecto(args) {
+    if (typeof args.proyecto === 'string' && args.proyecto.trim()) return;
+    const cat = await catalogo();
+    throw new ErrorDeHerramienta('Falta el proyecto. Pregúntale al usuario a qué organización y proyecto va y vuelve a llamar con proyecto '
+      + `"Organización / Proyecto" (o "ninguno" si quiere dejarlo sin proyecto). Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
+  }
+
   function proyectoDe(cat, valor) {
     const buscado = normal(valor);
     if (['', 'ninguno', 'sin proyecto'].includes(buscado)) return null;
@@ -798,6 +866,11 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     return area.id;
   }
   const nombreDeArea = (cat, id) => (id ? cat.areas.find((a) => a.id === id)?.nombre ?? id : null);
+  async function tiposPorArea() {
+    const cat = await catalogo();
+    return `Tipos por área: ${cat.areas.map((a) => `${a.nombre}: ${a.tipos.map((t) => t.clave).join(', ') || 'ninguno (sin tipo)'}`).join('. ')}`
+      + `${cat.areas.length ? '. ' : ''}Sin área: ${cat.tiposSinArea.map((t) => t.clave).join(', ')}.`;
+  }
   function etiquetaDe(cat, valor) {
     const etiqueta = cat.etiquetas.find((e) => e.id === valor || normal(e.nombre) === normal(valor));
     if (!etiqueta) throw new ErrorDeHerramienta(`No hay una etiqueta "${valor}". Etiquetas: ${cat.etiquetas.map((e) => e.nombre).join(', ') || 'ninguna'}.`);
@@ -1030,6 +1103,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   }
 
   return {
+    [TIPOS_POR_AREA]: tiposPorArea,
     async ver_contexto() {
       const [{ usuario }, cat, delegaciones, { memoria }] = await Promise.all([
         api('GET', '/yo'), catalogo(), esAgente ? api('GET', '/delegaciones') : null, api('GET', '/memoria'),
@@ -1055,10 +1129,16 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre })),
         })),
         proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),
-        areas: cat.areas.map((a) => ({ id: a.id, nombre: a.nombre, personas: a.miembros.map((id) => nombreDe(cat, id)), usa_tipos: a.usa_tipos })),
+        areas: cat.areas.map((a) => ({
+          id: a.id,
+          nombre: a.nombre,
+          personas: a.miembros.map((id) => nombreDe(cat, id)),
+          tipos: a.tipos.map((t) => (t.descripcion ? `${t.clave} (${t.descripcion})` : t.clave)),
+        })),
         etiquetas: cat.etiquetas.map((e) => ({ id: e.id, nombre: e.nombre })),
         estados: { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' },
-        tipos: TIPOS,
+        tipos_sin_area: cat.tiposSinArea.map((t) => `${t.clave} (${t.descripcion})`),
+        plantillas_de_tipos: cat.plantillas.map((p) => ({ id: p.id, tipos: p.tipos.map((t) => t.clave) })),
         memoria_del_equipo: {
           texto: memoria.texto || '(vacía: nadie escribió todavía)',
           version: memoria.version,
@@ -1100,6 +1180,31 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       });
       const { anuncio } = await api('POST', '/anuncios', { texto, areas: [...new Set(areas)], fijado: Boolean(args.fijar) });
       return { publicado: anuncioResumen(cat, anuncio), avisados: anuncio.destinatarios.length, enlace: `${urlTablero}?anuncios` };
+    },
+
+    async editar_tipos(args) {
+      const cat = await catalogo();
+      const areaId = areaDe(cat, String(args.area ?? ''));
+      if (!areaId) throw new ErrorDeHerramienta(`Indica el área. Áreas: ${cat.areas.map((a) => a.nombre).join(', ') || 'ninguna'}.`);
+      let { tipos } = cat.areas.find((a) => a.id === areaId);
+      const quitar = (args.quitar ?? []).map((clave) => String(clave).trim().toLocaleLowerCase('es'));
+      const noEsta = quitar.filter((clave) => !tipos.some((t) => t.clave === clave));
+      if (noEsta.length) throw new ErrorDeHerramienta(`Esa área no tiene ${noEsta.join(', ')}. Los suyos: ${tipos.map((t) => t.clave).join(', ') || 'ninguno'}.`);
+      cache = null;
+      for (const clave of quitar) ({ area: { tipos } } = await api('DELETE', `/areas/${areaId}/tipos/${tipos.find((t) => t.clave === clave).id}`));
+      if (args.plantilla) ({ area: { tipos } } = await api('POST', `/areas/${areaId}/tipos`, { plantilla: args.plantilla }));
+      for (const tipo of args.agregar ?? []) {
+        try {
+          ({ area: { tipos } } = await api('POST', `/areas/${areaId}/tipos`, { clave: tipo.clave, descripcion: tipo.descripcion ?? null, ...(tipo.color && { color: tipo.color }) }));
+        } catch (error) {
+          if (error.codigo === 'tipo_duplicado') continue;
+          if (['clave_de_tipo_invalida', 'color_invalido', 'descripcion_invalida'].includes(error.codigo)) {
+            throw new ErrorDeHerramienta(`«${tipo.clave}» no se pudo agregar (${error.codigo}): la clave va corta, en minúscula y sin espacios; el color, #RRGGBB.`);
+          }
+          throw error;
+        }
+      }
+      return { area: nombreDeArea(cat, areaId), tipos: tipos.map((t) => (t.descripcion ? `${t.clave} (${t.descripcion})` : t.clave)) };
     },
 
     async marcar_casilla(args) {
@@ -1144,6 +1249,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
 
     async programar_checklist(args) {
       if (args.casillas === undefined) throw new ErrorDeHerramienta('Indica al menos una casilla.');
+      await exigirProyecto(args);
       const { cat, cuerpo } = await cambiosDeChecklist({ ...args, dias: args.dias ?? [] });
       const { checklist } = await api('POST', '/checklists', cuerpo);
       const deHoy = checklist.historial[0];
@@ -1302,6 +1408,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     },
 
     async crear_pendiente(args) {
+      await exigirProyecto(args);
       const quien = await enNombreDe(args.como);
       const { cat, cambios } = await cambiosDe(args, { crear: true, quienHabla: quien.id });
       const { pendiente, eligiendo_tipo: eligiendoTipo } = await quien.api('POST', '', cambios);
@@ -1607,6 +1714,7 @@ export async function atenderMensaje(mensaje, contexto) {
         // Un error de la herramienta (un nombre que no existe, el API que dijo que no) se le cuenta al modelo para que
         // corrija; uno inesperado se anota y va genérico.
         const texto = error instanceof ErrorDeHerramienta ? error.message
+          : error.codigo === 'tipo_invalido' ? `Ese tipo no es de los del área del pendiente. ${await herramientas[TIPOS_POR_AREA]()}`
           : error.codigo ? `El API de Pendientes respondió ${error.status}: ${error.codigo}`
             : (console.error(`MCP ${nombre}:`, error), 'Error interno al ejecutar la herramienta.');
         return respuesta(id, { content: [{ type: 'text', text: texto }], isError: true });
