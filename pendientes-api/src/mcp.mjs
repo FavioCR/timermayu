@@ -36,6 +36,11 @@ Cada pendiente es de un área; si no la indicas, queda en la de su responsable o
 El tipo (feat, fix…) es solo para las áreas que lo usan (usa_tipos); en las demás déjalo sin tipo y usa etiquetas.
 Anuncios: avisos para todo el equipo o para un área (feriados, reuniones, cambios…). ver_anuncios los muestra;
 publicar_anuncio publica uno y le avisa a todos sus destinatarios: solo cuando el usuario lo pida, y muéstrale antes el texto.
+Checklists diarios: rutinas (abrir la tienda, revisar las redes…) que cada día que les toca crean un pendiente para su
+responsable, con sus casillas y la etiqueta schedule. Marcar casillas (marcar_casilla) lo pasa a Haciendo y, al marcar todas,
+a Hecho. Si termina el día con casillas sin marcar, queda incumplido y se le avisa a quien hizo el checklist. Cualquier
+pendiente puede tener casillas. ver_checklists muestra los programados y cómo les fue; programar_checklist crea uno nuevo
+(solo cuando el usuario lo pida).
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -261,6 +266,8 @@ publicar en su nombre, con estas condiciones: ${REGLA_EN_NOMBRE_DE_OTRO}
 Una orden vale solo para lo que pide: la siguiente acción vuelve a ser como tú. Lo que hagas así queda marcado «vía agente» y
 se le avisa a esa persona. ver_contexto dice quiénes te dieron permiso y para qué.`;
 const pendienteParam = { type: 'string', description: 'El pendiente: su número (#12 o 12) o su id.' };
+// Los días de la semana de un checklist, como los guarda el API (1 = lunes … 7 = domingo).
+const DIAS_SEMANA = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
 const perfilParam = (que) => ({ type: 'string', description: `${que}: nombre o correo de un perfil, "yo", o "nadie" para dejarlo sin asignar.` });
 const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 500 caracteres).` });
 const campos = {
@@ -600,6 +607,57 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'marcar_casilla',
+    title: 'Marcar una casilla',
+    description: 'Marca (o desmarca) una casilla del checklist de un pendiente. La primera que se marca lo pasa a Haciendo; al marcar todas, '
+      + 'pasa a Hecho (y se pide su revisión). Queda en el historial a tu nombre.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        casilla: { type: 'string', description: 'Cuál: su número en la lista (1, 2…) o su texto (o parte de él), como sale en ver_pendiente.' },
+        hecha: { type: 'boolean', description: 'true (si no se dice) para marcarla; false para desmarcarla.' },
+      },
+      required: ['pendiente', 'casilla'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'ver_checklists',
+    title: 'Ver los checklists diarios',
+    description: 'Los checklists diarios programados: para quién son, qué días tocan, sus casillas y cómo les fue los últimos días '
+      + '(cuántas casillas se marcaron y cuáles quedaron incumplidos).',
+    inputSchema: {
+      type: 'object',
+      properties: { responsable: { type: 'string', description: 'Solo los de esta persona ("yo" para los tuyos).' } },
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'programar_checklist',
+    title: 'Programar un checklist diario',
+    description: 'Crea un checklist diario: cada día que le toca se crea un pendiente para su responsable con estas casillas (si hoy le '
+      + 'toca, el de hoy se crea enseguida). Solo cuando el usuario lo pida; confirma antes las casillas, el responsable y los días.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        titulo: { type: 'string', description: 'Ej.: «Apertura de tienda». El pendiente de cada día se llama así, con la fecha.' },
+        casillas: { type: 'array', items: { type: 'string' }, description: 'Lo que hay que hacer cada día, una casilla por acción (hasta 50).' },
+        responsable: { type: 'string', description: 'Quién lo hace (nombre, o "yo").' },
+        dias: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Qué días de la semana (lunes … domingo). Sin días: todos. También vale ["laborables"] (lunes a viernes).',
+        },
+        area: { type: 'string', description: 'El área (si no se dice, la del responsable).' },
+        proyecto: { type: 'string', description: 'El proyecto, si va en uno.' },
+        revisores: { type: 'array', items: { type: 'string' }, description: 'A quiénes pedirles revisión cuando cada día llegue a Hecho.' },
+      },
+      required: ['titulo', 'casillas'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'leer_observaciones',
     title: 'Pedir que la IA lea el chat',
     description: 'Le pide a la IA del tablero que lea ya el chat de un pendiente en Hecho y actualice sus observaciones (normalmente lo hace sola '
@@ -732,6 +790,11 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       mensajes: p.num_comentarios,
       archivos: p.num_archivos,
       ...(p.num_observaciones > 0 && { observaciones_abiertas: p.num_observaciones }),
+      ...(p.casillas?.length > 0 && {
+        casillas: p.casillas.map((c, i) => ({ n: i + 1, texto: c.texto, hecha: Boolean(c.hecho_en), ...(c.hecho_por && { por: c.hecho_por }) })),
+      }),
+      ...(p.fecha && { checklist_del_dia: p.fecha }),
+      ...(p.incumplido_en && { incumplido: true }),
       creado_por: nombreDe(cat, p.creado_por),
       creado_en: p.creado_en,
       actualizado_en: p.actualizado_en,
@@ -864,6 +927,81 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       }
       const { anuncio } = await api('POST', '/anuncios', { texto, area_id: areaId, fijado: Boolean(args.fijar) });
       return { publicado: anuncioResumen(cat, anuncio), avisados: anuncio.destinatarios.length, enlace: `${urlTablero}?anuncios` };
+    },
+
+    async marcar_casilla(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, cat] = await Promise.all([api('GET', `/${id}`), catalogo()]);
+      if (!pendiente.casillas.length) throw new ErrorDeHerramienta(`#${pendiente.numero} no tiene casillas.`);
+      const valor = String(args.casilla ?? '').trim();
+      const numero = valor.match(/^#?(\d+)$/)?.[1];
+      const opciones = numero
+        ? [pendiente.casillas[Number(numero) - 1]].filter(Boolean)
+        : pendiente.casillas.filter((c) => normal(c.texto) === normal(valor)).concat(pendiente.casillas.filter((c) => normal(c.texto).includes(normal(valor))));
+      const elegidas = [...new Set(opciones)];
+      const lista = pendiente.casillas.map((c, i) => `${i + 1}. ${c.texto}`).join('; ');
+      if (!valor || elegidas.length === 0) throw new ErrorDeHerramienta(`No encontré esa casilla. Las de #${pendiente.numero}: ${lista}.`);
+      const exactas = elegidas.filter((c) => normal(c.texto) === normal(valor));
+      if (!numero && exactas.length !== 1 && elegidas.length > 1) {
+        throw new ErrorDeHerramienta(`Hay varias casillas que dicen "${valor}": indica su número. Las de #${pendiente.numero}: ${lista}.`);
+      }
+      const casilla = numero ? elegidas[0] : exactas[0] ?? elegidas[0];
+      const { pendiente: despues } = await api('PATCH', `/casillas/${casilla.id}`, { hecha: args.hecha !== false });
+      return { pendiente: resumen(cat, despues) };
+    },
+
+    async ver_checklists(args) {
+      const [{ checklists }, cat] = await Promise.all([api('GET', '/checklists'), catalogo()]);
+      const de = args.responsable === undefined || args.responsable === null ? undefined : perfilDe(cat, args.responsable);
+      const lista = checklists.filter((c) => de === undefined || c.perfil_id === de);
+      return {
+        checklists: lista.map((c) => ({
+          id: c.id,
+          titulo: c.titulo,
+          responsable: nombreDe(cat, c.perfil_id),
+          dias: c.dias.length === 7 ? 'todos' : c.dias.map((d) => DIAS_SEMANA[d - 1]),
+          activo: c.activo,
+          casillas: c.casillas,
+          ...(c.area_id && { area: nombreDeArea(cat, c.area_id) }),
+          ...(c.proyecto_id && { proyecto: proyectoEtiqueta(cat, c.proyecto_id) }),
+          ...(c.revisores.length > 0 && { revisores: c.revisores.map((id) => nombreDe(cat, id)) }),
+          programado_por: nombreDe(cat, c.creado_por),
+          ultimos_dias: c.historial.map((d) => ({
+            fecha: d.fecha, numero: d.numero, estado: d.estado, casillas: `${d.hechas}/${d.total}`, ...(d.incumplido_en && { incumplido: true }),
+          })),
+        })),
+        ...(lista.length === 0 && { nota: 'No hay checklists diarios programados.' }),
+        tablero: urlTablero,
+      };
+    },
+
+    async programar_checklist(args) {
+      const cat = await catalogo();
+      const casillas = (Array.isArray(args.casillas) ? args.casillas : []).map((c) => String(c).trim()).filter(Boolean);
+      if (casillas.length === 0) throw new ErrorDeHerramienta('Indica al menos una casilla.');
+      let dias;
+      const pedidos = (Array.isArray(args.dias) ? args.dias : args.dias ? [args.dias] : []).map(normal);
+      if (pedidos.length === 0 || pedidos.some((d) => ['todos', 'todos los dias', 'diario'].includes(d))) dias = [1, 2, 3, 4, 5, 6, 7];
+      else if (pedidos.some((d) => ['laborables', 'lunes a viernes', 'dias de semana'].includes(d))) dias = [1, 2, 3, 4, 5];
+      else {
+        dias = pedidos.map((d) => {
+          const indice = DIAS_SEMANA.findIndex((nombre) => nombre === d || (d.length >= 2 && nombre.startsWith(d)));
+          if (indice < 0) throw new ErrorDeHerramienta(`No entiendo el día "${d}". Usa lunes, martes, miércoles, jueves, viernes, sábado o domingo.`);
+          return indice + 1;
+        });
+      }
+      const cuerpo = { titulo: args.titulo, casillas, dias };
+      if (args.responsable !== undefined) cuerpo.perfil_id = perfilDe(cat, args.responsable);
+      if (args.area !== undefined) cuerpo.area_id = areaDe(cat, args.area);
+      if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto);
+      if (args.revisores !== undefined) cuerpo.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
+      const { checklist } = await api('POST', '/checklists', cuerpo);
+      const deHoy = checklist.historial[0];
+      return {
+        programado: { id: checklist.id, titulo: checklist.titulo, responsable: nombreDe(cat, checklist.perfil_id), dias: dias.map((d) => DIAS_SEMANA[d - 1]), casillas },
+        ...(deHoy && { pendiente_de_hoy: { numero: deHoy.numero, enlace: enlace(deHoy.pendiente_id) } }),
+        nota: 'Se puede cambiar, pausar o borrar en el tablero, en Checklists.',
+      };
     },
 
     async escribir_memoria(args) {

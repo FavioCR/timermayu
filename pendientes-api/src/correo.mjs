@@ -15,6 +15,7 @@ export function describir(actividad, yo) {
   const aMi = (id) => Boolean(yo) && id === yo;
   switch (actividad.tipo) {
     case 'creado':
+      if (datos.checklist) return aMi(datos.asignado_id) ? `te asignó el checklist de hoy ${titulo}` : `programó el checklist ${titulo}${datos.asignado ? ` para ${datos.asignado}` : ''}`;
       if (!datos.asignado) return `creó ${titulo}`;
       return aMi(datos.asignado_id) ? `creó ${titulo} y te lo asignó` : `creó ${titulo} y se lo asignó a ${datos.asignado}`;
     case 'texto':
@@ -73,6 +74,10 @@ export function describir(actividad, yo) {
       return datos.a ? `pasó ${titulo} al área ${datos.a}` : `quitó ${titulo} del área ${datos.de}`;
     case 'anuncio':
       return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ''}: ${titulo}`;
+    case 'casilla':
+      return `${datos.hecha ? 'marcó' : 'desmarcó'} «${datos.texto}» en ${titulo}`;
+    case 'incumplido':
+      return `marcó como incumplido ${titulo}${datos.responsable ? ` de ${datos.responsable}` : ''}: faltó ${unir(datos.faltan.map((texto) => `«${texto}»`))}`;
     default:
       return `cambió ${titulo}`;
   }

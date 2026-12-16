@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   BadgeCheck,
   BadgeX,
+  CalendarX2,
   CheckCheck,
   CircleCheck,
   FileText,
@@ -18,6 +19,7 @@ import {
   Plus,
   ScanEye,
   Sparkles,
+  SquareCheck,
   Tag,
   Trash2,
   TriangleAlert,
@@ -51,6 +53,8 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   observacion: MessageSquareWarning,
   area: LayoutGrid,
   anuncio: Megaphone,
+  casilla: SquareCheck,
+  incumplido: CalendarX2,
 }
 
 function agruparPorDia(items: Actividad[]) {

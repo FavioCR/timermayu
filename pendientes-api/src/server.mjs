@@ -65,6 +65,13 @@ const MAX_NOTA = 500;
 const MAX_MEMORIA = 20000;
 const VERSIONES_DE_MEMORIA = 100;
 const MAX_ANUNCIO = 5000;
+// Checklists diarios: cuántas casillas puede tener uno y lo largo de cada una.
+const MAX_CASILLAS = 50;
+const MAX_CASILLA = 300;
+// Lo que se muestra de cómo le fue a cada checklist en sus últimos días.
+const DIAS_DE_HISTORIAL_CHECKLIST = 14;
+// La etiqueta que lleva cada pendiente que crea un checklist diario.
+const ETIQUETA_DE_CHECKLIST = 'schedule';
 // Los anuncios que se listan (los fijados siempre van, aunque sean viejos).
 const ANUNCIOS_LISTADOS = 50;
 // Lo que se sube para un mensaje y no se llega a enviar se borra pasado un día.
@@ -130,6 +137,8 @@ const MAX_CONEXIONES = 500;
 // no abrió, o uno que le pidieron revisar y no abrió, va destacado arriba en cada correo (y basta para mandarlo) hasta que lo abra.
 const REGLAS_CORREO = { hora: 9, zona: 'America/Lima', dias: 2, esperaMs: 60 * 60_000, antiguedadMs: 3 * 24 * 60 * 60_000 };
 const REVISAR_CORREOS_MS = 5 * 60_000;
+// Cada cuánto se miran los checklists diarios: si ya toca crear los de hoy y si alguno de ayer quedó sin terminar.
+const REVISAR_CHECKLISTS_MS = 5 * 60_000;
 // Presencia: cada pestaña a la vista y en uso avisa cada minuto; quien no avisó en este tiempo ya no está en línea.
 const EN_LINEA_MS = 150_000;
 const REVISAR_PRESENCIA_MS = 30_000;
@@ -214,6 +223,11 @@ const AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}$`);
 const ANUNCIOS_PATH = '/api/pendientes/anuncios';
 const ANUNCIOS_LEIDOS_PATH = '/api/pendientes/anuncios/leidos';
 const ANUNCIO_PATH = new RegExp(`^/api/pendientes/anuncios/${UUID}$`);
+// Checklists diarios: cada día que les toca crean un pendiente con sus casillas. Las casillas van en cualquier pendiente.
+const CHECKLISTS_PATH = '/api/pendientes/checklists';
+const CHECKLIST_PATH = new RegExp(`^/api/pendientes/checklists/${UUID}$`);
+const CASILLAS_PATH = new RegExp(`^/api/pendientes/${UUID}/casillas$`);
+const CASILLA_PATH = new RegExp(`^/api/pendientes/casillas/${UUID}$`);
 const CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}$`);
 const NOTAS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/notas$`);
 const RECURSOS_DE_CURSO_PATH = new RegExp(`^/api/pendientes/notas/cursos/${UUID}/recursos$`);
@@ -241,16 +255,19 @@ export const PERMITIDO_AL_DELEGADO = [
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
-  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH];
+  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
-  PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, ANUNCIO_PATH];
+  PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
 const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
+  checklist_id, fecha, incumplido_en,
+  (SELECT json_group_array(json_object('id', c.id, 'texto', c.texto, 'hecho_en', c.hecho_en, 'hecho_por', c.hecho_por) ORDER BY c.orden, c.rowid)
+    FROM casillas c WHERE c.pendiente_id = pendientes.id) AS casillas,
   rebotado_en, rebotado_por, rebote_nota, rebote_visto_en,
   (SELECT COUNT(*) FROM comentarios c WHERE c.pendiente_id = pendientes.id) AS num_comentarios,
   (SELECT COUNT(*) FROM archivos a WHERE a.pendiente_id = pendientes.id AND a.borrador = 0 AND a.subido IS NULL) AS num_archivos,
@@ -265,6 +282,8 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tip
 const SELECT_AREA = `SELECT id, nombre, color, usa_tipos, creado_en,
   (SELECT json_group_array(perfil_id) FROM area_miembros m WHERE m.area_id = areas.id) AS miembros FROM areas`;
 const SELECT_ANUNCIO = 'SELECT id, texto, area_id, perfil_id, autor, via, fijado, creado_en, editado_en FROM anuncios';
+const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, activo, creado_por, creado_en, actualizado_en
+  FROM checklists`;
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
@@ -769,6 +788,41 @@ const MIGRACIONES = [
       db.prepare("INSERT INTO area_miembros (area_id, perfil_id) SELECT ?, id FROM perfiles WHERE tipo = 'persona'").run(id);
       db.prepare('UPDATE pendientes SET area_id = ?').run(id);
     }
+  },
+  // Checklists diarios: cada uno crea, los días que le toca (en la hora del equipo), un pendiente con sus casillas para
+  // su responsable. `fecha` es el día de ese pendiente; si termina el día con casillas sin marcar, queda incumplido.
+  // Las casillas (con quién marcó cada una y cuándo) pueden estar en cualquier pendiente.
+  (db) => {
+    db.exec(`
+      CREATE TABLE checklists (
+        id TEXT PRIMARY KEY,
+        titulo TEXT NOT NULL,
+        casillas TEXT NOT NULL,
+        perfil_id TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        area_id TEXT REFERENCES areas(id) ON DELETE SET NULL,
+        proyecto_id TEXT REFERENCES proyectos(id) ON DELETE SET NULL,
+        revisores TEXT NOT NULL DEFAULT '[]',
+        dias TEXT NOT NULL,
+        activo INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
+        creado_por TEXT REFERENCES perfiles(id) ON DELETE SET NULL,
+        creado_en TEXT NOT NULL,
+        actualizado_en TEXT NOT NULL
+      );
+      ALTER TABLE pendientes ADD COLUMN checklist_id TEXT REFERENCES checklists(id) ON DELETE SET NULL;
+      ALTER TABLE pendientes ADD COLUMN fecha TEXT;
+      ALTER TABLE pendientes ADD COLUMN incumplido_en TEXT;
+      CREATE UNIQUE INDEX pendientes_checklist_fecha ON pendientes (checklist_id, fecha);
+      CREATE TABLE casillas (
+        id TEXT PRIMARY KEY,
+        pendiente_id TEXT NOT NULL REFERENCES pendientes(id) ON DELETE CASCADE,
+        texto TEXT NOT NULL,
+        orden INTEGER NOT NULL,
+        hecho_en TEXT,
+        hecho_por TEXT,
+        hecho_por_id TEXT REFERENCES perfiles(id) ON DELETE SET NULL
+      );
+      CREATE INDEX casillas_pendiente ON casillas (pendiente_id, orden);
+    `);
   },
 ];
 
@@ -1347,6 +1401,62 @@ export function parseAnuncio(input, { partial = false } = {}) {
   return changes;
 }
 
+function casillasValidas(casillas) {
+  if (!Array.isArray(casillas) || casillas.length === 0 || casillas.length > MAX_CASILLAS) throw httpError(422, 'casillas_invalidas');
+  return casillas.map((casilla) => nombreValido(casilla, MAX_CASILLA, 'casillas_invalidas'));
+}
+
+// Un checklist diario: su título, sus casillas, para quién es (y en qué área y proyecto, con qué revisores), qué días de
+// la semana toca (1 = lunes … 7 = domingo) y si está activo.
+export function parseChecklist(input, { partial = false } = {}) {
+  const changes = {};
+  if (!partial || 'titulo' in input) changes.titulo = nombreValido(input.titulo, MAX_TEXTO - 20, 'titulo_invalido');
+  if (!partial || 'casillas' in input) changes.casillas = casillasValidas(input.casillas);
+  if ('perfil_id' in input) changes.perfil_id = idOpcional(input, 'perfil_id', 'perfil_invalido');
+  if ('area_id' in input) changes.area_id = idOpcional(input, 'area_id', 'area_invalida');
+  if ('proyecto_id' in input) changes.proyecto_id = idOpcional(input, 'proyecto_id', 'proyecto_invalido');
+  if ('revisores' in input) {
+    const { revisores } = input;
+    if (!Array.isArray(revisores) || revisores.length > MAX_REVISORES || revisores.some((id) => typeof id !== 'string' || !id || id.length > 64)) {
+      throw httpError(422, 'revisores_invalidos');
+    }
+    changes.revisores = [...new Set(revisores)];
+  }
+  if ('dias' in input) {
+    const { dias } = input;
+    if (!Array.isArray(dias) || dias.length === 0 || dias.some((dia) => !Number.isInteger(dia) || dia < 1 || dia > 7)) throw httpError(422, 'dias_invalidos');
+    changes.dias = [...new Set(dias)].sort();
+  }
+  if ('activo' in input) {
+    if (typeof input.activo !== 'boolean') throw httpError(422, 'activo_invalido');
+    changes.activo = input.activo;
+  }
+  return changes;
+}
+
+// Una casilla de un pendiente: su texto y si ya está hecha.
+export function parseCasilla(input, { partial = false } = {}) {
+  const changes = {};
+  if (!partial || 'texto' in input) changes.texto = nombreValido(input.texto, MAX_CASILLA, 'texto_invalido');
+  if ('hecha' in input) {
+    if (typeof input.hecha !== 'boolean') throw httpError(422, 'hecha_invalida');
+    changes.hecha = input.hecha;
+  }
+  return changes;
+}
+
+// El día (AAAA-MM-DD) de `ms` en `zona` y cuál es de la semana: 1 (lunes) a 7 (domingo).
+export function diaEnZona(ms, zona) {
+  const fecha = new Intl.DateTimeFormat('en-CA', { timeZone: zona, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+  return { fecha, dia: new Date(`${fecha}T00:00:00Z`).getUTCDay() || 7 };
+}
+
+// «mar 16 dic», para el título del pendiente de un día.
+function fechaCorta(fecha) {
+  return new Intl.DateTimeFormat('es-PE', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' })
+    .format(new Date(`${fecha}T12:00:00Z`)).replace(/[.,]/g, '');
+}
+
 // Los anuncios que alguien ya leyó.
 export function parseAnunciosLeidos(input) {
   const { ids } = input;
@@ -1560,7 +1670,11 @@ const organizacionFila = (row) => (row ? { ...row, compartida: Boolean(row.compa
 const actividadFila = (row) => (row ? { ...row, datos: row.datos ? JSON.parse(row.datos) : null } : null);
 const pendienteFila = (row) => (row
   ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones),
-    revisores: JSON.parse(row.revisores) }
+    revisores: JSON.parse(row.revisores), casillas: JSON.parse(row.casillas) }
+  : null);
+// dias: los de la semana que le toca, 1 (lunes) a 7 (domingo).
+const checklistFila = (row) => (row
+  ? { ...row, casillas: JSON.parse(row.casillas), revisores: JSON.parse(row.revisores), dias: [...row.dias].map(Number), activo: Boolean(row.activo) }
   : null);
 // revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo; traspaso: el que
 // dejó al pasárselo a otra persona.
@@ -1928,6 +2042,35 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     ? db.prepare('SELECT a.id FROM area_miembros m JOIN areas a ON a.id = m.area_id WHERE m.perfil_id = ? ORDER BY a.nombre LIMIT 1').get(perfilId)?.id ?? null
     : null);
   const nombreDeArea = (id) => (id ? db.prepare('SELECT nombre FROM areas WHERE id = ?').get(id)?.nombre ?? null : null);
+
+  // Un checklist diario, si quien pregunta lo ve (lo de un proyecto privado ajeno no existe para él), con cómo le fue en
+  // sus últimos días: de cada pendiente que creó, cuántas casillas se marcaron y si quedó incumplido.
+  function checklist(yo, id) {
+    const row = checklistFila(db.prepare(`${SELECT_CHECKLIST} WHERE id = ? AND (proyecto_id IS NULL OR proyecto_id IN (${PROYECTOS_VISIBLES}))`).get(id, yo));
+    if (!row) return null;
+    const historial = db.prepare(`SELECT p.id AS pendiente_id, p.numero, p.fecha, p.estado, p.incumplido_en,
+        (SELECT COUNT(*) FROM casillas c WHERE c.pendiente_id = p.id) AS total,
+        (SELECT COUNT(*) FROM casillas c WHERE c.pendiente_id = p.id AND c.hecho_en IS NOT NULL) AS hechas
+      FROM pendientes p WHERE p.checklist_id = ? ORDER BY p.fecha DESC LIMIT ?`).all(id, DIAS_DE_HISTORIAL_CHECKLIST).map(fila);
+    return { ...row, historial };
+  }
+  // La etiqueta de los pendientes de un checklist: la que ya hay con ese nombre o, si alguien la borró, una nueva.
+  function etiquetaDeChecklist() {
+    const existente = db.prepare('SELECT id FROM etiquetas WHERE nombre = ? COLLATE NOCASE').get(ETIQUETA_DE_CHECKLIST);
+    if (existente) return existente.id;
+    const id = randomUUID();
+    db.prepare('INSERT INTO etiquetas (id, nombre, color, creado_en) VALUES (?, ?, ?, ?)').run(id, ETIQUETA_DE_CHECKLIST, '#7C3AED', new Date().toISOString());
+    return id;
+  }
+  // Las casillas de un checklist y de lo que cambia en él (perfiles, área, proyecto, revisores) se miran al guardarlo.
+  function verificarChecklist(yo, changes) {
+    verificarPerfil(changes.perfil_id);
+    verificarArea(changes.area_id);
+    verificarProyecto(yo, changes.proyecto_id);
+    if (changes.revisores?.some((id) => !perfil(id))) throw httpError(422, 'revisores_invalidos');
+  }
+  const casillaConPendiente = (yo, id) => db.prepare(`SELECT c.id, c.pendiente_id, c.texto, c.hecho_en FROM casillas c
+    JOIN pendientes ON pendientes.id = c.pendiente_id WHERE c.id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
   function ponerMiembrosDeArea(areaId, miembros) {
     const existentes = miembros.filter((id) => db.prepare('SELECT 1 FROM perfiles WHERE id = ?').get(id));
     if (existentes.length !== miembros.length) throw httpError(422, 'miembros_invalidos');
@@ -2203,6 +2346,142 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     },
     memoriaParaIA() {
       return this.memoria().texto.trim();
+    },
+
+    // Checklists diarios: los ve y los cambia cualquiera (salvo los de un proyecto privado ajeno). Lo que se cambia vale
+    // desde el próximo pendiente que creen; los que ya están no cambian.
+    listarChecklists(yo) {
+      return db.prepare(`SELECT id FROM checklists WHERE proyecto_id IS NULL OR proyecto_id IN (${PROYECTOS_VISIBLES}) ORDER BY titulo, creado_en`)
+        .all(yo).map(({ id }) => checklist(yo, id));
+    },
+    crearChecklist(quien, changes) {
+      const yo = quien.perfil_id;
+      verificarChecklist(yo, changes);
+      const id = randomUUID();
+      const ahora = new Date().toISOString();
+      db.prepare(`INSERT INTO checklists (id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, activo, creado_por, creado_en, actualizado_en)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, changes.titulo, JSON.stringify(changes.casillas), changes.perfil_id ?? null, changes.area_id ?? null, changes.proyecto_id ?? null,
+          JSON.stringify(changes.revisores ?? []), (changes.dias ?? [1, 2, 3, 4, 5, 6, 7]).join(''), changes.activo === false ? 0 : 1, yo, ahora, ahora);
+      return checklist(yo, id);
+    },
+    actualizarChecklist(quien, id, changes) {
+      const yo = quien.perfil_id;
+      if (!checklist(yo, id)) return null;
+      verificarChecklist(yo, changes);
+      const columnas = { ...changes };
+      if ('casillas' in changes) columnas.casillas = JSON.stringify(changes.casillas);
+      if ('revisores' in changes) columnas.revisores = JSON.stringify(changes.revisores);
+      if ('dias' in changes) columnas.dias = changes.dias.join('');
+      if ('activo' in changes) columnas.activo = changes.activo ? 1 : 0;
+      const campos = Object.keys(columnas);
+      db.prepare(`UPDATE checklists SET ${[...campos.map((campo) => `${campo} = ?`), 'actualizado_en = ?'].join(', ')} WHERE id = ?`)
+        .run(...campos.map((campo) => columnas[campo]), new Date().toISOString(), id);
+      return checklist(yo, id);
+    },
+    // Los pendientes que ya creó se quedan (sin checklist: ya no quedan incumplidos).
+    borrarChecklist(quien, id) {
+      if (!checklist(quien.perfil_id, id)) return false;
+      db.prepare('DELETE FROM checklists WHERE id = ?').run(id);
+      return true;
+    },
+
+    // Crea el pendiente de hoy (`fecha`, que es el `dia` de la semana) de cada checklist activo al que le toca y todavía
+    // no lo tiene, a nombre de quien hizo el checklist: va a su responsable, con sus casillas, la etiqueta «schedule»,
+    // y su área, proyecto y revisores. Devuelve los ids creados.
+    generarChecklists({ fecha, dia }) {
+      const tocan = db.prepare(`${SELECT_CHECKLIST} WHERE activo = 1 AND instr(dias, ?) > 0
+        AND NOT EXISTS (SELECT 1 FROM pendientes p WHERE p.checklist_id = checklists.id AND p.fecha = ?) ORDER BY creado_en`)
+        .all(String(dia), fecha).map(checklistFila);
+      const creados = [];
+      for (const lista of tocan) {
+        try {
+          const quien = { perfil_id: lista.creado_por, nombre: nombreDePerfil(lista.creado_por) ?? 'Checklist diario' };
+          const creado = this.crearPendiente(quien, {
+            texto: `${lista.titulo} · ${fechaCorta(fecha)}`,
+            perfil_id: lista.perfil_id,
+            // Sin área, la de su responsable (como cualquier pendiente).
+            ...(lista.area_id && { area_id: lista.area_id }),
+            proyecto_id: lista.proyecto_id,
+            revisores: lista.revisores.filter((id) => perfil(id)),
+            etiquetas: [etiquetaDeChecklist()],
+            casillas: lista.casillas,
+            checklist_id: lista.id,
+            fecha,
+          });
+          creados.push(creado.id);
+        } catch (error) {
+          // Por ejemplo, su proyecto ya no lo ve quien lo hizo. Se vuelve a intentar en la próxima vuelta.
+          console.warn(`No se pudo crear el checklist «${lista.titulo}» del ${fecha}: ${error.message}`);
+        }
+      }
+      return creados;
+    },
+
+    // Los pendientes de un checklist de un día anterior a `fecha` con alguna casilla sin marcar quedan incumplidos (una
+    // sola vez): se anota qué faltó y se le avisa a quien hizo el checklist. Devuelve sus ids.
+    marcarIncumplidos({ fecha }) {
+      const vencidos = db.prepare(`SELECT p.id, ch.titulo, ch.creado_por FROM pendientes p JOIN checklists ch ON ch.id = p.checklist_id
+        WHERE p.fecha < ? AND p.incumplido_en IS NULL
+          AND EXISTS (SELECT 1 FROM casillas c WHERE c.pendiente_id = p.id AND c.hecho_en IS NULL)`).all(fecha);
+      const ahora = new Date().toISOString();
+      return transaction(db, () => vencidos.map(({ id, titulo, creado_por: asignadoPor }) => {
+        db.prepare('UPDATE pendientes SET incumplido_en = ? WHERE id = ?').run(ahora, id);
+        const item = pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id));
+        const faltan = item.casillas.filter((casilla) => !casilla.hecho_en).map((casilla) => casilla.texto);
+        registrar({ perfil_id: null, nombre: 'Checklist diario' }, item, 'incumplido', {
+          checklist: titulo,
+          fecha: item.fecha,
+          responsable: nombreDePerfil(item.perfil_id),
+          faltan,
+          hechas: item.casillas.length - faltan.length,
+          total: item.casillas.length,
+        }, [asignadoPor ?? item.creado_por]);
+        return id;
+      }));
+    },
+
+    // Casillas de un pendiente: las agrega, cambia y marca cualquiera que lo vea. Marcar una queda en el historial (sin
+    // avisar a nadie); la primera que se marca lo pasa a Haciendo y, al marcar todas, pasa a Hecho (y se pide su revisión).
+    pendienteDeCasilla: (id) => db.prepare('SELECT pendiente_id FROM casillas WHERE id = ?').get(id)?.pendiente_id ?? null,
+    agregarCasilla(quien, pendienteId, { texto }) {
+      const item = pendiente(quien.perfil_id, pendienteId);
+      if (!item) return null;
+      if (item.casillas.length >= MAX_CASILLAS) throw httpError(422, 'demasiadas_casillas');
+      const { orden } = db.prepare('SELECT COALESCE(MAX(orden), -1) + 1 AS orden FROM casillas WHERE pendiente_id = ?').get(pendienteId);
+      db.prepare('INSERT INTO casillas (id, pendiente_id, texto, orden) VALUES (?, ?, ?, ?)').run(randomUUID(), pendienteId, texto, orden);
+      db.prepare('UPDATE pendientes SET actualizado_en = ? WHERE id = ?').run(new Date().toISOString(), pendienteId);
+      return pendiente(quien.perfil_id, pendienteId);
+    },
+    async actualizarCasilla(quien, id, { texto, hecha }) {
+      const yo = quien.perfil_id;
+      const casilla = casillaConPendiente(yo, id);
+      if (!casilla) return null;
+      const ahora = new Date().toISOString();
+      const marca = hecha !== undefined && hecha !== (casilla.hecho_en !== null);
+      transaction(db, () => {
+        if (texto !== undefined) db.prepare('UPDATE casillas SET texto = ? WHERE id = ?').run(texto, id);
+        if (marca) {
+          db.prepare('UPDATE casillas SET hecho_en = ?, hecho_por = ?, hecho_por_id = ? WHERE id = ?')
+            .run(hecha ? ahora : null, hecha ? quien.nombre : null, hecha ? yo : null, id);
+          registrar(quien, pendiente(yo, casilla.pendiente_id), 'casilla', { texto: texto ?? casilla.texto, hecha });
+        }
+        db.prepare('UPDATE pendientes SET actualizado_en = ? WHERE id = ?').run(ahora, casilla.pendiente_id);
+      });
+      const item = pendiente(yo, casilla.pendiente_id);
+      if (marca && hecha) {
+        const todas = item.casillas.every((c) => c.hecho_en);
+        if (todas && item.estado !== 'hecho') return this.actualizarPendiente(quien, item.id, { estado: 'hecho' });
+        if (!todas && item.estado === 'pendiente') return this.actualizarPendiente(quien, item.id, { estado: 'haciendo' });
+      }
+      return item;
+    },
+    borrarCasilla(quien, id) {
+      const casilla = casillaConPendiente(quien.perfil_id, id);
+      if (!casilla) return null;
+      db.prepare('DELETE FROM casillas WHERE id = ?').run(id);
+      db.prepare('UPDATE pendientes SET actualizado_en = ? WHERE id = ?').run(new Date().toISOString(), casilla.pendiente_id);
+      return pendiente(quien.perfil_id, casilla.pendiente_id);
     },
 
     // Áreas: las ve y las cambia cualquiera, como las etiquetas.
@@ -2841,11 +3120,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         const estado = changes.estado ?? 'pendiente';
         const descripcion = changes.descripcion ?? null;
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
+        // checklist_id, fecha y casillas solo los pone un checklist diario (no llegan de parsePendiente).
         db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
-            hecho_en, descripcion, resumen, num_imagenes)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
-            estado === 'hecho' ? now : null, descripcion, resumen, numImagenes);
+            estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null);
+        (changes.casillas ?? []).forEach((texto, orden) => db.prepare('INSERT INTO casillas (id, pendiente_id, texto, orden) VALUES (?, ?, ?, ?)')
+          .run(randomUUID(), id, texto, orden));
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
         if (changes.revisores) ponerRevisores(id, changes.revisores);
         const creado = pendiente(yo, id);
@@ -2854,6 +3136,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           asignado: nombreDePerfil(creado.perfil_id),
           asignado_id: creado.perfil_id,
           proyecto: etiquetaDeProyecto(creado.proyecto_id),
+          ...(changes.checklist_id && { checklist: true }),
         }, [creado.perfil_id]);
         if (descripcion && mencionesDeDescripcion(descripcion).size > 0) anotarDescripcion(quien, creado, null, descripcion);
         anotarRevisores(quien, creado);
@@ -3829,6 +4112,25 @@ export function createApp(options = {}) {
   const revisarCorreos = correo && setInterval(() => mandarAvisosPorCorreo().catch((error) => console.error(error)), REVISAR_CORREOS_MS);
   if (revisarCorreos) revisarCorreos.unref();
 
+  // Checklists diarios: al arrancar y cada 5 minutos se crean los de hoy (en la hora del equipo) que falten y los de días
+  // anteriores con casillas sin marcar quedan incumplidos. También al crear o cambiar un checklist, por si ya le toca hoy.
+  const zonaEquipo = options.zonaEquipo ?? REGLAS_CORREO.zona;
+  function revisarChecklists(ahora = Date.now()) {
+    const { fecha, dia } = diaEnZona(ahora, zonaEquipo);
+    const creados = repo.generarChecklists({ fecha, dia });
+    const incumplidos = repo.marcarIncumplidos({ fecha });
+    if (creados.length || incumplidos.length) avisarCambio({ tipo: 'pendientes' });
+    return { creados, incumplidos };
+  }
+  const vueltaDeChecklists = setInterval(() => {
+    try {
+      revisarChecklists();
+    } catch (error) {
+      console.error(error);
+    }
+  }, REVISAR_CHECKLISTS_MS);
+  vueltaDeChecklists.unref();
+
   // Cambios en tiempo real (SSE): cada pestaña abierta deja una conexión en GET /api/pendientes/eventos y, cuando
   // alguien cambia algo, se le avisa qué cambió (pendientes, un chat, archivos, el catálogo) para que lo vuelva a
   // pedir con sus permisos. No viaja el cambio en sí. La pestaña que hizo el cambio (X-Cliente) no se avisa a sí misma.
@@ -4016,6 +4318,11 @@ export function createApp(options = {}) {
       return { tipo: 'catalogo' };
     }
     if (pathname === ANUNCIOS_PATH || pathname === ANUNCIOS_LEIDOS_PATH || ANUNCIO_PATH.test(pathname)) return { tipo: 'anuncios' };
+    // Guardar un checklist puede crear el pendiente de hoy.
+    if (pathname === CHECKLISTS_PATH || CHECKLIST_PATH.test(pathname)) return [{ tipo: 'checklists' }, { tipo: 'pendientes' }];
+    // Marcar la última casilla lo pasa a Hecho, que puede pedir su revisión con un mensaje en el chat.
+    const deCasilla = deRuta(CASILLAS_PATH) ?? (deRuta(CASILLA_PATH) && repo.pendienteDeCasilla(deRuta(CASILLA_PATH)));
+    if (deCasilla) return [{ tipo: 'pendientes', pendiente_id: deCasilla }, { tipo: 'comentarios', pendiente_id: deCasilla }];
     if (pathname === IA_PATH) return { tipo: 'ia' };
     if (pathname === MEMORIA_PATH) return { tipo: 'memoria' };
     return null;
@@ -4445,6 +4752,29 @@ export function createApp(options = {}) {
       }
       if (anuncioId && req.method === 'DELETE') return listo(repo.borrarAnuncio(usuario, anuncioId));
 
+      if (url.pathname === CHECKLISTS_PATH && req.method === 'GET') return json(res, 200, { checklists: repo.listarChecklists(yo) });
+      if (url.pathname === CHECKLISTS_PATH && req.method === 'POST') {
+        const creado = repo.crearChecklist(usuario, parseChecklist(await readJson(req)));
+        revisarChecklists();
+        return json(res, 201, { checklist: repo.listarChecklists(yo).find((lista) => lista.id === creado.id) });
+      }
+      const checklistId = url.pathname.match(CHECKLIST_PATH)?.[1];
+      if (checklistId && req.method === 'PATCH') {
+        const cambiado = repo.actualizarChecklist(usuario, checklistId, parseChecklist(await readJson(req), { partial: true }));
+        if (cambiado) revisarChecklists();
+        return enviar(200, 'checklist', cambiado && repo.listarChecklists(yo).find((lista) => lista.id === checklistId));
+      }
+      if (checklistId && req.method === 'DELETE') return listo(repo.borrarChecklist(usuario, checklistId));
+      const pendienteDeCasillas = url.pathname.match(CASILLAS_PATH)?.[1];
+      if (pendienteDeCasillas && req.method === 'POST') {
+        return enviar(201, 'pendiente', repo.agregarCasilla(usuario, pendienteDeCasillas, parseCasilla(await readJson(req))));
+      }
+      const casillaId = url.pathname.match(CASILLA_PATH)?.[1];
+      if (casillaId && req.method === 'PATCH') {
+        return enviar(200, 'pendiente', await repo.actualizarCasilla(usuario, casillaId, parseCasilla(await readJson(req), { partial: true })));
+      }
+      if (casillaId && req.method === 'DELETE') return enviar(200, 'pendiente', repo.borrarCasilla(usuario, casillaId));
+
       if (url.pathname === MEMORIA_PATH && req.method === 'GET') return json(res, 200, { memoria: repo.memoria() });
       if (url.pathname === MEMORIA_PATH && req.method === 'PUT') return json(res, 200, { memoria: repo.guardarMemoria(usuario, parseMemoria(await readJson(req))) });
       if (url.pathname === MEMORIA_PATH && req.method === 'POST') {
@@ -4709,12 +5039,20 @@ export function createApp(options = {}) {
     clearInterval(latido);
     clearInterval(revisarCorreos);
     clearInterval(caducar);
+    clearInterval(vueltaDeChecklists);
     for (const conexion of conexiones) conexion.res.end();
     return cerrar(callback);
   };
   server.on('close', () => db.close());
   // Para las pruebas: la vuelta de los correos, como si fuera `ahora`.
   server.mandarAvisosPorCorreo = mandarAvisosPorCorreo;
+  // Y la de los checklists diarios, que también corre al arrancar.
+  server.revisarChecklists = revisarChecklists;
+  try {
+    revisarChecklists();
+  } catch (error) {
+    console.error(error);
+  }
   return server;
 }
 

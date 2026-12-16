@@ -19,6 +19,10 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
   const aMi = (id: string | null | undefined) => Boolean(yo) && id === yo
   switch (actividad.tipo) {
     case "creado": {
+      if (datos.checklist) {
+        const deHoy = conTitulo ? `el checklist de hoy ${titulo}` : "el checklist de hoy"
+        return aMi(datos.asignado_id) ? `te asignó ${deHoy}` : `programó ${deHoy}${datos.asignado ? ` para ${datos.asignado}` : ""}`
+      }
       const base = conTitulo ? `creó ${titulo}` : "creó el pendiente"
       if (!datos.asignado) return base
       return aMi(datos.asignado_id) ? `${base} y te lo asignó` : `${base} y se lo asignó a ${datos.asignado}`
@@ -104,6 +108,12 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
       return conTitulo ? `pasó ${titulo} al área ${datos.a}` : `lo pasó al área ${datos.a}`
     case "anuncio":
       return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ""}: ${titulo}`
+    case "casilla":
+      return `${datos.hecha ? "marcó" : "desmarcó"} «${datos.texto}»${conTitulo ? ` en ${titulo}` : ""}`
+    case "incumplido": {
+      const faltan = unirNombres((datos.faltan ?? []).map((texto) => `«${texto}»`))
+      return `marcó como incumplido ${conTitulo ? titulo : "el checklist"}${datos.responsable ? ` de ${datos.responsable}` : ""}: faltó ${faltan}`
+    }
   }
 }
 

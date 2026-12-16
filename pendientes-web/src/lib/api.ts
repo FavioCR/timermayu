@@ -49,7 +49,46 @@ export type Pendiente = {
   // Observaciones abiertas (lo que se pidió en su chat después de Hecho y nadie atendió) y cuándo cambió la última.
   num_observaciones: number
   observaciones_en: string | null
+  // Su checklist: las casillas, con quién marcó cada una y cuándo (vacío si no tiene).
+  casillas: Casilla[]
+  // Si lo creó un checklist diario: cuál, de qué día es (AAAA-MM-DD) y, si terminó el día con casillas sin marcar, cuándo
+  // quedó incumplido.
+  checklist_id: string | null
+  fecha: string | null
+  incumplido_en: string | null
 }
+
+export type Casilla = { id: string; texto: string; hecho_en: string | null; hecho_por: string | null }
+
+// Un checklist diario: los días que le toca (1 = lunes … 7 = domingo) crea un pendiente con sus casillas para su
+// responsable. historial: cómo le fue en sus últimos días, del más nuevo al más viejo.
+export type Checklist = {
+  id: string
+  titulo: string
+  casillas: string[]
+  perfil_id: string | null
+  area_id: string | null
+  proyecto_id: string | null
+  revisores: string[]
+  dias: number[]
+  activo: boolean
+  creado_por: string | null
+  creado_en: string
+  actualizado_en: string
+  historial: {
+    pendiente_id: string
+    numero: number
+    fecha: string
+    estado: Estado
+    incumplido_en: string | null
+    total: number
+    hechas: number
+  }[]
+}
+
+export type CambiosChecklist = Partial<
+  Pick<Checklist, "titulo" | "casillas" | "perfil_id" | "area_id" | "proyecto_id" | "revisores" | "dias" | "activo">
+>
 
 // Solo el detalle trae la descripción: el documento del editor en JSON.
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
@@ -211,9 +250,22 @@ export type TipoActividad =
   | "observacion"
   | "area"
   | "anuncio"
+  | "casilla"
+  | "incumplido"
 
 // Lo que se anota según el tipo: de/a en los cambios, extracto y menciones (ids de perfil) en los mensajes, etc.
 export type DatosActividad = {
+  // Lo creó un checklist diario.
+  checklist?: boolean | string
+  // Una casilla que se marcó o desmarcó.
+  texto?: string
+  hecha?: boolean
+  // Un checklist que quedó incumplido: de qué día, de quién y qué faltó.
+  fecha?: string
+  responsable?: string | null
+  faltan?: string[]
+  hechas?: number
+  total?: number
   // En un anuncio: cuál y para qué área (null: para todos).
   anuncio_id?: string
   area?: string | null
@@ -407,6 +459,10 @@ const MENSAJES: Record<string, string> = {
   memoria_cambio: "Alguien cambió la memoria mientras escribías.",
   area_duplicada: "Ya hay un área con ese nombre.",
   area_invalida: "Esa área ya no existe.",
+  casillas_invalidas: "Escribe al menos una casilla (cada una de hasta 300 letras).",
+  dias_invalidos: "Elige al menos un día.",
+  titulo_invalido: "Escribe un título.",
+  demasiadas_casillas: "Ya tiene el máximo de casillas.",
   memoria_muy_larga: "La memoria quedó demasiado larga (hasta 20 000 caracteres).",
   version_invalida: "Vuelve a abrir la memoria e intenta de nuevo.",
   observaciones_solo_hechos: "La IA busca observaciones en los pendientes que están en Hecho.",
@@ -971,6 +1027,23 @@ export const api = {
       pedir<{ anuncio: Anuncio }>(credenciales, "PATCH", `/anuncios/${id}`, cambios).then((data) => data.anuncio),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/anuncios/${id}`),
     leidos: (credenciales: string, ids: string[]) => pedir<{ ok: true }>(credenciales, "POST", "/anuncios/leidos", { ids }),
+  },
+  checklists: {
+    listar: (credenciales: string) => pedir<{ checklists: Checklist[] }>(credenciales, "GET", "/checklists").then((data) => data.checklists),
+    crear: (credenciales: string, datos: CambiosChecklist & Pick<Checklist, "titulo" | "casillas">) =>
+      pedir<{ checklist: Checklist }>(credenciales, "POST", "/checklists", datos).then((data) => data.checklist),
+    actualizar: (credenciales: string, id: string, cambios: CambiosChecklist) =>
+      pedir<{ checklist: Checklist }>(credenciales, "PATCH", `/checklists/${id}`, cambios).then((data) => data.checklist),
+    borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/checklists/${id}`),
+  },
+  // Las casillas de un pendiente: cada cambio devuelve el pendiente como quedó (marcar la última lo pasa a Hecho).
+  casillas: {
+    agregar: (credenciales: string, pendienteId: string, texto: string) =>
+      pedir<{ pendiente: Pendiente }>(credenciales, "POST", `/${pendienteId}/casillas`, { texto }).then((data) => data.pendiente),
+    actualizar: (credenciales: string, id: string, cambios: { texto?: string; hecha?: boolean }) =>
+      pedir<{ pendiente: Pendiente }>(credenciales, "PATCH", `/casillas/${id}`, cambios).then((data) => data.pendiente),
+    borrar: (credenciales: string, id: string) =>
+      pedir<{ pendiente: Pendiente }>(credenciales, "DELETE", `/casillas/${id}`).then((data) => data.pendiente),
   },
   memoria: {
     leer: (credenciales: string) => pedir<{ memoria: Memoria }>(credenciales, "GET", "/memoria").then((data) => data.memoria),

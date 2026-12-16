@@ -817,3 +817,47 @@ test('en nombre de otro, el API no deja aprobar, rebotar, borrar ni tocar su cue
   }
   assert.ok(permitido('POST', `/${id}/comentarios`));
 });
+
+test('con el MCP se programan checklists diarios y se marcan sus casillas', async (t) => {
+  const { api, conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const junior = await conContrasena('Junior');
+  await api('POST', '/areas', { nombre: 'Operaciones', miembros: [junior.perfil.id] });
+
+  const mal = await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: ['Abrir'], dias: ['feriado'] });
+  assert.equal(mal.error, true);
+  assert.match(mal.datos, /No entiendo el día "feriado"/);
+  assert.equal((await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: [' '] })).error, true);
+
+  const programado = (await herramienta(diego.auth, 'programar_checklist', {
+    titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar vitrinas', 'Encender luces'], responsable: 'Junior',
+  })).datos;
+  assert.deepEqual([programado.programado.responsable, programado.programado.dias.length], ['Junior', 7]);
+  const numero = programado.pendiente_de_hoy.numero;
+
+  // El de hoy: con sus casillas, en el área de Junior y con la etiqueta schedule.
+  const deHoy = (await herramienta(junior.auth, 'ver_pendiente', { pendiente: `#${numero}` })).datos;
+  assert.deepEqual(deHoy.casillas.map((c) => [c.n, c.texto, c.hecha]), [[1, 'Abrir caja', false], [2, 'Limpiar vitrinas', false], [3, 'Encender luces', false]]);
+  assert.deepEqual([deHoy.area, deHoy.etiquetas, deHoy.responsable], ['Operaciones', ['schedule'], 'Junior']);
+  assert.equal(typeof deHoy.checklist_del_dia, 'string');
+
+  // Por número o por texto; al marcar todas, a Hecho.
+  let marcado = (await herramienta(junior.auth, 'marcar_casilla', { pendiente: `#${numero}`, casilla: '1' })).datos.pendiente;
+  assert.deepEqual([marcado.estado, marcado.casillas[0].hecha, marcado.casillas[0].por], ['haciendo', true, 'Junior']);
+  marcado = (await herramienta(junior.auth, 'marcar_casilla', { pendiente: `#${numero}`, casilla: 'vitrinas' })).datos.pendiente;
+  assert.equal(marcado.casillas[1].hecha, true);
+  const noEsta = await herramienta(junior.auth, 'marcar_casilla', { pendiente: `#${numero}`, casilla: 'barrer' });
+  assert.match(noEsta.datos, /No encontré esa casilla. Las de #\d+: 1\. Abrir caja; 2\. Limpiar vitrinas; 3\. Encender luces/);
+  marcado = (await herramienta(junior.auth, 'marcar_casilla', { pendiente: `#${numero}`, casilla: 'Encender luces' })).datos.pendiente;
+  assert.equal(marcado.estado, 'hecho');
+  assert.equal((await herramienta(junior.auth, 'marcar_casilla', { pendiente: `#${numero}`, casilla: '3', hecha: false })).datos.pendiente.casillas[2].hecha, false);
+
+  const { checklists } = (await herramienta(diego.auth, 'ver_checklists', { responsable: 'Junior' })).datos;
+  assert.deepEqual(checklists.map((c) => [c.titulo, c.dias, c.programado_por, c.ultimos_dias[0].casillas]), [['Apertura de tienda', 'todos', 'Diego', '2/3']]);
+  assert.deepEqual((await herramienta(diego.auth, 'ver_checklists', { responsable: 'yo' })).datos.checklists, []);
+
+  const laborables = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Cierre', casillas: ['Cerrar caja'], dias: ['laborables'] })).datos;
+  assert.deepEqual(laborables.programado.dias, ['lunes', 'martes', 'miercoles', 'jueves', 'viernes']);
+  const fin = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Inventario', casillas: ['Contar'], dias: ['sáb', 'Domingo'] })).datos;
+  assert.deepEqual(fin.programado.dias, ['sabado', 'domingo']);
+});

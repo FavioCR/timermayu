@@ -6,7 +6,7 @@ import { CLIENTE } from "@/lib/api"
 // pedir lo suyo. Se lee con fetch y no con EventSource porque la contraseña va en un encabezado.
 // "conectado" llega al reconectar, por si se perdió algo mientras tanto; "presencia", cuando alguien entra o sale de línea.
 export type Cambio = {
-  tipo: "pendientes" | "comentarios" | "archivos" | "catalogo" | "ia" | "presencia" | "conectado" | "observaciones" | "memoria" | "anuncios"
+  tipo: "pendientes" | "comentarios" | "archivos" | "catalogo" | "ia" | "presencia" | "conectado" | "observaciones" | "memoria" | "anuncios" | "checklists"
   pendiente_id?: string | null
 }
 

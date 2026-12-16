@@ -84,5 +84,7 @@ export function esParaSonar(notificacion: Notificacion, yo: string) {
   if (tipo === "revision") return Boolean(datos?.revisores_ids?.includes(yo))
   // Un anuncio le llega solo a quien va dirigido.
   if (tipo === "anuncio") return true
+  // Que un checklist quedó incumplido le llega a quien lo programó.
+  if (tipo === "incumplido") return true
   return false
 }

@@ -28,6 +28,7 @@ import {
   ClipboardList,
   Folder,
   BrainCircuit,
+  CalendarCheck,
   LayoutGrid,
   Megaphone,
   Settings2,
@@ -83,6 +84,8 @@ import { InstalarDialog } from "@/components/instalar-dialog"
 import { MemoriaDialog } from "@/components/memoria-dialog"
 import { AreasDialog } from "@/components/areas-dialog"
 import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
+import { CasillasDeTarjeta } from "@/components/checklist-pendiente"
+import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
 import { McpDialog } from "@/components/mcp-dialog"
 import { IlustracionColumna } from "@/components/ilustraciones"
@@ -306,6 +309,7 @@ type Ventana =
   | "memoria"
   | "areas"
   | "anuncios"
+  | "checklists"
 
 // Tocar un botón dentro de la tarjeta no debe empezar a arrastrarla.
 const detener = (event: SyntheticEvent) => event.stopPropagation()
@@ -1564,6 +1568,9 @@ export function Tablero({
               <Button variant="ghost" onClick={() => setVentana("memoria")} title="Lo que todos (y las IAs) deben saber">
                 <BrainCircuit /> Memoria
               </Button>
+              <Button variant="ghost" onClick={() => setVentana("checklists")} title="Lo que alguien hace todos los días, con sus casillas">
+                <CalendarCheck /> Checklists
+              </Button>
               {usuario?.notas && (
                 <Button asChild variant="ghost">
                   <a href="/pendientes/notas">
@@ -1660,6 +1667,9 @@ export function Tablero({
                 </DropdownMenuItem>
                 <DropdownMenuItem className="lg:hidden" onSelect={() => setVentana("memoria")}>
                   <BrainCircuit /> Memoria
+                </DropdownMenuItem>
+                <DropdownMenuItem className="lg:hidden" onSelect={() => setVentana("checklists")}>
+                  <CalendarCheck /> Checklists
                 </DropdownMenuItem>
                 {usuario?.notas && (
                   <DropdownMenuItem className="lg:hidden" asChild>
@@ -2332,6 +2342,9 @@ export function Tablero({
                                       {organizacion && !organizacion.compartida && <Lock aria-label="Privado" />}
                                     </Badge>
                                   )}
+                                  {tarjeta.casillas.length > 0 && (
+                                    <CasillasDeTarjeta casillas={tarjeta.casillas} incumplido={Boolean(tarjeta.incumplido_en)} />
+                                  )}
                                   {tarjeta.num_comentarios > 0 && (
                                     <span
                                       className="flex items-center gap-1 text-xs text-muted-foreground"
@@ -2475,6 +2488,17 @@ export function Tablero({
       )}
       <InstalarDialog abierto={ventana === "instalar"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "instalar" : null)} />
       <McpDialog abierto={ventana === "mcp"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "mcp" : null)} />
+      <ChecklistsDialog
+        credenciales={credenciales}
+        abierto={ventana === "checklists"}
+        onAbiertoChange={(siguiente) => setVentana(siguiente ? "checklists" : null)}
+        perfiles={perfiles}
+        areas={areas}
+        catalogo={catalogo}
+        onCrearProyecto={crearProyecto}
+        onAbrirPendiente={setAbierto}
+        onSalir={onSalir}
+      />
       <MemoriaDialog credenciales={credenciales} abierto={ventana === "memoria"} onAbiertoChange={(siguiente) => setVentana(siguiente ? "memoria" : null)} />
       <AreasDialog
         credenciales={credenciales}
@@ -2605,6 +2629,7 @@ export function Tablero({
         onCrearEtiqueta={crearEtiqueta}
         onBorrarEtiqueta={borrarEtiqueta}
         onCambiar={cambiarPendiente}
+        onActualizado={(actualizado) => setTarjetas((actuales) => actuales.map((t) => (t.id === actualizado.id ? aTarjeta(actualizado) : t)))}
         onCantidadComentarios={cambiarCantidadComentarios}
         onCantidadArchivos={cambiarCantidadArchivos}
         onPasar={setPasando}

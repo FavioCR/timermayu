@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
-import { ArrowLeft, Check, CheckCheck, Forward, History, Link2, Lock, MessageCircle, MessageSquare, ScanEye, Trash2, Users } from "lucide-react"
+import { ArrowLeft, Check, CheckCheck, Forward, History, Link2, ListChecks, Lock, MessageCircle, MessageSquare, ScanEye, Trash2, Users } from "lucide-react"
 import { toast } from "sonner"
 
 import { Aprobacion } from "@/components/aprobacion"
 import { ArchivosPendiente } from "@/components/archivos"
 import { ChatPendiente } from "@/components/chat-pendiente"
+import { ChecklistPendiente } from "@/components/checklist-pendiente"
 import type { DocumentoDescripcion } from "@/components/editor-descripcion"
 import { EtiquetasSelector } from "@/components/etiquetas-selector"
 import { HistorialPendiente } from "@/components/historial"
@@ -66,6 +67,8 @@ type Props = {
   onCrearEtiqueta: (nombre: string) => Promise<Etiqueta | null>
   onBorrarEtiqueta: (etiqueta: Etiqueta) => void
   onCambiar: (id: string, cambios: CambiosPendiente) => Promise<Pendiente | null>
+  // Lo cambió algo que no pasa por onCambiar (marcar una casilla, por ejemplo): así quedó.
+  onActualizado: (pendiente: Pendiente) => void
   onCantidadComentarios: (id: string, cantidad: number) => void
   onCantidadArchivos: (id: string, cantidad: number, videos: number) => void
   onPasar: (pendiente: Pendiente) => void
@@ -168,6 +171,7 @@ function Contenido({
   onCrearEtiqueta,
   onBorrarEtiqueta,
   onCambiar,
+  onActualizado,
   onCantidadComentarios,
   onCantidadArchivos,
   onPasar,
@@ -209,6 +213,8 @@ function Contenido({
   // Los videos y audios del pendiente abierto (los avisa la lista de archivos), para las marcas de tiempo.
   const [mediosDe, setMediosDe] = useState<{ id: string; lista: Medio[] }>({ id: "", lista: [] })
   const [confirmarBorrado, setConfirmarBorrado] = useState(false)
+  // Escribiendo la primera casilla de un pendiente que no tenía checklist.
+  const [agregandoCasillas, setAgregandoCasillas] = useState(false)
   const porGuardar = useRef<DocumentoDescripcion | null>(null)
   const temporizador = useRef<number | undefined>(undefined)
   // La última descripción que se cargó o se guardó desde aquí, para saber si la del servidor es de otra persona.
@@ -598,6 +604,17 @@ function Contenido({
             />
           </dd>
 
+          {pendiente.casillas.length === 0 && !agregandoCasillas && (
+            <>
+              <dt className="text-muted-foreground">Checklist</dt>
+              <dd>
+                <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setAgregandoCasillas(true)}>
+                  <ListChecks /> Agregar casillas
+                </Button>
+              </dd>
+            </>
+          )}
+
           <dt className="text-muted-foreground">Lo ve</dt>
           <dd className="flex items-center gap-1.5 text-sm [&_svg]:size-3.5 [&_svg]:text-muted-foreground">
             {privado ? (
@@ -625,6 +642,15 @@ function Contenido({
             />
           </dd>
         </dl>
+
+        <ChecklistPendiente
+          credenciales={credenciales}
+          pendiente={pendiente}
+          agregando={agregandoCasillas}
+          onAgregando={setAgregandoCasillas}
+          onActualizado={onActualizado}
+          onSalir={onSalir}
+        />
 
         <Observaciones
           credenciales={credenciales}

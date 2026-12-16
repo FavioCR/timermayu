@@ -1,0 +1,27 @@
+// Los días de la semana de un checklist diario, como los guarda el servidor: 1 (lunes) a 7 (domingo).
+export const DIAS_SEMANA = [
+  { dia: 1, corto: "L", nombre: "lunes" },
+  { dia: 2, corto: "M", nombre: "martes" },
+  { dia: 3, corto: "M", nombre: "miércoles" },
+  { dia: 4, corto: "J", nombre: "jueves" },
+  { dia: 5, corto: "V", nombre: "viernes" },
+  { dia: 6, corto: "S", nombre: "sábado" },
+  { dia: 7, corto: "D", nombre: "domingo" },
+]
+
+// «Todos los días», «De lunes a viernes» o «lunes, miércoles y viernes».
+export function describirDias(dias: number[]) {
+  const orden = [...dias].sort()
+  if (orden.length === 7) return "Todos los días"
+  if (orden.join("") === "12345") return "De lunes a viernes"
+  if (orden.join("") === "67") return "Fines de semana"
+  return new Intl.ListFormat("es", { type: "conjunction" }).format(orden.map((dia) => DIAS_SEMANA[dia - 1].nombre))
+}
+
+const fechaDelDia = new Intl.DateTimeFormat("es", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" })
+const fechaCorta = new Intl.DateTimeFormat("es", { timeZone: "UTC", weekday: "short", day: "numeric" })
+
+// El día de un checklist diario (AAAA-MM-DD): «martes, 16 de diciembre».
+export const diaDeChecklist = (fecha: string) => fechaDelDia.format(new Date(`${fecha}T12:00:00Z`))
+// Y corto: «mar 16».
+export const diaCortoDeChecklist = (fecha: string) => fechaCorta.format(new Date(`${fecha}T12:00:00Z`)).replace(/[.,]/g, "")

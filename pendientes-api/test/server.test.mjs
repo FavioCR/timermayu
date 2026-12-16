@@ -3042,3 +3042,98 @@ test('IA: en una nota redacta como apuntes del curso, y solo en las notas propia
   assert.equal((await diego.data('POST', '/ia/redactar', { texto: 'hola', donde: 'nota' })).error, 'nota_id_invalido');
   assert.equal(pedidos.length, 2);
 });
+
+test('checklists diarios: crean un pendiente por día con sus casillas, marcarlas lo avanza y lo que falta queda incumplido', async (t) => {
+  const { server, call, data, entrarComo } = await startServer(t, { zonaEquipo: 'UTC' });
+  const diego = await entrarComo('Diego');
+  const junior = await entrarComo('Junior');
+  const hoy = new Date().toISOString().slice(0, 10);
+  const enDias = (dias) => Date.now() + dias * 24 * 60 * 60_000;
+  const deChecklist = async (id) => (await data('GET', '')).pendientes.filter((p) => p.checklist_id === id).sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+  // Validaciones.
+  assert.equal((await diego.call('POST', '/checklists', { titulo: 'Apertura', casillas: [] })).status, 422);
+  assert.equal((await diego.call('POST', '/checklists', { titulo: 'Apertura', casillas: ['  '] })).status, 422);
+  assert.equal((await diego.call('POST', '/checklists', { titulo: 'Apertura', casillas: ['Abrir'], dias: [0] })).status, 422);
+  assert.equal((await diego.call('POST', '/checklists', { titulo: 'Apertura', casillas: ['Abrir'], perfil_id: crypto.randomUUID() })).status, 422);
+
+  // Al crearlo, si hoy le toca, ya está el pendiente de hoy: para Junior, con sus casillas y la etiqueta «schedule».
+  const respuesta = await diego.call('POST', '/checklists', { titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar vitrinas'], perfil_id: junior.perfil.id });
+  assert.equal(respuesta.status, 201);
+  const { checklist } = await respuesta.json();
+  assert.deepEqual([checklist.dias, checklist.activo, checklist.creado_por, checklist.casillas], [[1, 2, 3, 4, 5, 6, 7], true, diego.perfil.id, ['Abrir caja', 'Limpiar vitrinas']]);
+  assert.equal(checklist.dias.length, 7);
+  let [deHoy] = await deChecklist(checklist.id);
+  assert.match(deHoy.texto, /^Apertura de tienda · \S+ \d+ \S+$/);
+  assert.deepEqual([deHoy.fecha, deHoy.perfil_id, deHoy.creado_por, deHoy.estado, deHoy.incumplido_en], [hoy, junior.perfil.id, diego.perfil.id, 'pendiente', null]);
+  assert.deepEqual(deHoy.casillas.map((c) => [c.texto, c.hecho_en]), [['Abrir caja', null], ['Limpiar vitrinas', null]]);
+  const { etiquetas } = await data('GET', '/etiquetas');
+  assert.deepEqual(deHoy.etiquetas, [etiquetas.find((e) => e.nombre === 'schedule').id]);
+  const [aviso] = (await junior.data('GET', '/notificaciones')).notificaciones;
+  assert.deepEqual([aviso.actividad.tipo, aviso.actividad.datos.checklist], ['creado', true]);
+  // Una vuelta más no lo repite.
+  assert.deepEqual(server.revisarChecklists(), { creados: [], incumplidos: [] });
+  assert.equal((await deChecklist(checklist.id)).length, 1);
+  assert.deepEqual((await diego.data('GET', '/checklists')).checklists[0].historial.map((d) => [d.fecha, d.total, d.hechas]), [[hoy, 2, 0]]);
+
+  // Marcar la primera lo pasa a Haciendo; la segunda, a Hecho. Queda en el historial quién la marcó, sin avisar a nadie.
+  const [abrir, limpiar] = deHoy.casillas;
+  let marcado = await junior.data('PATCH', `/casillas/${abrir.id}`, { hecha: true });
+  assert.equal(marcado.pendiente.estado, 'haciendo');
+  assert.equal(marcado.pendiente.casillas[0].hecho_por, 'Junior');
+  marcado = await junior.data('PATCH', `/casillas/${limpiar.id}`, { hecha: true });
+  assert.equal(marcado.pendiente.estado, 'hecho');
+  const { actividad } = await data('GET', `/${deHoy.id}/actividad`);
+  assert.equal(actividad.filter((a) => a.tipo === 'casilla').length, 2);
+  assert.deepEqual(actividad.find((a) => a.tipo === 'casilla').datos.hecha, true);
+  assert.equal((await diego.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'casilla').length, 0);
+  // Desmarcar la deja sin hacer (el estado no vuelve atrás solo).
+  marcado = await junior.data('PATCH', `/casillas/${limpiar.id}`, { hecha: false });
+  assert.deepEqual([marcado.pendiente.casillas[1].hecho_en, marcado.pendiente.estado], [null, 'hecho']);
+  await junior.data('PATCH', `/casillas/${limpiar.id}`, { hecha: true });
+
+  // Al día siguiente hay uno nuevo; el de hoy, completo, no queda incumplido.
+  const manana = server.revisarChecklists(enDias(1));
+  assert.deepEqual([manana.creados.length, manana.incumplidos], [1, []]);
+  // Al otro día, el de mañana (sin marcar nada) queda incumplido y se le avisa a Diego, que hizo el checklist.
+  const pasado = server.revisarChecklists(enDias(2));
+  assert.equal(pasado.creados.length, 1);
+  assert.equal(pasado.incumplidos.length, 1);
+  const dias = await deChecklist(checklist.id);
+  assert.deepEqual(dias.map((p) => Boolean(p.incumplido_en)), [false, true, false]);
+  const incumplido = (await diego.data('GET', '/notificaciones')).notificaciones.find((n) => n.actividad.tipo === 'incumplido');
+  assert.deepEqual(incumplido.actividad.datos, {
+    checklist: 'Apertura de tienda', fecha: dias[1].fecha, responsable: 'Junior', faltan: ['Abrir caja', 'Limpiar vitrinas'], hechas: 0, total: 2,
+  });
+  assert.equal((await junior.data('GET', '/notificaciones')).notificaciones.some((n) => n.actividad.tipo === 'incumplido'), false);
+  // Solo una vez.
+  assert.deepEqual(server.revisarChecklists(enDias(3)).incumplidos.length, 1);
+  assert.deepEqual(server.revisarChecklists(enDias(3)).incumplidos, []);
+
+  // Solo los días que le tocan, y nada si está pausado. Lo que se cambia vale para los próximos.
+  const manianaEs = new Date(enDias(4)).getUTCDay() || 7;
+  await diego.data('PATCH', `/checklists/${checklist.id}`, { dias: [1, 2, 3, 4, 5, 6, 7].filter((d) => d !== manianaEs), casillas: ['Abrir caja'] });
+  assert.deepEqual(server.revisarChecklists(enDias(4)).creados, []);
+  await diego.data('PATCH', `/checklists/${checklist.id}`, { dias: [manianaEs], activo: false });
+  assert.deepEqual(server.revisarChecklists(enDias(4)).creados, []);
+  await diego.data('PATCH', `/checklists/${checklist.id}`, { activo: true });
+  const [nuevo] = server.revisarChecklists(enDias(4)).creados;
+  assert.deepEqual((await data('GET', `/${nuevo}`)).pendiente.casillas.map((c) => c.texto), ['Abrir caja']);
+
+  // Las casillas van en cualquier pendiente.
+  const { pendiente: suelto } = await diego.data('POST', '', { texto: 'Preparar la feria' });
+  let { pendiente } = await diego.data('POST', `/${suelto.id}/casillas`, { texto: 'Stand' });
+  ({ pendiente } = await diego.data('POST', `/${suelto.id}/casillas`, { texto: 'Folletos' }));
+  assert.deepEqual(pendiente.casillas.map((c) => c.texto), ['Stand', 'Folletos']);
+  ({ pendiente } = await diego.data('PATCH', `/casillas/${pendiente.casillas[0].id}`, { texto: 'Armar el stand' }));
+  ({ pendiente } = await diego.data('DELETE', `/casillas/${pendiente.casillas[1].id}`));
+  assert.deepEqual(pendiente.casillas.map((c) => c.texto), ['Armar el stand']);
+  assert.equal((await diego.call('POST', `/${suelto.id}/casillas`, { texto: '' })).status, 422);
+  assert.equal((await diego.call('PATCH', `/casillas/${crypto.randomUUID()}`, { hecha: true })).status, 404);
+
+  // Al borrarlo, sus pendientes se quedan (sin checklist).
+  assert.equal((await diego.call('DELETE', `/checklists/${checklist.id}`)).status, 200);
+  assert.deepEqual((await diego.data('GET', '/checklists')).checklists, []);
+  assert.equal((await data('GET', '')).pendientes.filter((p) => p.etiquetas.length && p.texto.startsWith('Apertura de tienda')).length, 5);
+  assert.equal((await call('DELETE', `/checklists/${checklist.id}`)).status, 404);
+});
