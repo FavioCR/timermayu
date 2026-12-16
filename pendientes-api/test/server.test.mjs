@@ -3310,8 +3310,12 @@ test('un checklist con hora le suena a su responsable a esa hora cada día', asy
   assert.equal(conHora, instanteEnZona(hoy.fecha, '23:59', 'America/Lima'));
   await diego.data('PATCH', `/checklists/${otro.id}`, { hora: null });
   assert.equal((await data('GET', `/${hoy.id}`)).pendiente.recordar_en, null);
+  // Sonó el de pasado mañana y no el de Cierre. (El de hoy de Apertura también suena si a esta hora todavía no eran
+  // las 8:30 de Lima: por eso no se compara la lista entera.)
   const avisos = (await junior.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'recordatorio');
-  assert.deepEqual(avisos.map((n) => n.actividad.pendiente_id), [id]);
+  const sonaron = avisos.map((n) => n.actividad.pendiente_id);
+  assert.ok(sonaron.includes(id));
+  assert.ok(!sonaron.includes(hoy.id));
 });
 
 test('un anuncio puede ir a varias áreas: le llega a las personas de cada una, y sigue si se borra una de ellas', async (t) => {
