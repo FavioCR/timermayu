@@ -76,6 +76,16 @@ export function describir(actividad, yo) {
       return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ''}: ${titulo}`;
     case 'casilla':
       return `${datos.hecha ? 'marcó' : 'desmarcó'} «${datos.texto}» en ${titulo}`;
+    case 'aviso_ia':
+      return `${datos.menciones?.includes(yo) ? 'te avisó' : `avisó a ${unir((datos.avisados ?? []).map((a) => a.nombre))}`} de un mensaje de ${datos.de} en ${titulo}`;
+    case 'urgente':
+      return datos.urgente ? `marcó como urgente ${titulo}` : `quitó lo urgente de ${titulo}`;
+    case 'urgente_sin_cumplir':
+      return `sin cumplir: ${titulo} (hace ${datos.horas} h)`;
+    case 'recordatorio':
+      return `para ${titulo}: ya es la hora`;
+    case 'recordar':
+      return datos.en ? `programó un recordatorio para ${titulo}` : `quitó el recordatorio de ${titulo}`;
     case 'incumplido':
       return `marcó como incumplido ${titulo}${datos.responsable ? ` de ${datos.responsable}` : ''}: faltó ${unir(datos.faltan.map((texto) => `«${texto}»`))}`;
     default:

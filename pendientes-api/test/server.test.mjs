@@ -11,7 +11,9 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import {
   createApp,
+  diaEnZona,
   extractoDe,
+  instanteEnZona,
   nombreDeArchivo,
   openDb,
   parseAjustesIA,
@@ -708,7 +710,7 @@ test('cada tarjeta sabe sus avisos sin leer (las menciones aparte) y al abrirla 
   assert.deepEqual(await data('GET', '/notificaciones'), { notificaciones: [], no_leidas: 0, sin_leer: [] });
 });
 
-test('chat por pendiente: avisa solo a los @mencionados; cada quien borra solo lo suyo', async (t) => {
+test('chat por pendiente: avisa a los @mencionados y a quienes ya están en la conversación; cada quien borra solo lo suyo', async (t) => {
   const { call, entrarComo, data } = await startServer(t);
   const diego = await entrarComo('Diego');
   const favio = await entrarComo('Favio');
@@ -728,10 +730,12 @@ test('chat por pendiente: avisa solo a los @mencionados; cada quien borra solo l
   assert.equal((await diego.data('GET', '/notificaciones')).notificaciones[0].actividad.tipo, 'comentario');
   assert.equal((await junior.data('GET', '/notificaciones')).no_leidas, 0);
 
-  // Una palabra que solo empieza con el nombre no es una mención.
+  // Una palabra que solo empieza con el nombre no es una mención. Favio ya escribió en el chat: está en la conversación y
+  // le llega aunque no lo etiqueten.
   await diego.call('POST', `/${pendiente.id}/comentarios`, { texto: 'Esto es para los @juniors del equipo' });
   assert.equal((await junior.data('GET', '/notificaciones')).no_leidas, 0);
-  assert.equal((await favio.data('GET', '/notificaciones')).notificaciones.length, 1);
+  const deFavio = (await favio.data('GET', '/notificaciones')).notificaciones;
+  assert.deepEqual([deFavio.length, deFavio[0].actividad.datos.extracto, deFavio[0].actividad.datos.menciones], [2, 'Esto es para los @juniors del equipo', undefined]);
 
   await diego.call('POST', `/${pendiente.id}/comentarios`, { texto: '@junior ¿lo puedes revisar?, @Favio.' });
   const deJunior = await junior.data('GET', '/notificaciones');
@@ -739,7 +743,9 @@ test('chat por pendiente: avisa solo a los @mencionados; cada quien borra solo l
   assert.deepEqual(deJunior.notificaciones[0].actividad.datos.extracto, '@junior ¿lo puedes revisar?, @Favio.');
   assert.deepEqual(deJunior.notificaciones[0].actividad.datos.menciones.sort(), [favio.perfil.id, junior.perfil.id].sort());
   assert.equal((await favio.data('GET', '/notificaciones')).notificaciones[0].actividad.autor, 'Diego');
+  // A Junior lo mencionaron: desde ahora también le llega lo que se escriba.
   await data('POST', `/${pendiente.id}/comentarios`, { texto: 'Desde la cuenta del equipo' });
+  assert.equal((await junior.data('GET', '/notificaciones')).notificaciones[0].actividad.datos.extracto, 'Desde la cuenta del equipo');
 
   const { comentarios } = await diego.data('GET', `/${pendiente.id}/comentarios`);
   assert.deepEqual(comentarios.map((c) => c.autor), ['Favio', 'Diego', 'Diego', 'Equipo']);
@@ -3136,4 +3142,190 @@ test('checklists diarios: crean un pendiente por día con sus casillas, marcarla
   assert.deepEqual((await diego.data('GET', '/checklists')).checklists, []);
   assert.equal((await data('GET', '')).pendientes.filter((p) => p.etiquetas.length && p.texto.startsWith('Apertura de tienda')).length, 5);
   assert.equal((await call('DELETE', `/checklists/${checklist.id}`)).status, 404);
+});
+
+test('urgentes y recordatorios: suenan a su responsable cada hora (en horario) o a su hora, hasta que pasa a Hecho', async (t) => {
+  const { server, call, data, entrarComo } = await startServer(t, { zonaEquipo: 'UTC', horarioUrgentes: { desde: 0, hasta: 24 } });
+  const diego = await entrarComo('Diego');
+  const junior = await entrarComo('Junior');
+  const avisosDe = async (quien, tipo) => (await quien.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === tipo);
+  const enHoras = (horas) => Date.now() + horas * 60 * 60_000 + 1000;
+
+  assert.equal((await diego.call('POST', '', { texto: 'X', urgente: 'si' })).status, 422);
+  assert.equal((await diego.call('POST', '', { texto: 'X', recordar_en: 'mañana' })).status, 422);
+
+  // Marcarlo urgente le avisa a su responsable enseguida, y queda en el historial.
+  const { pendiente } = await diego.data('POST', '', { texto: 'Caja sin cambio', perfil_id: junior.perfil.id });
+  const { pendiente: urgente } = await diego.data('PATCH', `/${pendiente.id}`, { urgente: true });
+  assert.ok(urgente.urgente_en);
+  assert.equal(urgente.urgente_por, diego.perfil.id);
+  assert.deepEqual((await avisosDe(junior, 'urgente')).map((n) => n.actividad.datos), [{ urgente: true }]);
+
+  // Antes de la hora no suena; a la hora, sí (y una sola vez por hora).
+  assert.deepEqual(server.avisarConHora(Date.now()), []);
+  assert.deepEqual(server.avisarConHora(enHoras(1)), [pendiente.id]);
+  assert.deepEqual(server.avisarConHora(enHoras(1.5)), []);
+  assert.deepEqual(server.avisarConHora(enHoras(2.1)), [pendiente.id]);
+  const sinCumplir = await avisosDe(junior, 'urgente_sin_cumplir');
+  assert.equal(sinCumplir.length, 2);
+  // Solo el último queda sin leer, y no le llega a quien lo marcó.
+  assert.deepEqual(sinCumplir.map((n) => [n.leida, n.actividad.datos.horas]), [[false, 2], [true, 1]]);
+  assert.deepEqual(await avisosDe(diego, 'urgente_sin_cumplir'), []);
+
+  // Fuera del horario no suena.
+  const fueraDeHora = await startServer(t, { zonaEquipo: 'UTC', horarioUrgentes: { desde: 0, hasta: 0 } });
+  const { pendiente: otro } = await fueraDeHora.data('POST', '', { texto: 'Otro', urgente: true });
+  assert.equal(Boolean(otro.urgente_en), true);
+  assert.deepEqual(fueraDeHora.server.avisarConHora(enHoras(3)), []);
+
+  // Al pasar a Hecho se calla; quitarlo de urgente también.
+  await junior.data('PATCH', `/${pendiente.id}`, { estado: 'hecho' });
+  assert.deepEqual(server.avisarConHora(enHoras(4)), []);
+  const { pendiente: calmado } = await diego.data('PATCH', `/${pendiente.id}`, { urgente: false, estado: 'haciendo' });
+  assert.equal(calmado.urgente_en, null);
+  assert.deepEqual(server.avisarConHora(enHoras(6)), []);
+  const { actividad } = await data('GET', `/${pendiente.id}/actividad`);
+  assert.deepEqual(actividad.filter((a) => a.tipo === 'urgente').map((a) => a.datos.urgente), [false, true]);
+
+  // Recordatorio: suena una vez, a su hora, a su responsable; sin responsable, a quien lo creó.
+  const dentroDeUnaHora = new Date(enHoras(1)).toISOString();
+  const { pendiente: conHora } = await diego.data('POST', '', { texto: 'Llamar al proveedor', perfil_id: junior.perfil.id, recordar_en: dentroDeUnaHora });
+  const { pendiente: sinResponsable } = await diego.data('POST', '', { texto: 'Pagar luz', recordar_en: dentroDeUnaHora });
+  assert.equal(conHora.recordar_en, dentroDeUnaHora);
+  assert.deepEqual(server.avisarConHora(Date.now()), []);
+  assert.deepEqual(server.avisarConHora(enHoras(1.1)).sort(), [conHora.id, sinResponsable.id].sort());
+  assert.deepEqual(server.avisarConHora(enHoras(2.2)), []);
+  assert.equal((await avisosDe(junior, 'recordatorio')).length, 1);
+  assert.deepEqual((await avisosDe(diego, 'recordatorio')).map((n) => n.actividad.texto_pendiente), ['Pagar luz']);
+  // Cambiarle la hora lo vuelve a programar; ponerle null lo quita.
+  const { pendiente: reprogramado } = await diego.data('PATCH', `/${conHora.id}`, { recordar_en: new Date(enHoras(3)).toISOString() });
+  assert.equal(reprogramado.recordado_en, null);
+  assert.deepEqual(server.avisarConHora(enHoras(3.1)), [conHora.id]);
+  assert.equal((await diego.data('PATCH', `/${conHora.id}`, { recordar_en: null })).pendiente.recordar_en, null);
+  assert.equal((await call('GET', `/${conHora.id}/actividad`)).status, 200);
+});
+
+test('un checklist con hora le suena a su responsable a esa hora cada día', async (t) => {
+  const { server, data, entrarComo } = await startServer(t, { zonaEquipo: 'America/Lima' });
+  const diego = await entrarComo('Diego');
+  const junior = await entrarComo('Junior');
+  assert.equal((await diego.call('POST', '/checklists', { titulo: 'X', casillas: ['a'], hora: '25:00' })).status, 422);
+  const { checklist } = await diego.data('POST', '/checklists', { titulo: 'Apertura', casillas: ['Abrir caja'], perfil_id: junior.perfil.id, hora: '08:30' });
+  assert.equal(checklist.hora, '08:30');
+  // El de pasado mañana (revisado a las 00:05 de ese día) suena a las 8:30 de Lima (13:30 UTC).
+  const { fecha } = diaEnZona(Date.now() + 2 * 24 * 60 * 60_000, 'America/Lima');
+  const [id] = server.revisarChecklists(Date.parse(instanteEnZona(fecha, '00:05', 'America/Lima'))).creados;
+  const { pendiente } = await data('GET', `/${id}`);
+  assert.equal(pendiente.recordar_en, `${pendiente.fecha}T13:30:00.000Z`);
+  server.avisarConHora(Date.parse(pendiente.recordar_en) + 1000);
+  const avisos = (await junior.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'recordatorio');
+  assert.deepEqual(avisos.map((n) => n.actividad.pendiente_id), [id]);
+});
+
+test('un anuncio puede ir a varias áreas: le llega a las personas de cada una, y sigue si se borra una de ellas', async (t) => {
+  const { data, call, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const junior = await entrarComo('Junior');
+  const favio = await entrarComo('Favio');
+  const { area: marketing } = await data('POST', '/areas', { nombre: 'Marketing', miembros: [junior.perfil.id] });
+  const { area: ops } = await data('POST', '/areas', { nombre: 'Operaciones', miembros: [favio.perfil.id] });
+  assert.equal((await diego.call('POST', '/anuncios', { texto: 'X', areas: ['no-existe'] })).status, 422);
+  const { anuncio } = await diego.data('POST', '/anuncios', { texto: 'Reunión el viernes', areas: [marketing.id, ops.id] });
+  assert.deepEqual(anuncio.areas, [marketing.id, ops.id]);
+  assert.equal(anuncio.area_id, null);
+  assert.deepEqual(anuncio.destinatarios.sort(), [junior.perfil.id, favio.perfil.id].sort());
+  for (const persona of [junior, favio]) {
+    const avisos = (await persona.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'anuncio');
+    assert.equal(avisos[0].actividad.datos.area, 'Marketing, Operaciones');
+  }
+  // area_id, como antes, es una sola.
+  const { anuncio: deUna } = await diego.data('POST', '/anuncios', { texto: 'Solo marketing', area_id: marketing.id });
+  assert.deepEqual([deUna.areas, deUna.area_id], [[marketing.id], marketing.id]);
+  const { anuncio: cambiado } = await diego.data('PATCH', `/anuncios/${deUna.id}`, { areas: [] });
+  assert.deepEqual([cambiado.areas, cambiado.area_id], [[], null]);
+
+  // Al borrar Marketing, el de las dos áreas queda para Operaciones.
+  assert.equal((await call('DELETE', `/areas/${marketing.id}`)).status, 200);
+  const { anuncios } = await data('GET', '/anuncios');
+  const quedo = anuncios.find((a) => a.id === anuncio.id);
+  assert.deepEqual([quedo.areas, quedo.area_id, quedo.destinatarios], [[ops.id], ops.id, [favio.perfil.id]]);
+});
+
+test('avisos de la IA: de un mensaje suelto en Haciendo, la IA avisa a quien debe saberlo, y su autor lo puede deshacer', async (t) => {
+  const respuestas = [];
+  const proveedor = await startProveedor(t, async () => {
+    const mensajes = respuestas.shift() ?? [];
+    return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ mensajes }) }] }] } };
+  });
+  const espera = (ms) => new Promise((listo) => setTimeout(listo, ms));
+  const esperarPedidos = async (cuantos) => {
+    for (let i = 0; i < 300 && proveedor.pedidos.length < cuantos; i++) await espera(10);
+    assert.equal(proveedor.pedidos.length, cuantos);
+    await espera(80);
+  };
+  const textoDe = (pedido) => (typeof pedido.cuerpo.input === 'string' ? pedido.cuerpo.input : pedido.cuerpo.input[0].text);
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaAvisosIAMs: 250 });
+  const diego = await entrarComo('Diego');
+  const junior = await entrarComo('Junior');
+  const favio = await entrarComo('Favio');
+  await diego.data('PUT', '/memoria', { texto: '- Favio revisa los pagos', version: 0 });
+  const { pendiente } = await diego.data('POST', '', { texto: 'Checkout de Vendeizi', perfil_id: junior.perfil.id, revisores: [favio.perfil.id], estado: 'haciendo' });
+  const id = pendiente.id;
+  const comentar = (quien, texto) => quien.data('POST', `/${id}/comentarios`, { texto });
+  const avisosIA = async (quien) => (await quien.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'aviso_ia');
+
+  // Sin IA configurada, nada.
+  await comentar(junior, 'Empiezo');
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-avisos' } });
+
+  // Un mensaje suelto: la IA lee el pendiente, el chat y la memoria, y avisa al revisor (nunca a quien escribió ni a un
+  // nombre que no existe).
+  respuestas.push([{ mensaje: 'm2', intencion: 'pide_revision', avisar: [
+    { persona: 'favio', motivo: 'Pide revisión y es el revisor' }, { persona: 'Junior', motivo: 'x' }, { persona: 'Nadie', motivo: 'x' },
+  ] }]);
+  const { comentario } = await comentar(junior, 'Ya está en producción. ¿Me ayudan a revisarlo?');
+  await esperarPedidos(1);
+  const pedido = textoDe(proveedor.pedidos[0]);
+  assert.match(proveedor.pedidos[0].cuerpo.system_instruction, /Favio revisa los pagos/);
+  assert.match(pedido, /Pendiente #\d+: «Checkout de Vendeizi» \(Haciendo\)/);
+  assert.match(pedido, /Revisores: Favio/);
+  assert.match(pedido, /\[m2\] .* · Junior \(A ANALIZAR\): Ya está en producción/);
+  assert.match(pedido, /Mensajes a analizar: m1, m2/);
+  // "Empiezo" es de antes de configurar la IA, pero es reciente: también se mira (y la IA no lo nombró: nadie).
+  const deFavio = await avisosIA(favio);
+  assert.equal(deFavio.length, 1);
+  assert.deepEqual(deFavio[0].actividad.datos.avisados, [{ nombre: 'Favio', motivo: 'Pide revisión y es el revisor' }]);
+  assert.deepEqual([deFavio[0].actividad.autor, deFavio[0].actividad.datos.de, deFavio[0].leida], ['IA', 'Junior', false]);
+  let { comentarios } = await junior.data('GET', `/${id}/comentarios`);
+  assert.deepEqual(comentarios.find((c) => c.id === comentario.id).avisos_ia,
+    { intencion: 'pide_revision', avisados: [{ perfil_id: favio.perfil.id, nombre: 'Favio', motivo: 'Pide revisión y es el revisor' }] });
+
+  // Favio ya está en la conversación: el siguiente mensaje suelto le llega solo, y la IA no se lo vuelve a avisar.
+  respuestas.push([{ mensaje: 'm3', intencion: 'pregunta', avisar: [{ persona: 'Favio', motivo: 'otra vez' }] }]);
+  await comentar(junior, '¿Lo pudiste ver?');
+  assert.equal((await favio.data('GET', '/notificaciones')).notificaciones[0].actividad.datos.extracto, '¿Lo pudiste ver?');
+  await esperarPedidos(2);
+  assert.match(textoDe(proveedor.pedidos[1]), /Ya están en la conversación .*: Junior, Favio/);
+  assert.equal((await avisosIA(favio)).length, 1);
+
+  // Si quien escribe etiqueta a alguien en el mensaje siguiente, ya avisó él: la IA no lo mira.
+  await comentar(junior, 'Falta el logo');
+  await comentar(junior, '@Diego ¿me pasas el logo?');
+  await espera(400);
+  assert.equal(proveedor.pedidos.length, 2);
+
+  // Solo su autor lo deshace; se va el aviso.
+  assert.equal((await favio.call('DELETE', `/comentarios/${comentario.id}/avisos-ia`)).status, 403);
+  const { comentario: deshecho } = await junior.data('DELETE', `/comentarios/${comentario.id}/avisos-ia`);
+  assert.ok(deshecho.avisos_ia.deshecho_en);
+  assert.deepEqual(await avisosIA(favio), []);
+
+  // Fuera de Haciendo no se mira.
+  await junior.data('PATCH', `/${id}`, { estado: 'pendiente' });
+  await comentar(junior, 'Lo dejo para mañana');
+  await espera(400);
+  assert.equal(proveedor.pedidos.length, 2);
+  // Y el equipo lo puede apagar.
+  await data('PUT', '/ia', { avisos_automaticos: false });
+  assert.equal((await data('GET', '/ia')).ia.avisos_automaticos, false);
 });

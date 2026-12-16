@@ -102,6 +102,44 @@ export const ESQUEMA_OBSERVACIONES = {
   additionalProperties: false,
 };
 
+// Avisos de la IA: de cada mensaje suelto del chat de un pendiente en Haciendo (sin @ ni respuesta), qué busca y a
+// quiénes debería llegarle. Los mensajes van con alias (m1, m2…).
+export const INTENCIONES_IA = ['pide_revision', 'pide_ayuda', 'pregunta', 'bloqueo', 'avance', 'nota'];
+export const MAX_AVISADOS_IA = 3;
+export const ESQUEMA_AVISOS = {
+  type: 'object',
+  properties: {
+    mensajes: {
+      type: 'array',
+      description: 'Uno por cada mensaje a analizar.',
+      items: {
+        type: 'object',
+        properties: {
+          mensaje: { type: 'string', description: 'Alias del mensaje analizado (m5…).' },
+          intencion: { type: 'string', enum: INTENCIONES_IA },
+          avisar: {
+            type: 'array',
+            description: `Hasta ${MAX_AVISADOS_IA} personas que deberían enterarse; vacía si nadie (por ejemplo, si es una nota para sí mismo).`,
+            items: {
+              type: 'object',
+              properties: {
+                persona: { type: 'string', description: 'Nombre exacto de una persona de la lista.' },
+                motivo: { type: 'string', description: 'Una frase corta: por qué le toca a esa persona (p. ej. «pide revisión y es el revisor»).' },
+              },
+              required: ['persona', 'motivo'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['mensaje', 'intencion', 'avisar'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['mensajes'],
+  additionalProperties: false,
+};
+
 function iaError(status, codigo, detalle) {
   return Object.assign(new Error(codigo), { statusCode: status, ...(detalle && { detalle }) });
 }
@@ -162,6 +200,23 @@ export function instruccionesObservaciones({ personas, memoria, extra, hoy }) {
     `Hoy es ${hoy}.`,
     `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta; por ejemplo, quién sabe más de qué: úsalas para elegir el responsable cuando el texto no lo diga):', memoria] : []),
+    ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
+  ].join('\n');
+}
+
+export function instruccionesAvisos({ personas, memoria, extra, hoy }) {
+  return [
+    'Eres el asistente del tablero de pendientes de un equipo. Te pasan un pendiente que se está haciendo: sus datos, su descripción, sus casillas, sus observaciones y todo su chat (cada mensaje con un alias, m1, m2…). Algunos mensajes vienen marcados «a analizar»: son mensajes sueltos, sin @ a nadie.',
+    'Para cada mensaje a analizar, decide qué busca quien lo escribió y si alguien del equipo debería enterarse, porque quien lo escribió olvidó etiquetarlo.',
+    '- intencion: pide_revision (pide que alguien revise o pruebe), pide_ayuda (necesita que alguien haga o le resuelva algo), pregunta (espera una respuesta de alguien), bloqueo (no puede seguir sin algo o alguien), avance (informa algo que otra persona espera o necesita saber) o nota (lo anota para sí mismo, saluda, agradece o no espera nada de nadie).',
+    '- avisar: las personas a las que va dirigido o que deben saberlo. Con pide_revision, los revisores del pendiente (o, si no tiene, quien lo creó o quien sabe de eso según la memoria). Con pregunta o pide_ayuda, quien puede responder o ayudar (lo dice el chat, el pendiente o la memoria del equipo). Con avance, quien lo espera (quien lo creó, los revisores o quien lo pidió en el chat).',
+    `- Como mucho ${MAX_AVISADOS_IA} personas, las más indicadas. Nunca quien escribió el mensaje. Con intencion nota, o si no está claro a quién, la lista vacía: es mejor no avisar que molestar a alguien sin motivo.`,
+    '- motivo: una frase corta, en el idioma del chat, que explique por qué le toca a esa persona.',
+    '- A quienes ya están en la conversación (vienen en la lista) les llega todo el chat: no los incluyas. Avisa solo a quien falta: si el mensaje va para alguien que todavía no está (el revisor, quien sabe de eso, quien lo pidió), a esa persona.',
+    '- Si ya se le avisó a alguien en un mensaje posterior del mismo autor (con @), no lo repitas.',
+    `Hoy es ${hoy}.`,
+    `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
+    ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta; por ejemplo, quién sabe más de qué: úsalas para elegir a quién avisar):', memoria] : []),
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }
@@ -399,6 +454,21 @@ export function leerObservaciones(texto) {
   });
 }
 
+export function leerAvisos(texto) {
+  const { mensajes } = leerJson(texto) ?? {};
+  if (!Array.isArray(mensajes)) throw iaError(502, 'ia_respuesta_invalida');
+  return mensajes.flatMap((item) => {
+    if (!item || typeof item.mensaje !== 'string') return [];
+    return [{
+      mensaje: item.mensaje.trim(),
+      intencion: INTENCIONES_IA.includes(item.intencion) ? item.intencion : 'nota',
+      avisar: (Array.isArray(item.avisar) ? item.avisar : []).flatMap((a) => (a && typeof a.persona === 'string'
+        ? [{ persona: a.persona.trim(), motivo: typeof a.motivo === 'string' ? a.motivo.trim().slice(0, 200) : '' }]
+        : [])),
+    }];
+  });
+}
+
 export function leerRedaccion(texto, maximo) {
   const { texto: redactado } = leerJson(texto) ?? {};
   if (typeof redactado !== 'string' || !redactado.trim()) throw iaError(502, 'ia_respuesta_invalida');
@@ -434,6 +504,11 @@ export async function pedirObservaciones(opciones) {
     if (error.message !== 'ia_sin_imagenes' || !opciones.imagenes?.length) throw error;
     return leerObservaciones(await consultar({ ...pedido, imagenes: [] }));
   }
+}
+
+// A quién avisar de los mensajes sueltos de un pendiente en Haciendo (ver ESQUEMA_AVISOS). Sin imágenes: basta el texto.
+export async function pedirAvisos(opciones) {
+  return leerAvisos(await consultar({ ...opciones, esquema: ESQUEMA_AVISOS, nombre: 'avisos' }));
 }
 
 // Los modelos de OpenAI que no aceptan cuánto razonar: se recuerdan para no volver a preguntar.

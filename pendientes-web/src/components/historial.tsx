@@ -2,7 +2,9 @@ import { useEffect, useState } from "react"
 import {
   ArrowRightLeft,
   BadgeCheck,
+  AlarmClock,
   BadgeX,
+  BellRing,
   CalendarX2,
   CheckCheck,
   CircleCheck,
@@ -18,6 +20,7 @@ import {
   Pencil,
   Plus,
   ScanEye,
+  Siren,
   Sparkles,
   SquareCheck,
   Tag,
@@ -55,6 +58,11 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   anuncio: Megaphone,
   casilla: SquareCheck,
   incumplido: CalendarX2,
+  aviso_ia: Sparkles,
+  urgente: Siren,
+  urgente_sin_cumplir: BellRing,
+  recordatorio: AlarmClock,
+  recordar: AlarmClock,
 }
 
 function agruparPorDia(items: Actividad[]) {

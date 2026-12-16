@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { api, esNoAutorizado, type Notificacion, type Perfil, type SinLeer } from "@/lib/api"
 import { autorDe, describir, detalleDe, haceCuanto } from "@/lib/actividad"
 import { useCambios } from "@/lib/cambios"
-import { activarSonido, esParaSonar, prepararSonido, sonarAviso, sonidoActivado } from "@/lib/sonido"
+import { activarSonido, esParaSonar, esUrgente, prepararSonido, sonarAviso, sonidoActivado } from "@/lib/sonido"
 
 // Cada cuánto se buscan avisos nuevos (también al volver a la pestaña).
 // Los avisos llegan al instante por los cambios en tiempo real; esto es por si esa conexión se cae.
@@ -113,11 +113,14 @@ export function Notificaciones({
       actuales.current.onNovedades()
       // Te asignaron algo o te mencionaron: suena y, con el tablero a la vista, sale también en la página.
       const importantes = nuevas.filter((notificacion) => esParaSonar(notificacion, yo))
-      const sono = importantes.length === 0 || (await sonarAviso())
+      const urgentes = importantes.filter(esUrgente)
+      const sono = importantes.length === 0 || (await sonarAviso(urgentes.length > 0))
       if (importantes.length > 0 && document.visibilityState === "visible") {
-        const [primera] = importantes
+        // Lo urgente primero, en rojo y sin irse solo: hay que cerrarlo o abrirlo.
+        const [primera] = urgentes.length > 0 ? urgentes : importantes
         const otras = importantes.length - 1
-        toast(`${autorDe(primera.actividad)} ${describir(primera.actividad, { yo })}`, {
+        const mostrar = esUrgente(primera) ? toast.error : toast
+        mostrar(`${autorDe(primera.actividad)} ${describir(primera.actividad, { yo })}`, {
           id: `aviso-${primera.id}`,
           description: [
             otras > 0 ? `Y ${otras === 1 ? "1 aviso más" : `${otras} avisos más`} en la campana.` : null,
@@ -129,7 +132,8 @@ export function Notificaciones({
             primera.actividad.pendiente_id || primera.actividad.tipo === "anuncio"
               ? { label: primera.actividad.tipo === "anuncio" ? "Ver" : "Abrir", onClick: () => abrir(primera) }
               : undefined,
-          duration: 8000,
+          duration: esUrgente(primera) ? Infinity : 8000,
+          closeButton: esUrgente(primera),
         })
       }
       // En otra pestaña o en otra app: aviso del sistema. Solo suena el de una asignación o mención, y solo si el
@@ -140,6 +144,8 @@ export function Notificaciones({
             body: detalleDe(notificacion.actividad) ?? "",
             tag: notificacion.id,
             silent: importantes.includes(notificacion) ? sono : true,
+            // Lo urgente se queda en pantalla hasta que la persona lo toque.
+            requireInteraction: esUrgente(notificacion),
           })
           aviso.onclick = () => {
             window.focus()

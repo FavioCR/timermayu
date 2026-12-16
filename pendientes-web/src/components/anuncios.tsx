@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from "react"
-import { Bot, Check, Megaphone, MoreVertical, Pencil, Pin, PinOff, Send, Trash2, UsersRound } from "lucide-react"
+import { Bot, Check, ChevronDown, Megaphone, MoreVertical, Pencil, Pin, PinOff, Send, Trash2, UsersRound } from "lucide-react"
 import { HoverCard } from "radix-ui"
 import { cn } from "cn"
 
@@ -15,8 +15,14 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { fechaCompleta, haceCuanto } from "@/lib/actividad"
@@ -24,7 +30,9 @@ import { api, esNoAutorizado, mensajeDeError, type Anuncio, type Area, type Perf
 import { tituloDeAnuncio } from "@/lib/anuncios"
 import { avisarEnEstaPestana } from "@/lib/cambios"
 
-const PARA_TODOS = "todos"
+// Las áreas de un anuncio, por nombre: «Marketing, Operaciones»; ninguna, null (todo el equipo).
+const nombresDeAreas = (anuncio: Anuncio, areasPorId: Map<string, Area>) =>
+  anuncio.areas.length ? anuncio.areas.map((id) => areasPorId.get(id)?.nombre ?? "").filter(Boolean).join(", ") : null
 const MAX_ANUNCIO = 5000
 
 type Props = {
@@ -45,7 +53,7 @@ export function AnunciosFijados({ anuncios, areasPorId, onAbrir }: { anuncios: A
   return (
     <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Anuncios fijados">
       {anuncios.map((anuncio) => {
-        const area = anuncio.area_id ? areasPorId.get(anuncio.area_id) : undefined
+        const area = nombresDeAreas(anuncio, areasPorId)
         return (
           <li key={anuncio.id}>
             <button
@@ -62,7 +70,7 @@ export function AnunciosFijados({ anuncios, areasPorId, onAbrir }: { anuncios: A
                 <span className="text-muted-foreground">
                   {" · "}
                   {anuncio.autor}
-                  {area && ` · para ${area.nombre}`}
+                  {area && ` · para ${area}`}
                 </span>
               </span>
               {anuncio.para_mi && !anuncio.leido && <span className="size-2 shrink-0 rounded-full bg-primary" aria-label="Sin leer" />}
@@ -129,7 +137,7 @@ export function AnunciosSinLeer({
         </AlertDialogHeader>
         <ul className="-mx-1 m-0 flex min-h-0 flex-1 list-none flex-col gap-3 overflow-y-auto p-1">
           {anuncios.map((anuncio) => {
-            const area = anuncio.area_id ? areasPorId.get(anuncio.area_id) : undefined
+            const area = nombresDeAreas(anuncio, areasPorId)
             return (
               <li key={anuncio.id} className="flex flex-col gap-2 rounded-xl border bg-card p-4">
                 <div className="flex items-center gap-2.5">
@@ -138,7 +146,7 @@ export function AnunciosSinLeer({
                     <span className="font-medium">{anuncio.autor}</span>
                     <span className="text-xs text-muted-foreground">
                       {" · para "}
-                      {area ? area.nombre : "todo el equipo"}
+                      {area ?? "todo el equipo"}
                       {" · "}
                       <time dateTime={anuncio.creado_en} title={fechaCompleta.format(new Date(anuncio.creado_en))}>
                         {haceCuanto(anuncio.creado_en)}
@@ -223,7 +231,9 @@ export function AnunciosDialog({ abierto, onAbiertoChange, ...props }: Props & {
 
 function Contenido({ credenciales, anuncios, onAnuncios, yo, areas, areaPorDefecto, perfilesPorId, onSalir }: Props) {
   const [texto, setTexto] = useState("")
-  const [para, setPara] = useState(() => (areaPorDefecto && areas.some((area) => area.id === areaPorDefecto) ? areaPorDefecto : PARA_TODOS))
+  // Para qué áreas (ninguna: todo el equipo). Se marcan y desmarcan varias.
+  const [para, setPara] = useState<string[]>(() => (areaPorDefecto && areas.some((area) => area.id === areaPorDefecto) ? [areaPorDefecto] : []))
+  const paraElegidas = areas.filter((area) => para.includes(area.id))
   const [fijar, setFijar] = useState(false)
   const [editando, setEditando] = useState<{ id: string; texto: string } | null>(null)
   const [enviando, setEnviando] = useState(false)
@@ -275,7 +285,7 @@ function Contenido({ credenciales, anuncios, onAnuncios, yo, areas, areaPorDefec
     if (!texto.trim() || enviando) return
     setEnviando(true)
     const listo = await intentar(async () => {
-      const nuevo = await api.anuncios.publicar(credenciales, { texto, area_id: para === PARA_TODOS ? null : para, fijado: fijar })
+      const nuevo = await api.anuncios.publicar(credenciales, { texto, areas: paraElegidas.map((area) => area.id), fijado: fijar })
       onAnuncios((actuales) => ordenar([nuevo, ...actuales.filter((anuncio) => anuncio.id !== nuevo.id)]))
     })
     setEnviando(false)
@@ -311,10 +321,14 @@ function Contenido({ credenciales, anuncios, onAnuncios, yo, areas, areaPorDefec
   }
 
   const destinoDe = (anuncio: Anuncio) => {
-    const area = anuncio.area_id ? areasPorId.get(anuncio.area_id) : undefined
-    return area ? (
-      <span className="inline-flex items-center gap-1">
-        <span className="size-2 rounded-full" style={{ backgroundColor: area.color }} /> {area.nombre}
+    const suyas = anuncio.areas.flatMap((id) => areasPorId.get(id) ?? [])
+    return suyas.length ? (
+      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+        {suyas.map((area) => (
+          <span key={area.id} className="inline-flex items-center gap-1">
+            <span className="size-2 rounded-full" style={{ backgroundColor: area.color }} /> {area.nombre}
+          </span>
+        ))}
       </span>
     ) : (
       <span className="inline-flex items-center gap-1">
@@ -329,7 +343,7 @@ function Contenido({ credenciales, anuncios, onAnuncios, yo, areas, areaPorDefec
         <DialogTitle className="flex items-center gap-2">
           <Megaphone className="size-5 text-primary" /> Anuncios
         </DialogTitle>
-        <DialogDescription>Avisos para todo el equipo o para un área. Les llegan a la campana y se ve quién ya los leyó.</DialogDescription>
+        <DialogDescription>Avisos para todo el equipo o para una o varias áreas. Les llegan a la campana y se ve quién ya los leyó.</DialogDescription>
       </DialogHeader>
 
       <div className="flex flex-col gap-2 rounded-xl border bg-card p-3">
@@ -343,21 +357,44 @@ function Contenido({ credenciales, anuncios, onAnuncios, yo, areas, areaPorDefec
           onKeyDown={conAtajo(publicar)}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={para} onValueChange={setPara}>
-            <SelectTrigger aria-label="Para quién" size="sm" className="min-w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={PARA_TODOS}>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" aria-label="Para quién" className="max-w-72 min-w-44 justify-start">
+                {paraElegidas.length === 0 ? (
+                  <>
+                    <UsersRound /> Todo el equipo
+                  </>
+                ) : (
+                  <>
+                    <span className="flex shrink-0 -space-x-0.5">
+                      {paraElegidas.map((area) => (
+                        <span key={area.id} className="size-2.5 rounded-full ring-1 ring-card" style={{ backgroundColor: area.color }} />
+                      ))}
+                    </span>
+                    <span className="truncate">{paraElegidas.map((area) => area.nombre).join(", ")}</span>
+                  </>
+                )}
+                <ChevronDown className="ml-auto text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-52">
+              <DropdownMenuCheckboxItem checked={paraElegidas.length === 0} onCheckedChange={() => setPara([])}>
                 <UsersRound /> Todo el equipo
-              </SelectItem>
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
               {areas.map((area) => (
-                <SelectItem key={area.id} value={area.id}>
+                <DropdownMenuCheckboxItem
+                  key={area.id}
+                  checked={para.includes(area.id)}
+                  // Sigue abierto para marcar varias.
+                  onSelect={(event) => event.preventDefault()}
+                  onCheckedChange={(marcada) => setPara((antes) => (marcada ? [...antes, area.id] : antes.filter((id) => id !== area.id)))}
+                >
                   <span className="size-2.5 rounded-full" style={{ backgroundColor: area.color }} /> {area.nombre}
-                </SelectItem>
+                </DropdownMenuCheckboxItem>
               ))}
-            </SelectContent>
-          </Select>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <label className="flex cursor-pointer items-center gap-2 text-sm">
             <Switch checked={fijar} onCheckedChange={setFijar} aria-label="Fijarlo arriba del tablero" /> Fijar arriba
           </label>

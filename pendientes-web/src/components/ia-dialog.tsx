@@ -317,6 +317,7 @@ function Formulario({
   const [instrucciones, setInstrucciones] = useState(ajustes.instrucciones ?? "")
   const [tipoAutomatico, setTipoAutomatico] = useState(ajustes.tipo_automatico)
   const [observacionesAutomaticas, setObservacionesAutomaticas] = useState(ajustes.observaciones_automaticas)
+  const [avisosAutomaticos, setAvisosAutomaticos] = useState(ajustes.avisos_automaticos)
   // "Escribir con IA" (/ia) puede usar otra IA, por ejemplo un modelo más rápido. Empieza con lo guardado o, si no hay,
   // con el modelo de cada proveedor.
   const [otraRedaccion, setOtraRedaccion] = useState(ajustes.redaccion !== null)
@@ -369,6 +370,7 @@ function Formulario({
       instrucciones: instrucciones.trim() || null,
       tipo_automatico: tipoAutomatico,
       observaciones_automaticas: observacionesAutomaticas,
+      avisos_automaticos: avisosAutomaticos,
       redaccion: otraRedaccion ? { proveedor: proveedorRedaccion, modelo: modeloRedaccion.trim() } : null,
       modelos: {},
       claves: {},
@@ -437,6 +439,17 @@ function Formulario({
             <FieldDescription>
               Cuando alguien escribe en el chat de un pendiente en Hecho, la IA lee el hilo y anota lo que se pide, lo que ya se resolvió y lo que se
               repite, para crear el pendiente que falta.
+            </FieldDescription>
+          </FieldContent>
+        </Field>
+
+        <Field orientation="horizontal">
+          <Switch id="ia-avisos" checked={avisosAutomaticos} onCheckedChange={setAvisosAutomaticos} />
+          <FieldContent>
+            <FieldLabel htmlFor="ia-avisos">Avisar a quien deba saberlo en lo que está en Haciendo</FieldLabel>
+            <FieldDescription>
+              Si alguien escribe en el chat sin etiquetar a nadie (por ejemplo, «¿me ayudan a revisarlo?»), la IA lee el pendiente y la memoria del
+              equipo y le avisa a quien corresponde. Quien escribió lo puede deshacer.
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -513,7 +526,8 @@ function Formulario({
       <p className="m-0 border-l-2 border-primary/50 pl-3 text-xs text-muted-foreground">
         El texto y las imágenes que pegues, con los nombres de las personas, proyectos y etiquetas, se envían a {datos.nombre} para proponer los
         pendientes{tipoAutomatico ? "; para elegir el tipo, el título y el proyecto de lo que se cree sin tipo" : ""}
-        {observacionesAutomaticas ? "; para anotar observaciones, todo un pendiente en Hecho: su descripción, su chat y las imágenes del chat" : ""}. Lo que escribas con /ia, con el
+        {observacionesAutomaticas ? "; para anotar observaciones, todo un pendiente en Hecho: su descripción, su chat y las imágenes del chat" : ""}
+        {avisosAutomaticos ? "; para avisar de un mensaje suelto, todo el pendiente en Haciendo, su chat y la memoria del equipo" : ""}. Lo que escribas con /ia, con el
         título, la descripción y los últimos mensajes del pendiente, va a {redactaCon.nombre}. Las claves quedan en el servidor del tablero y nunca
         se vuelven a mostrar.
       </p>

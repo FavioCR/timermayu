@@ -15,6 +15,7 @@ import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { AvisoRebote } from "@/components/rebotar-dialog"
 import { RevisoresSelector } from "@/components/revisores-selector"
 import { TipoSelect } from "@/components/tipo-select"
+import { CamposUrgente } from "@/components/urgente"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -526,6 +527,8 @@ function Contenido({
               </dd>
             </>
           )}
+
+          <CamposUrgente pendiente={pendiente} onCambiar={(cambios) => onCambiar(id, cambios)} />
 
           <dt className="text-muted-foreground">Responsable</dt>
           <dd className="flex flex-wrap items-center gap-2">

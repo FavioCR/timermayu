@@ -1,3 +1,8 @@
+import { useCallback, useEffect, useState } from "react"
+
+import { api, type Checklist } from "@/lib/api"
+import { useCambios } from "@/lib/cambios"
+
 // Los días de la semana de un checklist diario, como los guarda el servidor: 1 (lunes) a 7 (domingo).
 export const DIAS_SEMANA = [
   { dia: 1, corto: "L", nombre: "lunes" },
@@ -25,3 +30,26 @@ const fechaCorta = new Intl.DateTimeFormat("es", { timeZone: "UTC", weekday: "sh
 export const diaDeChecklist = (fecha: string) => fechaDelDia.format(new Date(`${fecha}T12:00:00Z`))
 // Y corto: «mar 16».
 export const diaCortoDeChecklist = (fecha: string) => fechaCorta.format(new Date(`${fecha}T12:00:00Z`)).replace(/[.,]/g, "")
+
+// El día de mañana en la hora del equipo (Lima): su fecha (AAAA-MM-DD) y su día de la semana (1 lunes … 7 domingo).
+export function mananaEnElEquipo(ahora = Date.now()) {
+  const fecha = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date(ahora + 24 * 60 * 60_000))
+  return { fecha, dia: new Date(`${fecha}T12:00:00Z`).getUTCDay() || 7 }
+}
+
+// Los checklists del equipo, al día: se recargan cuando alguien cambia uno.
+export function useChecklists(credenciales: string) {
+  const [checklists, setChecklists] = useState<Checklist[]>([])
+  const cargar = useCallback(() => {
+    api.checklists.listar(credenciales).then(setChecklists, () => {})
+  }, [credenciales])
+  useEffect(() => {
+    let vigente = true
+    api.checklists.listar(credenciales).then((lista) => vigente && setChecklists(lista), () => {})
+    return () => {
+      vigente = false
+    }
+  }, [credenciales])
+  useCambios((cambio) => cambio.tipo === "checklists" && cargar())
+  return checklists
+}

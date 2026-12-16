@@ -913,3 +913,24 @@ test('con el MCP se editan las casillas, se cambia o pausa un checklist y la ban
   assert.deepEqual(server.revisarChecklists(Date.now() + 2 * 24 * 60 * 60_000).creados, []);
   assert.equal((await api('GET', '/checklists')).datos.checklists[0].activo, false);
 });
+
+test('con el MCP se marcan urgentes y recordatorios, y la bandeja trae primero lo urgente', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const junior = await conContrasena('Junior');
+  const creado = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Caja sin cambio', responsable: 'Junior', urgente: true })).datos.creado;
+  assert.equal(creado.urgente.marcado_por, 'Diego');
+  const bandeja = (await herramienta(junior.auth, 'mi_bandeja')).datos;
+  assert.deepEqual(bandeja.urgentes.map((p) => p.numero), [creado.numero]);
+  assert.equal(bandeja.mis_pendientes.some((p) => p.numero === creado.numero), false);
+
+  const conHora = (await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${creado.numero}`, urgente: false, recordar_en: '2030-01-02T15:00:00-05:00' })).datos.actualizado;
+  assert.deepEqual([conHora.urgente, conHora.recordar_en], [undefined, '2030-01-02T20:00:00.000Z']);
+  assert.match((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${creado.numero}`, recordar_en: 'mañana' })).datos, /ISO 8601/);
+  assert.equal((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${creado.numero}`, recordar_en: 'ninguno' })).datos.actualizado.recordar_en, undefined);
+
+  const programado = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Apertura', casillas: ['Abrir'], hora: '8:30' })).datos.programado;
+  assert.equal(programado.suena_a_las, '08:30');
+  assert.match((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura', hora: '8 de la mañana' })).datos, /HH:MM/);
+  assert.equal((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura', hora: null })).datos.actualizado.suena_a_las, undefined);
+});

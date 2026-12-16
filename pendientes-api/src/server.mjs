@@ -21,6 +21,9 @@ import {
   instruccionesTipo,
   listarModelos,
   MAX_SUGERENCIAS,
+  instruccionesAvisos,
+  MAX_AVISADOS_IA,
+  pedirAvisos,
   pedirObservaciones,
   pedirPendientes,
   pedirRedaccion,
@@ -91,6 +94,11 @@ const MAX_IMAGEN_OBSERVACIONES_BYTES = 4 * 1024 * 1024;
 const IMAGENES_PARA_IA = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 // Tras el último mensaje se espera esto antes de leer el hilo: así varios mensajes seguidos van en una sola lectura.
 const ESPERA_OBSERVACIONES_MS = 90_000;
+// Avisos de la IA: espera un rato después del último mensaje (por si quien escribe etiqueta a alguien en el siguiente) y
+// solo mira los mensajes sueltos recientes.
+const ESPERA_AVISOS_IA_MS = 120_000;
+const RECIENTES_AVISOS_IA_MS = 30 * 60_000;
+const MAX_MENSAJES_AVISOS_IA = 60;
 // Al arrancar, se leen los hilos que quedaron sin leer (por un reinicio) si su último mensaje es de estos días.
 const RETOMAR_OBSERVACIONES_MS = 7 * 24 * 60 * 60_000;
 const ESTADOS_OBSERVACION = ['abierta', 'resuelta', 'derivada', 'descartada'];
@@ -139,6 +147,11 @@ const REGLAS_CORREO = { hora: 9, zona: 'America/Lima', dias: 2, esperaMs: 60 * 6
 const REVISAR_CORREOS_MS = 5 * 60_000;
 // Cada cuánto se miran los checklists diarios: si ya toca crear los de hoy y si alguno de ayer quedó sin terminar.
 const REVISAR_CHECKLISTS_MS = 5 * 60_000;
+// Urgentes y recordatorios: cada minuto se mira si a alguno le toca sonar. Un urgente sin cumplir le suena a su
+// responsable cada hora, solo en el horario del equipo (hora de Lima): fuera de él espera a que empiece.
+const REVISAR_AVISOS_CON_HORA_MS = 60_000;
+const HORA_MS = 60 * 60_000;
+const HORARIO_URGENTES = { desde: 8, hasta: 20 };
 // Presencia: cada pestaña a la vista y en uso avisa cada minuto; quien no avisó en este tiempo ya no está en línea.
 const EN_LINEA_MS = 150_000;
 const REVISAR_PRESENCIA_MS = 30_000;
@@ -203,6 +216,8 @@ const TRAER_IMAGEN_PATH = '/api/pendientes/imagenes/traer';
 const ACTIVIDAD_ITEM_PATH = new RegExp(`^/api/pendientes/${UUID}/actividad$`);
 const COMENTARIOS_PATH = new RegExp(`^/api/pendientes/${UUID}/comentarios$`);
 const COMENTARIO_PATH = new RegExp(`^/api/pendientes/comentarios/${UUID}$`);
+// Deshacer los avisos que la IA mandó por un mensaje suelto.
+const AVISOS_IA_PATH = new RegExp(`^/api/pendientes/comentarios/${UUID}/avisos-ia$`);
 const ARCHIVOS_PATH = new RegExp(`^/api/pendientes/${UUID}/archivos$`);
 const ARCHIVO_PATH = new RegExp(`^/api/pendientes/archivos/${UUID}$`);
 const PARTES_DE_ARCHIVO_PATH = new RegExp(`^/api/pendientes/archivos/${UUID}/partes$`);
@@ -257,7 +272,7 @@ const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
   TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
-  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
+  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
   PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH];
@@ -265,7 +280,7 @@ const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, 
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
 const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
-  checklist_id, fecha, incumplido_en,
+  checklist_id, fecha, incumplido_en, urgente_en, urgente_por, urgente_avisado_en, recordar_en, recordado_en,
   (SELECT json_group_array(json_object('id', c.id, 'texto', c.texto, 'hecho_en', c.hecho_en, 'hecho_por', c.hecho_por) ORDER BY c.orden, c.rowid)
     FROM casillas c WHERE c.pendiente_id = pendientes.id) AS casillas,
   rebotado_en, rebotado_por, rebote_nota, rebote_visto_en,
@@ -281,8 +296,9 @@ const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tip
   (SELECT MAX(ob.actualizado_en) FROM observaciones ob WHERE ob.pendiente_id = pendientes.id) AS observaciones_en`;
 const SELECT_AREA = `SELECT id, nombre, color, usa_tipos, creado_en,
   (SELECT json_group_array(perfil_id) FROM area_miembros m WHERE m.area_id = areas.id) AS miembros FROM areas`;
-const SELECT_ANUNCIO = 'SELECT id, texto, area_id, perfil_id, autor, via, fijado, creado_en, editado_en FROM anuncios';
-const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, activo, creado_por, creado_en, actualizado_en
+const SELECT_ANUNCIO = 'SELECT id, texto, area_id, areas, perfil_id, autor, via, fijado, creado_en, editado_en FROM anuncios';
+const MAX_AREAS_DE_ANUNCIO = 50;
+const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en
   FROM checklists`;
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, creado_en,
@@ -303,7 +319,7 @@ const UBICACION = `(SELECT o.nombre FROM proyectos pr JOIN organizaciones o ON o
 const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE})
   OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR a.privado_de = ?)))`;
 const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
-const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, creado_en FROM comentarios';
+const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, avisos_ia, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
 // Una observación con el pendiente al que se pasó (si se pasó a uno).
 const SELECT_OBSERVACION = `SELECT o.id, o.pendiente_id, o.titulo, o.detalle, o.perfil_id, o.mensajes, o.estado, o.motivo, o.resuelta_con,
@@ -824,6 +840,24 @@ const MIGRACIONES = [
       CREATE INDEX casillas_pendiente ON casillas (pendiente_id, orden);
     `);
   },
+  // Un anuncio puede ir a varias áreas: \`areas\` (JSON) las lista; area_id queda solo si es una (y se va con ella).
+  // Un mensaje suelto puede llevar a quiénes avisó la IA (avisos_ia).
+  // Urgentes: desde cuándo (y quién lo marcó) y cuándo se le avisó por última vez a su responsable. Recordatorios: a qué
+  // hora sonar (una vez) y cuándo sonó. Un checklist puede tener la hora a la que suena su pendiente de cada día.
+  (db) => {
+    db.exec(`
+      ALTER TABLE pendientes ADD COLUMN urgente_en TEXT;
+      ALTER TABLE pendientes ADD COLUMN urgente_por TEXT;
+      ALTER TABLE pendientes ADD COLUMN urgente_avisado_en TEXT;
+      ALTER TABLE pendientes ADD COLUMN recordar_en TEXT;
+      ALTER TABLE pendientes ADD COLUMN recordado_en TEXT;
+      ALTER TABLE checklists ADD COLUMN hora TEXT;
+      ALTER TABLE anuncios ADD COLUMN areas TEXT;
+      ALTER TABLE comentarios ADD COLUMN avisos_ia TEXT;
+      CREATE INDEX pendientes_urgentes ON pendientes (urgente_en) WHERE urgente_en IS NOT NULL;
+      CREATE INDEX pendientes_por_recordar ON pendientes (recordar_en) WHERE recordar_en IS NOT NULL AND recordado_en IS NULL;
+    `);
+  },
 ];
 
 function json(res, status, body) {
@@ -1116,6 +1150,15 @@ export function mencionesDeDescripcion(descripcion) {
   return ids;
 }
 
+// Un instante (ISO 8601) o null, como lo guarda la base: en UTC.
+function instanteValido(valor) {
+  if (valor === null) return null;
+  if (typeof valor !== 'string' || valor.length > 40 || !/^\d{4}-\d{2}-\d{2}T/.test(valor) || Number.isNaN(Date.parse(valor))) {
+    throw httpError(422, 'recordar_en_invalido');
+  }
+  return new Date(valor).toISOString();
+}
+
 function idOpcional(input, campo, error) {
   if (input[campo] !== null && typeof input[campo] !== 'string') throw httpError(422, error);
   return input[campo] || null;
@@ -1161,6 +1204,13 @@ export function parsePendiente(input, { partial = false } = {}) {
     }
     changes.revisores = [...new Set(revisores)];
   }
+  // Urgente: le suena a su responsable cada hora hasta que pase a Hecho.
+  if ('urgente' in input) {
+    if (typeof input.urgente !== 'boolean') throw httpError(422, 'urgente_invalido');
+    changes.urgente = input.urgente;
+  }
+  // Cuándo recordárselo (una vez); null lo quita.
+  if ('recordar_en' in input) changes.recordar_en = instanteValido(input.recordar_en);
   if ('descripcion' in input) {
     if (input.descripcion !== null) {
       if (typeof input.descripcion !== 'string' || input.descripcion.length > MAX_DESCRIPCION) throw httpError(422, 'descripcion_invalida');
@@ -1393,7 +1443,17 @@ export function parseAnuncio(input, { partial = false } = {}) {
     if (!texto || texto.length > MAX_ANUNCIO) throw httpError(422, 'texto_invalido');
     changes.texto = texto;
   }
-  if ('area_id' in input) changes.area_id = idOpcional(input, 'area_id', 'area_invalida');
+  // Para qué áreas (vacío: todo el equipo). area_id, de antes, es una sola.
+  if ('areas' in input) {
+    const { areas } = input;
+    if (!Array.isArray(areas) || areas.length > MAX_AREAS_DE_ANUNCIO || areas.some((id) => typeof id !== 'string' || !id || id.length > 64)) {
+      throw httpError(422, 'area_invalida');
+    }
+    changes.areas = [...new Set(areas)];
+  } else if ('area_id' in input) {
+    const areaId = idOpcional(input, 'area_id', 'area_invalida');
+    changes.areas = areaId ? [areaId] : [];
+  }
   if ('fijado' in input) {
     if (typeof input.fijado !== 'boolean') throw httpError(422, 'fijado_invalido');
     changes.fijado = input.fijado;
@@ -1431,6 +1491,11 @@ export function parseChecklist(input, { partial = false } = {}) {
     if (typeof input.activo !== 'boolean') throw httpError(422, 'activo_invalido');
     changes.activo = input.activo;
   }
+  // La hora (HH:MM, en la del equipo) a la que suena el pendiente de cada día; null: no suena.
+  if ('hora' in input) {
+    if (input.hora !== null && (typeof input.hora !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.hora))) throw httpError(422, 'hora_invalida');
+    changes.hora = input.hora;
+  }
   return changes;
 }
 
@@ -1449,6 +1514,16 @@ export function parseCasilla(input, { partial = false } = {}) {
 export function diaEnZona(ms, zona) {
   const fecha = new Intl.DateTimeFormat('en-CA', { timeZone: zona, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
   return { fecha, dia: new Date(`${fecha}T00:00:00Z`).getUTCDay() || 7 };
+}
+
+// El instante en que en `zona` son las `hora` (HH:MM) del día `fecha` (AAAA-MM-DD), en ISO.
+export function instanteEnZona(fecha, hora, zona) {
+  const comoUtc = Date.parse(`${fecha}T${hora}:00Z`);
+  const partes = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: zona, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
+  }).formatToParts(comoUtc).map(({ type, value }) => [type, Number(value)]));
+  const enLaZona = Date.UTC(partes.year, partes.month - 1, partes.day, partes.hour, partes.minute);
+  return new Date(comoUtc - (enLaZona - comoUtc)).toISOString();
 }
 
 // «mar 16 dic», para el título del pendiente de un día.
@@ -1499,6 +1574,10 @@ export function parseAjustesIA(input) {
   if ('observaciones_automaticas' in input) {
     if (typeof input.observaciones_automaticas !== 'boolean') throw httpError(422, 'observaciones_automaticas_invalidas');
     changes.observaciones_automaticas = input.observaciones_automaticas;
+  }
+  if ('avisos_automaticos' in input) {
+    if (typeof input.avisos_automaticos !== 'boolean') throw httpError(422, 'avisos_automaticos_invalidos');
+    changes.avisos_automaticos = input.avisos_automaticos;
   }
   // La IA de "Escribir con IA" (/ia): un proveedor y un modelo propios, o null para usar la del equipo.
   if ('redaccion' in input) {
@@ -1631,12 +1710,15 @@ export function parsePedidoModelos(input) {
 }
 
 // Lo que se muestra de la IA: de cada clave, solo si hay una y sus últimos 4 caracteres.
-export function iaPublica({ proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, redaccion, modelos, claves }) {
+export function iaPublica({
+  proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, avisos_automaticos: avisos, redaccion, modelos, claves,
+}) {
   return {
     proveedor,
     instrucciones,
     tipo_automatico: tipoAutomatico,
     observaciones_automaticas: observaciones,
+    avisos_automaticos: avisos,
     lista: Boolean(proveedor && claves[proveedor]),
     redaccion: redaccion && { ...redaccion, lista: Boolean(claves[redaccion.proveedor]) },
     proveedores: Object.entries(PROVEEDORES_IA).map(([id, { nombre, modelo }]) => ({
@@ -1679,7 +1761,10 @@ const checklistFila = (row) => (row
 // revision: el mensaje con el que alguien pidió revisar el pendiente; aprobacion: el que dejó al aprobarlo; traspaso: el que
 // dejó al pasárselo a otra persona.
 const observacionFila = (row) => (row ? { ...row, mensajes: JSON.parse(row.mensajes) } : null);
-const comentarioFila = (row) => (row ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion), traspaso: Boolean(row.traspaso) } : null);
+// avisos_ia: lo que hizo la IA con un mensaje suelto ({ intencion, avisados: [{ perfil_id, nombre, motivo }], deshecho_en }), o null.
+const comentarioFila = (row) => (row
+  ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion), traspaso: Boolean(row.traspaso), avisos_ia: row.avisos_ia ? JSON.parse(row.avisos_ia) : null }
+  : null);
 const MENSAJE_DE_APROBACION = '👍 Lo aprobé';
 
 // Proyecto sin organización con ese nombre; se crea si no existe.
@@ -1892,6 +1977,18 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   const mencionadosEn = (texto) => db.prepare('SELECT id, nombre FROM perfiles').all()
     .filter((p) => new RegExp(`@${p.nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(texto))
     .map((p) => p.id);
+  // Quienes están en la conversación de un pendiente: escribieron en su chat, los mencionaron en él (@) o la IA les avisó
+  // de un mensaje (y no se deshizo). Les llegan los mensajes siguientes aunque no los vuelvan a etiquetar.
+  const participantesDe = (pendienteId) => {
+    const ids = new Set(db.prepare('SELECT DISTINCT perfil_id FROM comentarios WHERE pendiente_id = ? AND perfil_id IS NOT NULL').all(pendienteId)
+      .map((row) => row.perfil_id));
+    for (const { datos } of db.prepare("SELECT datos FROM actividad WHERE pendiente_id = ? AND tipo IN ('comentario', 'aviso_ia') AND datos IS NOT NULL")
+      .all(pendienteId)) {
+      for (const id of JSON.parse(datos).menciones ?? []) ids.add(id);
+    }
+    return [...ids].filter((id) => db.prepare("SELECT 1 FROM perfiles WHERE id = ? AND tipo = 'persona'").get(id));
+  };
+  const normalizarNombre = (nombre) => String(nombre ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().replace(/^@/, '').toLocaleLowerCase('es');
 
   // Anota un cambio en el historial y avisa a los perfiles de `avisar`, salvo a quien lo hizo.
   // De un pendiente privado solo se avisa a su dueño, que es el único que lo ve.
@@ -1963,6 +2060,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     if (despues.area_id !== antes.area_id) registrar(quien, despues, 'area', { de: nombreDeArea(antes.area_id), a: nombreDeArea(despues.area_id) }, interesados);
     if ('descripcion' in changes && changes.descripcion !== antes.descripcion) anotarDescripcion(quien, despues, antes.descripcion, changes.descripcion);
     if (despues.tipo !== antes.tipo) registrar(quien, despues, 'tipo', { de: antes.tipo, a: despues.tipo }, interesados);
+    // Marcarlo urgente le avisa (y le suena) a su responsable; el resto solo queda en el historial.
+    if ('urgente_en' in antes && Boolean(despues.urgente_en) !== Boolean(antes.urgente_en)) {
+      registrar(quien, despues, 'urgente', { urgente: Boolean(despues.urgente_en) }, despues.urgente_en ? [despues.perfil_id] : []);
+    }
+    if ('recordar_en' in antes && (despues.recordar_en ?? null) !== (antes.recordar_en ?? null)) registrar(quien, despues, 'recordar', { en: despues.recordar_en });
     const agregadas = despues.etiquetas.filter((id) => !antes.etiquetas.includes(id));
     const quitadas = antes.etiquetas.filter((id) => !despues.etiquetas.includes(id));
     if (agregadas.length || quitadas.length) {
@@ -2080,17 +2182,23 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   }
 
   // A quiénes va un anuncio: las personas del área, o todas si es para el equipo (los agentes no leen anuncios).
-  const destinatariosDe = (areaId) => (areaId
-    ? db.prepare("SELECT m.perfil_id AS id FROM area_miembros m JOIN perfiles p ON p.id = m.perfil_id WHERE m.area_id = ? AND p.tipo = 'persona'").all(areaId)
+  // Las personas de esas áreas (sin áreas: todo el equipo).
+  const destinatariosDe = (areaIds) => (areaIds.length
+    ? db.prepare(`SELECT DISTINCT m.perfil_id AS id FROM area_miembros m JOIN perfiles p ON p.id = m.perfil_id
+        WHERE m.area_id IN (${areaIds.map(() => '?').join(', ')}) AND p.tipo = 'persona'`).all(...areaIds)
     : db.prepare("SELECT id FROM perfiles WHERE tipo = 'persona'").all()).map((row) => row.id);
+  const areasDeAnuncio = (row) => (row.areas ? JSON.parse(row.areas) : row.area_id ? [row.area_id] : []);
+  const nombreDeAreas = (ids) => (ids.length ? ids.map(nombreDeArea).filter(Boolean).join(', ') : null);
   // Lo que se ve de un anuncio: quiénes deben leerlo (sin su autor), quiénes ya lo leyeron, y si es para `yo` y lo leyó.
   function anuncioFila(row, yo) {
     if (!row) return null;
-    const destinatarios = destinatariosDe(row.area_id).filter((id) => id !== row.perfil_id);
+    const areas = areasDeAnuncio(row);
+    const destinatarios = destinatariosDe(areas).filter((id) => id !== row.perfil_id);
     const lecturas = db.prepare('SELECT perfil_id, leido_en FROM anuncio_lecturas WHERE anuncio_id = ? ORDER BY leido_en').all(row.id).map(fila)
       .filter((lectura) => destinatarios.includes(lectura.perfil_id));
     return {
       ...row,
+      areas,
       fijado: Boolean(row.fijado),
       destinatarios,
       lecturas,
@@ -2359,10 +2467,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       verificarChecklist(yo, changes);
       const id = randomUUID();
       const ahora = new Date().toISOString();
-      db.prepare(`INSERT INTO checklists (id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, activo, creado_por, creado_en, actualizado_en)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      db.prepare(`INSERT INTO checklists (id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, changes.titulo, JSON.stringify(changes.casillas), changes.perfil_id ?? null, changes.area_id ?? null, changes.proyecto_id ?? null,
-          JSON.stringify(changes.revisores ?? []), (changes.dias ?? [1, 2, 3, 4, 5, 6, 7]).join(''), changes.activo === false ? 0 : 1, yo, ahora, ahora);
+          JSON.stringify(changes.revisores ?? []), (changes.dias ?? [1, 2, 3, 4, 5, 6, 7]).join(''), changes.hora ?? null, changes.activo === false ? 0 : 1,
+          yo, ahora, ahora);
       return checklist(yo, id);
     },
     actualizarChecklist(quien, id, changes) {
@@ -2389,7 +2498,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Crea el pendiente de hoy (`fecha`, que es el `dia` de la semana) de cada checklist activo al que le toca y todavía
     // no lo tiene, a nombre de quien hizo el checklist: va a su responsable, con sus casillas, la etiqueta «schedule»,
     // y su área, proyecto y revisores. Devuelve los ids creados.
-    generarChecklists({ fecha, dia }) {
+    // Con `hora`, el pendiente le suena a su responsable a esa hora (`zona`), si todavía no pasó.
+    generarChecklists({ fecha, dia, zona, ahora = Date.now() }) {
       const tocan = db.prepare(`${SELECT_CHECKLIST} WHERE activo = 1 AND instr(dias, ?) > 0
         AND NOT EXISTS (SELECT 1 FROM pendientes p WHERE p.checklist_id = checklists.id AND p.fecha = ?) ORDER BY creado_en`)
         .all(String(dia), fecha).map(checklistFila);
@@ -2397,6 +2507,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       for (const lista of tocan) {
         try {
           const quien = { perfil_id: lista.creado_por, nombre: nombreDePerfil(lista.creado_por) ?? 'Checklist diario' };
+          const suena = lista.hora && zona ? instanteEnZona(fecha, lista.hora, zona) : null;
           const creado = this.crearPendiente(quien, {
             texto: `${lista.titulo} · ${fechaCorta(fecha)}`,
             perfil_id: lista.perfil_id,
@@ -2408,6 +2519,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
             casillas: lista.casillas,
             checklist_id: lista.id,
             fecha,
+            ...(suena && Date.parse(suena) > ahora && { recordar_en: suena }),
           });
           creados.push(creado.id);
         } catch (error) {
@@ -2439,6 +2551,52 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         }, [asignadoPor ?? item.creado_por]);
         return id;
       }));
+    },
+
+    // Lo que suena a su hora. Un urgente sin cumplir (que no está en Hecho), cada hora desde que se marcó, si `enHorario`;
+    // un recordatorio, una vez, cuando llega su hora. Le suena a su responsable; si no tiene, a las personas de su área
+    // y, si tampoco, a quien lo marcó o lo creó. De un urgente queda sin leer solo el último aviso. Devuelve los ids.
+    avisarConHora({ ahora = Date.now(), enHorario = true } = {}) {
+      const iso = new Date(ahora).toISOString();
+      const avisados = [];
+      const aQuien = (item, otro) => {
+        if (item.perfil_id) return [item.perfil_id];
+        if (item.area_id) {
+          const delArea = db.prepare("SELECT m.perfil_id FROM area_miembros m JOIN perfiles p ON p.id = m.perfil_id WHERE m.area_id = ? AND p.tipo = 'persona'")
+            .all(item.area_id).map((row) => row.perfil_id);
+          if (delArea.length) return delArea;
+        }
+        return [otro ?? item.creado_por];
+      };
+      const deId = (id) => pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id));
+      transaction(db, () => {
+        if (enHorario) {
+          const urgentes = db.prepare(`SELECT id FROM pendientes WHERE urgente_en IS NOT NULL AND estado != 'hecho'
+            AND COALESCE(urgente_avisado_en, urgente_en) <= ?`).all(new Date(ahora - HORA_MS).toISOString());
+          for (const { id } of urgentes) {
+            const item = deId(id);
+            db.prepare(`UPDATE notificaciones SET leida_en = ? WHERE leida_en IS NULL AND actividad_id IN
+              (SELECT id FROM actividad WHERE pendiente_id = ? AND tipo = 'urgente_sin_cumplir')`).run(iso, id);
+            registrar({ perfil_id: null, nombre: 'Urgente' }, item, 'urgente_sin_cumplir', {
+              horas: Math.max(1, Math.floor((ahora - Date.parse(item.urgente_en)) / HORA_MS)),
+              marcado_en: item.urgente_en,
+              responsable: nombreDePerfil(item.perfil_id),
+            }, aQuien(item, item.urgente_por));
+            db.prepare('UPDATE pendientes SET urgente_avisado_en = ? WHERE id = ?').run(iso, id);
+            avisados.push(id);
+          }
+        }
+        const porRecordar = db.prepare(`SELECT id FROM pendientes WHERE recordar_en IS NOT NULL AND recordado_en IS NULL AND recordar_en <= ?
+          AND estado != 'hecho'`).all(iso);
+        for (const { id } of porRecordar) {
+          const item = deId(id);
+          registrar({ perfil_id: null, nombre: 'Recordatorio' }, item, 'recordatorio', { en: item.recordar_en, responsable: nombreDePerfil(item.perfil_id) },
+            aQuien(item));
+          db.prepare('UPDATE pendientes SET recordado_en = ? WHERE id = ?').run(iso, id);
+          avisados.push(id);
+        }
+      });
+      return avisados;
     },
 
     // Casillas de un pendiente: las agrega, cambia y marca cualquiera que lo vea. Marcar una queda en el historial (sin
@@ -2513,6 +2671,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     borrarArea(id) {
       return transaction(db, () => {
         if (!area(id)) return false;
+        // Un anuncio para varias áreas sigue para las demás; si era la única, se va con ella.
+        for (const row of db.prepare('SELECT id, areas FROM anuncios WHERE area_id IS NULL AND areas IS NOT NULL').all()) {
+          const areas = JSON.parse(row.areas);
+          if (!areas.includes(id)) continue;
+          const quedan = areas.filter((otra) => otra !== id);
+          db.prepare('UPDATE anuncios SET areas = ?, area_id = ? WHERE id = ?').run(JSON.stringify(quedan), quedan.length === 1 ? quedan[0] : null, row.id);
+        }
         db.prepare("DELETE FROM actividad WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') IN (SELECT id FROM anuncios WHERE area_id = ?)").run(id);
         db.prepare('DELETE FROM areas WHERE id = ?').run(id);
         return true;
@@ -2527,21 +2692,22 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       ORDER BY fijado DESC, creado_en DESC, rowid DESC`).all(ANUNCIOS_LISTADOS).map((row) => anuncioFila(row, yo)),
 
     // Cualquiera publica, para todo el equipo o para un área. Le llega a cada destinatario a la campana (y al correo).
-    crearAnuncio(quien, { texto, area_id: areaId = null, fijado = false }) {
-      verificarArea(areaId);
+    crearAnuncio(quien, { texto, areas = [], fijado = false }) {
+      areas.forEach(verificarArea);
       const id = randomUUID();
       const ahora = new Date().toISOString();
       return transaction(db, () => {
-        db.prepare('INSERT INTO anuncios (id, texto, area_id, perfil_id, autor, via, fijado, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(id, texto, areaId, quien.perfil_id, quien.nombre, quien.via?.nombre ?? null, fijado ? 1 : 0, ahora);
+        db.prepare('INSERT INTO anuncios (id, texto, area_id, areas, perfil_id, autor, via, fijado, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(id, texto, areas.length === 1 ? areas[0] : null, JSON.stringify(areas), quien.perfil_id, quien.nombre, quien.via?.nombre ?? null,
+            fijado ? 1 : 0, ahora);
         const actividadId = randomUUID();
         db.prepare(`INSERT INTO actividad (id, pendiente_id, texto_pendiente, perfil_id, autor, via, tipo, datos, privado_de, creado_en)
           VALUES (?, NULL, ?, ?, ?, ?, 'anuncio', ?, NULL, ?)`)
           .run(actividadId, tituloDeAnuncio(texto), quien.perfil_id, quien.nombre, quien.via?.nombre ?? null,
-            JSON.stringify({ anuncio_id: id, area: nombreDeArea(areaId), extracto: texto.slice(0, 300) }), ahora);
+            JSON.stringify({ anuncio_id: id, area: nombreDeAreas(areas), extracto: texto.slice(0, 300) }), ahora);
         const avisar = db.prepare('INSERT INTO notificaciones (id, perfil_id, actividad_id, leida_en, creado_en) VALUES (?, ?, ?, NULL, ?)');
         const elQueLoHizo = quien.via?.id ?? quien.perfil_id;
-        for (const perfilId of destinatariosDe(areaId)) {
+        for (const perfilId of destinatariosDe(areas)) {
           if (perfilId !== elQueLoHizo && perfilId !== quien.perfil_id) avisar.run(randomUUID(), perfilId, actividadId, ahora);
         }
         return anuncio(quien.perfil_id, id);
@@ -2552,22 +2718,27 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     actualizarAnuncio(quien, id, changes) {
       const actual = anuncio(quien.perfil_id, id);
       if (!actual) return null;
-      if (('texto' in changes || 'area_id' in changes) && (actual.perfil_id === null || actual.perfil_id !== quien.perfil_id)) {
+      if (('texto' in changes || 'areas' in changes) && (actual.perfil_id === null || actual.perfil_id !== quien.perfil_id)) {
         throw httpError(403, 'solo_el_autor');
       }
-      if ('area_id' in changes) verificarArea(changes.area_id);
-      const columnas = { ...changes, ...('fijado' in changes ? { fijado: changes.fijado ? 1 : 0 } : {}) };
+      const { areas, ...resto } = changes;
+      areas?.forEach(verificarArea);
+      const columnas = {
+        ...resto,
+        ...('fijado' in changes ? { fijado: changes.fijado ? 1 : 0 } : {}),
+        ...(areas && { areas: JSON.stringify(areas), area_id: areas.length === 1 ? areas[0] : null }),
+      };
       if ('texto' in changes && changes.texto !== actual.texto) columnas.editado_en = new Date().toISOString();
       const campos = Object.keys(columnas);
       return transaction(db, () => {
         if (campos.length) {
           db.prepare(`UPDATE anuncios SET ${campos.map((campo) => `${campo} = ?`).join(', ')} WHERE id = ?`).run(...campos.map((campo) => columnas[campo]), id);
         }
-        if ('texto' in changes || 'area_id' in changes) {
+        if ('texto' in changes || 'areas' in changes) {
           const despues = anuncio(quien.perfil_id, id);
           db.prepare(`UPDATE actividad SET texto_pendiente = ?, datos = json_set(datos, '$.extracto', ?, '$.area', ?)
             WHERE tipo = 'anuncio' AND json_extract(datos, '$.anuncio_id') = ?`)
-            .run(tituloDeAnuncio(despues.texto), despues.texto.slice(0, 300), nombreDeArea(despues.area_id), id);
+            .run(tituloDeAnuncio(despues.texto), despues.texto.slice(0, 300), nombreDeAreas(despues.areas), id);
         }
         return anuncio(quien.perfil_id, id);
       });
@@ -2720,6 +2891,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         tipo_automatico: ajustes.tipo_automatico ?? true,
         // Si alguien escribe en el chat de un pendiente en Hecho, la IA lee el hilo y anota las observaciones.
         observaciones_automaticas: ajustes.observaciones_automaticas ?? true,
+        // Si alguien escribe en el chat de un pendiente en Haciendo sin etiquetar a nadie, la IA avisa a quien debe saberlo.
+        avisos_automaticos: ajustes.avisos_automaticos ?? true,
         // "Escribir con IA" puede usar otra IA (por ejemplo, un modelo más rápido); null = la de arriba.
         redaccion: ajustes.redaccion ?? null,
         modelos: ajustes.modelos ?? {},
@@ -2737,6 +2910,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return Boolean(proveedor && claves[proveedor] && automaticas);
     },
 
+    avisosAutomaticos() {
+      const { proveedor, claves, avisos_automaticos: automaticos } = this.ajustesIA();
+      return Boolean(proveedor && claves[proveedor] && automaticos);
+    },
+
     guardarAjustesIA(changes) {
       const actual = this.ajustesIA();
       const juntar = (antes, nuevos = {}) => Object.fromEntries(Object.entries({ ...antes, ...nuevos }).filter(([, valor]) => valor !== null));
@@ -2745,6 +2923,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         instrucciones: 'instrucciones' in changes ? changes.instrucciones : actual.instrucciones,
         tipo_automatico: 'tipo_automatico' in changes ? changes.tipo_automatico : actual.tipo_automatico,
         observaciones_automaticas: 'observaciones_automaticas' in changes ? changes.observaciones_automaticas : actual.observaciones_automaticas,
+        avisos_automaticos: 'avisos_automaticos' in changes ? changes.avisos_automaticos : actual.avisos_automaticos,
         redaccion: 'redaccion' in changes ? changes.redaccion : actual.redaccion,
         modelos: juntar(actual.modelos, changes.modelos),
         claves: juntar(actual.claves, changes.claves),
@@ -2889,6 +3068,150 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         registrar({ perfil_id: null, nombre: 'IA' }, despues, 'tipo', { de: null, a: tipo, ia: true });
         return tipo;
       });
+    },
+
+    // ---------- Avisos de la IA ----------
+
+    // Los mensajes sueltos y recientes de un pendiente en Haciendo que la IA todavía no miró: sin @ a nadie, sin ser
+    // respuesta, ni pedido de revisión, aprobación o traspaso, de una persona.
+    mensajesSueltos(id, ahora = Date.now()) {
+      const item = db.prepare('SELECT estado FROM pendientes WHERE id = ?').get(id);
+      if (item?.estado !== 'haciendo') return [];
+      return db.prepare(`SELECT c.id, c.perfil_id, c.texto, c.creado_en FROM comentarios c JOIN perfiles p ON p.id = c.perfil_id
+          WHERE c.pendiente_id = ? AND c.avisos_ia IS NULL AND c.respuesta_a IS NULL AND c.revision = 0 AND c.aprobacion = 0 AND c.traspaso = 0
+            AND p.tipo = 'persona' AND c.creado_en >= ? ORDER BY c.creado_en, c.rowid`)
+        .all(id, new Date(ahora - RECIENTES_AVISOS_IA_MS).toISOString())
+        .filter((c) => mencionadosEn(c.texto).length === 0);
+    },
+
+    // La IA lee el pendiente entero (datos, descripción, casillas, observaciones, chat) y la memoria del equipo, y de cada
+    // mensaje suelto decide qué busca y a quién avisarle. Si quien escribió etiquetó a alguien en un mensaje posterior, ese
+    // mensaje ya no se mira. Lo que decide queda en el mensaje; a los elegidos les llega como una mención. Devuelve cuántos
+    // mensajes miró.
+    async avisarConIA(id, bases, ahora = Date.now()) {
+      const sueltos = this.mensajesSueltos(id, ahora);
+      if (!sueltos.length) return 0;
+      const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
+      if (!proveedor || !claves[proveedor]) return 0;
+      const item = db.prepare(`SELECT ${COLUMNAS_PENDIENTE}, descripcion FROM pendientes WHERE id = ?`).get(id);
+      const pendienteVisto = pendienteFila(item);
+      const personas = db.prepare("SELECT id, nombre FROM perfiles WHERE tipo = 'persona' ORDER BY creado_en, rowid").all();
+      const nombreDe = (perfilId) => db.prepare('SELECT nombre FROM perfiles WHERE id = ?').get(perfilId)?.nombre ?? null;
+      const comentarios = db.prepare(`${SELECT_COMENTARIO} WHERE pendiente_id = ? ORDER BY creado_en, rowid`).all(id).slice(-MAX_MENSAJES_AVISOS_IA);
+      const alias = new Map(comentarios.map((c, i) => [c.id, `m${i + 1}`]));
+      const porAlias = new Map(comentarios.map((c, i) => [`m${i + 1}`, c]));
+      // Lo que su autor ya etiquetó después no se mira: ya avisó él.
+      const etiquetoDespues = (suelto) => comentarios.some((c) => c.perfil_id === suelto.perfil_id && c.creado_en > suelto.creado_en
+        && mencionadosEn(c.texto).length > 0);
+      const marcar = db.prepare('UPDATE comentarios SET avisos_ia = ? WHERE id = ? AND avisos_ia IS NULL');
+      const aMirar = sueltos.filter((suelto) => alias.has(suelto.id) && !etiquetoDespues(suelto));
+      transaction(db, () => {
+        for (const suelto of sueltos.filter((s) => !aMirar.includes(s))) marcar.run(JSON.stringify({ intencion: null, avisados: [] }), suelto.id);
+      });
+      if (!aMirar.length) return 0;
+      const aAnalizar = new Set(aMirar.map((s) => s.id));
+      const fecha = (iso) => new Date(iso).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' });
+      const descripcion = descripcionATexto(item.descripcion);
+      const observaciones = db.prepare(`${SELECT_OBSERVACION} WHERE o.pendiente_id = ? ORDER BY o.creado_en, o.rowid`).all(id).map(observacionFila);
+      const archivos = db.prepare('SELECT nombre FROM archivos WHERE pendiente_id = ? AND borrador = 0 ORDER BY creado_en, rowid').all(id).map((a) => a.nombre);
+      const texto = [
+        `Pendiente #${item.numero}: «${item.texto}» (Haciendo)`,
+        ...(item.proyecto_id ? [`Proyecto: ${etiquetaDeProyecto(item.proyecto_id)}`] : []),
+        ...(item.area_id ? [`Área: ${nombreDeArea(item.area_id)}`] : []),
+        `Responsable: ${nombreDe(item.perfil_id) ?? '(nadie)'}`,
+        ...(item.creado_por ? [`Lo creó: ${nombreDe(item.creado_por)}`] : []),
+        `Revisores: ${pendienteVisto.revisores.length ? pendienteVisto.revisores.map(nombreDe).filter(Boolean).join(', ') : '(ninguno)'}`,
+        ...(pendienteVisto.etiquetas.length ? [`Etiquetas: ${pendienteVisto.etiquetas.map((e) => db.prepare('SELECT nombre FROM etiquetas WHERE id = ?').get(e)?.nombre).filter(Boolean).join(', ')}`] : []),
+        ...(archivos.length ? [`Archivos: ${archivos.slice(-20).join(', ')}`] : []),
+        '',
+        'Descripción:',
+        descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        ...(pendienteVisto.casillas.length
+          ? ['', 'Casillas:', ...pendienteVisto.casillas.map((c) => `- [${c.hecho_en ? 'x' : ' '}] ${c.texto}`)]
+          : []),
+        ...(observaciones.length ? ['', 'Observaciones:', ...observaciones.map((o) => `- (${o.estado}) ${o.titulo}`)] : []),
+        '',
+        'Chat, en orden:',
+        ...comentarios.map((c) => {
+          const marcas = [
+            aAnalizar.has(c.id) && 'A ANALIZAR',
+            c.revision && 'pedido de revisión',
+            c.aprobacion && 'aprobación',
+            c.traspaso && 'se lo pasó a otra persona',
+            c.respuesta_a && alias.has(c.respuesta_a) && `responde a ${alias.get(c.respuesta_a)}`,
+          ].filter(Boolean).join(', ');
+          return `[${alias.get(c.id)}] ${fecha(c.creado_en)} · ${c.autor}${marcas ? ` (${marcas})` : ''}: ${c.texto.slice(0, MAX_MENSAJE_OBSERVACIONES) || '(sin texto)'}`;
+        }),
+        '',
+        `Ya están en la conversación (les llega todo el chat; no hace falta avisarles): ${participantesDe(id).map(nombreDe).filter(Boolean).join(', ') || '(nadie)'}`,
+        `Mensajes a analizar: ${aMirar.map((s) => alias.get(s.id)).join(', ')}`,
+      ].join('\n');
+      const resultado = await pedirAvisos({
+        proveedor,
+        modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
+        clave: claves[proveedor],
+        base: bases[proveedor],
+        sistema: instruccionesAvisos({
+          personas: personas.map((p) => p.nombre),
+          memoria: this.memoriaParaIA(),
+          extra: instrucciones,
+          hoy: new Date(ahora).toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+        }),
+        texto,
+      });
+      const porNombre = new Map(personas.map((p) => [normalizarNombre(p.nombre), p]));
+      // Quienes ya estaban en la conversación cuando se escribió cada mensaje ya lo recibieron: no se les avisa otra vez.
+      const yaEstaban = (suelto) => new Set([
+        ...comentarios.filter((c) => c.creado_en < suelto.creado_en && c.perfil_id).map((c) => c.perfil_id),
+        ...comentarios.filter((c) => c.creado_en < suelto.creado_en).flatMap((c) => mencionadosEn(c.texto)),
+        ...comentarios.filter((c) => c.creado_en < suelto.creado_en && c.avisos_ia).flatMap((c) => {
+          const avisos = JSON.parse(c.avisos_ia);
+          return avisos.deshecho_en ? [] : avisos.avisados.map((a) => a.perfil_id);
+        }),
+      ]);
+      return transaction(db, () => {
+        // Si mientras tanto pasó a otro estado, no se avisa (pero queda mirado).
+        const sigue = db.prepare('SELECT estado FROM pendientes WHERE id = ?').get(id)?.estado === 'haciendo';
+        for (const suelto of aMirar) {
+          const decision = resultado.find((r) => porAlias.get(r.mensaje)?.id === suelto.id);
+          const avisados = [];
+          const estaban = yaEstaban(suelto);
+          for (const { persona, motivo } of decision?.avisar ?? []) {
+            const elegido = porNombre.get(normalizarNombre(persona));
+            if (!elegido || elegido.id === suelto.perfil_id || estaban.has(elegido.id) || avisados.some((a) => a.perfil_id === elegido.id)) continue;
+            if (avisados.length < MAX_AVISADOS_IA) avisados.push({ perfil_id: elegido.id, nombre: elegido.nombre, motivo });
+          }
+          const conAvisos = sigue ? avisados : [];
+          if (marcar.run(JSON.stringify({ intencion: decision?.intencion ?? 'nota', avisados: conAvisos }), suelto.id).changes === 0) continue;
+          if (!conAvisos.length) continue;
+          const actual = db.prepare('SELECT id, texto FROM pendientes WHERE id = ?').get(id);
+          registrar({ perfil_id: null, nombre: 'IA' }, actual, 'aviso_ia', {
+            comentario_id: suelto.id,
+            de: nombreDe(suelto.perfil_id),
+            de_id: suelto.perfil_id,
+            intencion: decision.intencion,
+            extracto: suelto.texto.slice(0, MAX_EXTRACTO),
+            menciones: conAvisos.map((a) => a.perfil_id),
+            avisados: conAvisos.map(({ nombre, motivo }) => ({ nombre, motivo })),
+          }, conAvisos.map((a) => a.perfil_id));
+        }
+        return aMirar.length;
+      });
+    },
+
+    // Quien escribió el mensaje deshace lo que avisó la IA: se van los avisos (y su entrada del historial).
+    deshacerAvisosIA(quien, comentarioId) {
+      const comentario = db.prepare(`SELECT c.id, c.perfil_id, c.pendiente_id, c.avisos_ia FROM comentarios c JOIN pendientes ON pendientes.id = c.pendiente_id
+        WHERE c.id = ? AND ${PENDIENTE_VISIBLE}`).get(comentarioId, quien.perfil_id);
+      if (!comentario) return null;
+      if (comentario.perfil_id !== quien.perfil_id) throw httpError(403, 'solo_el_autor');
+      const avisos = comentario.avisos_ia ? JSON.parse(comentario.avisos_ia) : null;
+      if (!avisos?.avisados?.length || avisos.deshecho_en) return comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(comentarioId));
+      transaction(db, () => {
+        db.prepare("DELETE FROM actividad WHERE tipo = 'aviso_ia' AND json_extract(datos, '$.comentario_id') = ?").run(comentarioId);
+        db.prepare('UPDATE comentarios SET avisos_ia = ? WHERE id = ?').run(JSON.stringify({ ...avisos, deshecho_en: new Date().toISOString() }), comentarioId);
+      });
+      return comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(comentarioId));
     },
 
     // ---------- Observaciones ----------
@@ -3122,10 +3445,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
         // checklist_id, fecha y casillas solo los pone un checklist diario (no llegan de parsePendiente).
         db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
-            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
-            estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null);
+            estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null,
+            changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null);
         (changes.casillas ?? []).forEach((texto, orden) => db.prepare('INSERT INTO casillas (id, pendiente_id, texto, orden) VALUES (?, ?, ?, ?)')
           .run(randomUUID(), id, texto, orden));
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
@@ -3137,6 +3461,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           asignado_id: creado.perfil_id,
           proyecto: etiquetaDeProyecto(creado.proyecto_id),
           ...(changes.checklist_id && { checklist: true }),
+          ...(changes.urgente && { urgente: true }),
         }, [creado.perfil_id]);
         if (descripcion && mencionesDeDescripcion(descripcion).size > 0) anotarDescripcion(quien, creado, null, descripcion);
         anotarRevisores(quien, creado);
@@ -3150,7 +3475,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     async actualizarPendiente(quien, id, changes) {
       const yo = quien.perfil_id;
-      const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion FROM pendientes
+      const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion, urgente_en, recordar_en FROM pendientes
         WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
       if (!filaAntes) return null;
       const { etiquetas: etiquetasAntes, revisores: revisoresAntes } = pendiente(yo, id);
@@ -3160,8 +3485,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
       verificarArea(changes.area_id);
       const now = new Date().toISOString();
-      const { etiquetas, revisores, ...columnas } = changes;
+      const { etiquetas, revisores, urgente, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
+      // Marcarlo urgente empieza a contar la hora desde ahora; quitarlo lo calla.
+      if (urgente !== undefined && urgente !== Boolean(antes.urgente_en)) {
+        Object.assign(columnas, { urgente_en: urgente ? now : null, urgente_por: urgente ? yo : null, urgente_avisado_en: null });
+      }
+      // Un recordatorio nuevo vuelve a sonar.
+      if ('recordar_en' in changes && changes.recordar_en !== antes.recordar_en) columnas.recordado_en = null;
       if ('descripcion' in changes) {
         Object.assign(columnas, changes.descripcion === null
           ? { resumen: null, num_imagenes: 0 }
@@ -3378,13 +3709,15 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         .map((row) => ({ ...comentarioFila(row), archivos: adjuntos.get(row.id) ?? [] }));
     },
 
-    // Avisa al responsable, a quien lo creó, a quienes ya escribieron, a los @mencionados y a quien escribió el mensaje respondido.
+    // Avisa a los @mencionados, a quien escribió el mensaje respondido y a quienes ya están en la conversación (escribieron,
+    // los mencionaron o la IA les avisó): estos últimos, sin que suene.
     // Los archivos tienen que ser borradores de quien escribe, subidos para este mismo pendiente.
     crearComentario(quien, pendienteId, { texto, archivos: archivoIds = [], respuesta_a: respuestaA = null }) {
       const item = pendiente(quien.perfil_id, pendienteId);
       if (!item) return null;
       const id = randomUUID();
       return transaction(db, () => {
+        const enLaConversacion = participantesDe(pendienteId);
         const adjuntos = archivoIds.map((archivoId) => fila(db.prepare(`${SELECT_ARCHIVO} WHERE id = ? AND pendiente_id = ? AND borrador = 1 AND subido IS NULL`)
           .get(archivoId, pendienteId)));
         if (adjuntos.some((archivo) => !archivo || !esAutor(quien, archivo))) throw httpError(422, 'archivos_invalidos');
@@ -3404,8 +3737,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           // Para que el aviso de quien escribió el original diga "te respondió".
           ...(respondido?.perfil_id && { respondido_id: respondido.perfil_id }),
         };
-        // Un mensaje no cambia el pendiente: solo avisa a los mencionados y a quien escribió el mensaje que se responde.
-        registrar(quien, item, 'comentario', datos, [...menciones, respondido?.perfil_id]);
+        // Un mensaje no cambia el pendiente: avisa a los mencionados, a quien escribió el mensaje que se responde y a quienes
+        // ya estaban en la conversación.
+        registrar(quien, item, 'comentario', datos, [...menciones, respondido?.perfil_id, ...enLaConversacion]);
         return { ...comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(id)), archivos: adjuntos.map((archivo) => ({ ...archivo, comentario_id: id })) };
       });
     },
@@ -3420,7 +3754,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (!esSuyo) throw httpError(403, 'solo_el_autor');
       const contenidos = db.prepare('SELECT sha256 FROM archivos WHERE comentario_id = ?').all(id).map((row) => row.sha256);
       transaction(db, () => {
-        db.prepare("DELETE FROM actividad WHERE tipo IN ('comentario', 'revision') AND json_extract(datos, '$.comentario_id') = ?").run(id);
+        db.prepare("DELETE FROM actividad WHERE tipo IN ('comentario', 'revision', 'aviso_ia') AND json_extract(datos, '$.comentario_id') = ?").run(id);
         // El mensaje de un pedido de revisión se lleva los pedidos que hizo (los que no se volvieron a pedir después).
         if (comentario.revision) {
           db.prepare('DELETE FROM revisiones WHERE pendiente_id = ? AND pedido_por IS ? AND pedido_en = ?')
@@ -4117,7 +4451,7 @@ export function createApp(options = {}) {
   const zonaEquipo = options.zonaEquipo ?? REGLAS_CORREO.zona;
   function revisarChecklists(ahora = Date.now()) {
     const { fecha, dia } = diaEnZona(ahora, zonaEquipo);
-    const creados = repo.generarChecklists({ fecha, dia });
+    const creados = repo.generarChecklists({ fecha, dia, zona: zonaEquipo, ahora });
     const incumplidos = repo.marcarIncumplidos({ fecha });
     if (creados.length || incumplidos.length) avisarCambio({ tipo: 'pendientes' });
     return { creados, incumplidos };
@@ -4130,6 +4464,23 @@ export function createApp(options = {}) {
     }
   }, REVISAR_CHECKLISTS_MS);
   vueltaDeChecklists.unref();
+
+  // Urgentes y recordatorios: cada minuto. Los urgentes solo suenan en el horario del equipo (de 8:00 a 20:00 en Lima).
+  const horarioUrgentes = { ...HORARIO_URGENTES, ...options.horarioUrgentes };
+  function avisarConHora(ahora = Date.now()) {
+    const { hora } = enZona(ahora, zonaEquipo);
+    const avisados = repo.avisarConHora({ ahora, enHorario: hora >= horarioUrgentes.desde && hora < horarioUrgentes.hasta });
+    if (avisados.length) avisarCambio({ tipo: 'pendientes' });
+    return avisados;
+  }
+  const vueltaConHora = setInterval(() => {
+    try {
+      avisarConHora();
+    } catch (error) {
+      console.error(error);
+    }
+  }, REVISAR_AVISOS_CON_HORA_MS);
+  vueltaConHora.unref();
 
   // Cambios en tiempo real (SSE): cada pestaña abierta deja una conexión en GET /api/pendientes/eventos y, cuando
   // alguien cambia algo, se le avisa qué cambió (pendientes, un chat, archivos, el catálogo) para que lo vuelva a
@@ -4288,6 +4639,24 @@ export function createApp(options = {}) {
     }
   }
 
+  // Avisos de la IA: cuando alguien escribe un mensaje suelto en un pendiente en Haciendo, la IA lo mira un rato después
+  // del último mensaje (si en ese rato etiqueta a alguien, ya no hace falta). Vive en memoria.
+  const esperaAvisosIAMs = options.esperaAvisosIAMs ?? ESPERA_AVISOS_IA_MS;
+  const porAvisar = new Map(); // pendiente_id → temporizador
+  function programarAvisosIA(id) {
+    clearTimeout(porAvisar.get(id));
+    const temporizador = setTimeout(async () => {
+      porAvisar.delete(id);
+      try {
+        if (await repo.avisarConIA(id, basesIA)) avisarCambio([{ tipo: 'comentarios', pendiente_id: id }, { tipo: 'pendientes', pendiente_id: id }]);
+      } catch (error) {
+        console.warn(`La IA no pudo mirar los mensajes de ${id}: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
+      }
+    }, esperaAvisosIAMs);
+    temporizador.unref?.();
+    porAvisar.set(id, temporizador);
+  }
+
   // Qué avisar si la petición sale bien (uno o varios cambios). Lo de un mensaje o archivo que se borra se busca antes de borrarlo.
   function cambioDe(pathname, method) {
     if (method === 'GET') return null;
@@ -4305,6 +4674,7 @@ export function createApp(options = {}) {
       const observada = { tipo: 'observaciones', pendiente_id: repo.pendienteDeObservacion(deObservacion) };
       return deRuta(PENDIENTE_DE_OBSERVACION_PATH) ? [{ tipo: 'pendientes' }, observada] : observada;
     }
+    if (deRuta(AVISOS_IA_PATH)) return { tipo: 'comentarios', pendiente_id: repo.pendienteDeComentario(deRuta(AVISOS_IA_PATH)) };
     // Borrar un mensaje puede quitar una aprobación o un pedido de revisión: también cambia el pendiente.
     if (deRuta(COMENTARIO_PATH)) {
       const deMensaje = repo.pendienteDeComentario(deRuta(COMENTARIO_PATH));
@@ -4803,6 +5173,8 @@ export function createApp(options = {}) {
         const comentario = repo.crearComentario(usuario, pendienteDeComentarios, parseComentario(await readJson(req)));
         // Escribir en un pendiente en Hecho: la IA leerá el hilo para anotar las observaciones.
         if (comentario && repo.observacionesAutomaticas() && repo.porObservar(pendienteDeComentarios)) programarObservaciones(pendienteDeComentarios);
+        // Un mensaje suelto en Haciendo: la IA avisará a quien deba saberlo. Uno con @ también reprograma (puede cancelar).
+        if (comentario && repo.avisosAutomaticos() && repo.mensajesSueltos(pendienteDeComentarios).length) programarAvisosIA(pendienteDeComentarios);
         return enviar(201, 'comentario', comentario);
       }
 
@@ -4850,6 +5222,8 @@ export function createApp(options = {}) {
       }
       const comentarioId = url.pathname.match(COMENTARIO_PATH)?.[1];
       if (comentarioId && req.method === 'DELETE') return listo(await repo.borrarComentario(usuario, comentarioId));
+      const comentarioConAvisos = url.pathname.match(AVISOS_IA_PATH)?.[1];
+      if (comentarioConAvisos && req.method === 'DELETE') return enviar(200, 'comentario', repo.deshacerAvisosIA(usuario, comentarioConAvisos));
 
       if (url.pathname === TODOS_LOS_ARCHIVOS_PATH && req.method === 'GET') {
         return json(res, 200, { archivos: repo.buscarArchivos(yo, String(url.searchParams.get('q') ?? '').slice(0, 200)) });
@@ -5040,6 +5414,8 @@ export function createApp(options = {}) {
     clearInterval(revisarCorreos);
     clearInterval(caducar);
     clearInterval(vueltaDeChecklists);
+    clearInterval(vueltaConHora);
+    porAvisar.forEach((temporizador) => clearTimeout(temporizador));
     for (const conexion of conexiones) conexion.res.end();
     return cerrar(callback);
   };
@@ -5048,6 +5424,7 @@ export function createApp(options = {}) {
   server.mandarAvisosPorCorreo = mandarAvisosPorCorreo;
   // Y la de los checklists diarios, que también corre al arrancar.
   server.revisarChecklists = revisarChecklists;
+  server.avisarConHora = avisarConHora;
   try {
     revisarChecklists();
   } catch (error) {

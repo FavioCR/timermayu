@@ -1,11 +1,12 @@
 import { useState } from "react"
-import { CalendarCheck, CalendarX2, ListChecks, Plus, X } from "lucide-react"
+import { AlarmClock, CalendarCheck, CalendarClock, CalendarX2, ListChecks, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 
+import { PerfilAvatar } from "@/components/perfil-avatar"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
-import { api, esNoAutorizado, mensajeDeError, type Casilla, type Pendiente } from "@/lib/api"
+import { api, esNoAutorizado, mensajeDeError, type Casilla, type Checklist, type Pendiente, type Perfil } from "@/lib/api"
 import { fechaCompleta, unirNombres } from "@/lib/actividad"
 import { diaDeChecklist } from "@/lib/checklists"
 import { cn } from "@/lib/utils"
@@ -199,5 +200,55 @@ export function CasillasDeTarjeta({ casillas, incumplido }: { casillas: Casilla[
       {incumplido && "Incumplido "}
       {hechas}/{casillas.length}
     </span>
+  )
+}
+
+// Al pie de Por hacer: los checklists que mañana crean su pendiente, apagados (todavía no existen). Se abren en Checklists.
+export function ChecklistsDeManana({
+  checklists,
+  perfiles,
+  dia,
+  onAbrir,
+}: {
+  checklists: Checklist[]
+  perfiles: Map<string, Perfil>
+  dia: string
+  onAbrir: () => void
+}) {
+  if (checklists.length === 0) return null
+  return (
+    <div className="flex flex-col gap-2 pt-1" aria-label="Checklists de mañana">
+      <div className="flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground/70 uppercase">
+        <span className="h-px flex-1 bg-border" />
+        <CalendarClock className="size-3.5" /> Mañana · {dia}
+        <span className="h-px flex-1 bg-border" />
+      </div>
+      {checklists.map((lista) => {
+        const responsable = lista.perfil_id ? (perfiles.get(lista.perfil_id) ?? null) : null
+        return (
+          <button
+            key={lista.id}
+            type="button"
+            onClick={onAbrir}
+            title="Se crea mañana. Ábrelo en Checklists para cambiarlo."
+            className="flex flex-col gap-2 border border-dashed bg-card/40 p-3 text-left opacity-35 blur-[0.6px] grayscale transition hover:opacity-70 hover:blur-none focus-visible:opacity-70 focus-visible:blur-none"
+          >
+            <span className="text-sm font-medium break-words">{lista.titulo}</span>
+            <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <PerfilAvatar perfil={responsable} size="sm" />
+              {responsable?.nombre ?? "Sin asignar"}
+              <span className="inline-flex items-center gap-1">
+                <ListChecks className="size-3.5" /> 0/{lista.casillas.length}
+              </span>
+              {lista.hora && (
+                <span className="inline-flex items-center gap-1">
+                  <AlarmClock className="size-3.5" /> {lista.hora}
+                </span>
+              )}
+            </span>
+          </button>
+        )
+      })}
+    </div>
   )
 }

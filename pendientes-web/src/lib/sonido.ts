@@ -47,23 +47,30 @@ export function activarSonido(activado: boolean) {
   }
 }
 
-// Devuelve si sonó. Con el sonido apagado a propósito cuenta como que sí (no hay nada que avisar).
-export async function sonarAviso() {
+// Devuelve si sonó. Con el sonido apagado a propósito cuenta como que sí (no hay nada que avisar). Urgente: tres veces
+// una alarma de dos tonos, más fuerte.
+export async function sonarAviso(urgente = false) {
   if (!sonidoActivado()) return true
   // Por si el navegador ya lo permite; si no, no se queda esperando.
   if (!sonando()) await Promise.race([arrancar(), new Promise((listo) => setTimeout(listo, 300))])
   if (!contexto || !sonando()) return false
   const inicio = contexto.currentTime
-  for (const [frecuencia, desde] of [
-    [880, 0],
-    [1320, 0.12],
-  ]) {
+  const notas = urgente
+    ? [0, 0.6, 1.2].flatMap((vuelta) => [
+        [988, vuelta],
+        [740, vuelta + 0.2],
+      ])
+    : [
+        [880, 0],
+        [1320, 0.12],
+      ]
+  for (const [frecuencia, desde] of notas) {
     const oscilador = contexto.createOscillator()
     const volumen = contexto.createGain()
-    oscilador.type = "sine"
+    oscilador.type = urgente ? "square" : "sine"
     oscilador.frequency.value = frecuencia
     volumen.gain.setValueAtTime(0, inicio + desde)
-    volumen.gain.linearRampToValueAtTime(0.18, inicio + desde + 0.015)
+    volumen.gain.linearRampToValueAtTime(urgente ? 0.12 : 0.18, inicio + desde + 0.015)
     volumen.gain.exponentialRampToValueAtTime(0.0001, inicio + desde + 0.35)
     oscilador.connect(volumen).connect(contexto.destination)
     oscilador.start(inicio + desde)
@@ -78,7 +85,8 @@ export function esParaSonar(notificacion: Notificacion, yo: string) {
   const { tipo, datos } = notificacion.actividad
   if (tipo === "creado") return datos?.asignado_id === yo
   if (tipo === "asignado" || tipo === "traspaso") return datos?.a_id === yo
-  if (tipo === "comentario" || tipo === "descripcion") return Boolean(datos?.menciones?.includes(yo))
+  // Un mensaje suena si te mencionan (o la IA te avisa); si solo estás en la conversación, llega a la campana sin sonar.
+  if (tipo === "comentario" || tipo === "descripcion" || tipo === "aviso_ia") return Boolean(datos?.menciones?.includes(yo))
   // Un rebote siempre: le llega a quien lo tiene a cargo y a quien lo creó.
   if (tipo === "rebotado") return true
   if (tipo === "revision") return Boolean(datos?.revisores_ids?.includes(yo))
@@ -86,5 +94,13 @@ export function esParaSonar(notificacion: Notificacion, yo: string) {
   if (tipo === "anuncio") return true
   // Que un checklist quedó incumplido le llega a quien lo programó.
   if (tipo === "incumplido") return true
+  // Lo urgente y los recordatorios le llegan solo a quien le toca: a su responsable.
+  if (tipo === "urgente") return Boolean(datos?.urgente)
+  if (tipo === "urgente_sin_cumplir" || tipo === "recordatorio") return true
   return false
 }
+
+// Lo urgente suena distinto (y más) que un aviso normal, y su aviso en la página no se va solo.
+export const esUrgente = (notificacion: Notificacion) =>
+  notificacion.actividad.tipo === "urgente_sin_cumplir" || (notificacion.actividad.tipo === "urgente" && Boolean(notificacion.actividad.datos?.urgente))
+

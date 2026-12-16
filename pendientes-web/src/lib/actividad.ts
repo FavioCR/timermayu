@@ -41,6 +41,12 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
     case "descripcion":
       if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te mencionó en la descripción de ${titulo}` : "te mencionó en la descripción"
       return conTitulo ? `editó la descripción de ${titulo}` : "editó la descripción"
+    case "aviso_ia": {
+      const de = datos.de ?? "alguien"
+      if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te avisó de un mensaje de ${de} en ${titulo}` : `te avisó de un mensaje de ${de}`
+      const a = unirNombres((datos.avisados ?? []).map((avisado) => avisado.nombre))
+      return conTitulo ? `avisó a ${a} de un mensaje de ${de} en ${titulo}` : `avisó a ${a} de un mensaje de ${de}`
+    }
     case "comentario": {
       if (yo && datos.respondido_id === yo) return conTitulo ? `te respondió en ${titulo}` : "te respondió"
       if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te mencionó en ${titulo}` : "te mencionó"
@@ -110,6 +116,16 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
       return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ""}: ${titulo}`
     case "casilla":
       return `${datos.hecha ? "marcó" : "desmarcó"} «${datos.texto}»${conTitulo ? ` en ${titulo}` : ""}`
+    case "urgente":
+      return datos.urgente ? `marcó como urgente ${conTitulo ? titulo : "el pendiente"}` : `quitó lo urgente${conTitulo ? ` de ${titulo}` : ""}`
+    case "urgente_sin_cumplir":
+      return `sin cumplir${conTitulo ? `: ${titulo}` : ""} (hace ${datos.horas} h)`
+    case "recordatorio":
+      return conTitulo ? `para ${titulo}: ya es la hora` : "sonó: ya es la hora"
+    case "recordar":
+      return datos.en
+        ? `programó un recordatorio${conTitulo ? ` para ${titulo}` : ""} (${fechaCompleta.format(new Date(datos.en))})`
+        : `quitó el recordatorio${conTitulo ? ` de ${titulo}` : ""}`
     case "incumplido": {
       const faltan = unirNombres((datos.faltan ?? []).map((texto) => `«${texto}»`))
       return `marcó como incumplido ${conTitulo ? titulo : "el checklist"}${datos.responsable ? ` de ${datos.responsable}` : ""}: faltó ${faltan}`
@@ -139,7 +155,9 @@ export function detalleDe(actividad: Actividad) {
       : actividad.tipo === "observacion"
         ? datos.titulo
         : null
-  return [(datos.extracto && sinFormato(datos.extracto)) || datos.nota, observaciones, archivos].filter(Boolean).join("\n") || null
+  // De un aviso de la IA, por qué le toca a cada quien.
+  const motivos = actividad.tipo === "aviso_ia" ? (datos.avisados ?? []).map((avisado) => `${avisado.nombre}: ${avisado.motivo}`).join("\n") : null
+  return [(datos.extracto && sinFormato(datos.extracto)) || datos.nota, motivos, observaciones, archivos].filter(Boolean).join("\n") || null
 }
 
 const relativo = new Intl.RelativeTimeFormat("es", { numeric: "auto" })

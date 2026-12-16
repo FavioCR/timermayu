@@ -36,6 +36,9 @@ Cada pendiente es de un área; si no la indicas, queda en la de su responsable o
 El tipo (feat, fix…) es solo para las áreas que lo usan (usa_tipos); en las demás déjalo sin tipo y usa etiquetas.
 Anuncios: avisos para todo el equipo o para un área (feriados, reuniones, cambios…). ver_anuncios los muestra;
 publicar_anuncio publica uno y le avisa a todos sus destinatarios: solo cuando el usuario lo pida, y muéstrale antes el texto.
+Urgentes: un pendiente marcado urgente (urgente: true) le suena a su responsable enseguida y cada hora, de 8:00 a 20:00
+(hora de Lima), hasta que pase a Hecho; mi_bandeja los trae primero. Recordatorios: recordar_en le suena una vez a su
+responsable a esa hora. Márcalos solo cuando el usuario lo pida.
 Checklists diarios: rutinas (abrir la tienda, revisar las redes…) que cada día que les toca crean un pendiente para su
 responsable, con sus casillas y la etiqueta schedule. Marcar casillas (marcar_casilla) lo pasa a Haciendo y, al marcar todas,
 a Hecho. Si termina el día con casillas sin marcar, queda incumplido y se le avisa a quien hizo el checklist. Cualquier
@@ -278,6 +281,14 @@ const campos = {
   tipo: { type: ['string', 'null'], enum: [...TIPOS, null], description: 'Tipo de trabajo, como en los commits convencionales; null es sin tipo. Solo en áreas que usan tipos (usa_tipos).' },
   etiquetas: { type: 'array', items: { type: 'string' }, description: 'Nombres de etiquetas que ya existen (reemplaza las que tenga).' },
   revisores: { type: 'array', items: { type: 'string' }, description: 'Nombres de los perfiles a los que se les pide revisarlo cada vez que llega a Hecho (reemplaza los que tenga).' },
+  urgente: {
+    type: 'boolean',
+    description: 'Urgente: le suena a su responsable enseguida y cada hora (de 8:00 a 20:00, hora de Lima) hasta que pase a Hecho. false lo quita.',
+  },
+  recordar_en: {
+    type: ['string', 'null'],
+    description: 'Cuándo recordárselo a su responsable (suena una vez): fecha y hora ISO 8601 con zona, p. ej. 2026-12-16T15:00:00-05:00 (Lima es -05:00). null lo quita.',
+  },
 };
 const descripcionParam = {
   type: 'string',
@@ -298,7 +309,7 @@ export const HERRAMIENTAS = [
   {
     name: 'mi_bandeja',
     title: 'Mi bandeja',
-    description: 'Lo que le toca a la persona conectada: sus checklists de hoy sin terminar, los checklists incumplidos de la última '
+    description: 'Lo que le toca a la persona conectada: lo urgente a su cargo, sus checklists de hoy sin terminar, los checklists incumplidos de la última '
       + 'semana (los suyos y los que programó), sus pendientes sin terminar, lo que le pidieron revisar y sus avisos sin leer.',
     inputSchema: { type: 'object', properties: {} },
     annotations: LECTURA,
@@ -354,6 +365,8 @@ export const HERRAMIENTAS = [
         tipo: campos.tipo,
         etiquetas: campos.etiquetas,
         revisores: campos.revisores,
+        urgente: campos.urgente,
+        recordar_en: campos.recordar_en,
       },
       required: ['titulo'],
     },
@@ -375,6 +388,8 @@ export const HERRAMIENTAS = [
         tipo: campos.tipo,
         etiquetas: campos.etiquetas,
         revisores: campos.revisores,
+        urgente: campos.urgente,
+        recordar_en: campos.recordar_en,
         descripcion: { ...descripcionParam, description: `Reemplaza TODA la descripción. ${descripcionParam.description} Una cadena vacía la borra.` },
         agregar_a_descripcion: { ...descripcionParam, description: `Se agrega al final de la descripción, sin tocar lo que ya tiene. ${descripcionParam.description}` },
       },
@@ -601,7 +616,11 @@ export const HERRAMIENTAS = [
       type: 'object',
       properties: {
         texto: { type: 'string', description: 'El anuncio, en Markdown simple (hasta 5000 caracteres). La primera línea es el título que se ve en los avisos.' },
-        area: { type: 'string', description: 'Para qué área (de ver_contexto). Sin área: para todo el equipo.' },
+        area: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description: 'Para qué área o áreas (de ver_contexto), p. ej. "Marketing" o ["Marketing", "Operaciones"]. Sin área: para todo el equipo.',
+        },
         fijar: { type: 'boolean', description: 'Dejarlo fijado arriba, para que se vea siempre (por ejemplo, un feriado o una regla).' },
       },
       required: ['texto'],
@@ -678,6 +697,7 @@ export const HERRAMIENTAS = [
         area: { type: 'string', description: 'El área (si no se dice, la del responsable).' },
         proyecto: { type: 'string', description: 'El proyecto, si va en uno.' },
         revisores: { type: 'array', items: { type: 'string' }, description: 'A quiénes pedirles revisión cuando cada día llegue a Hecho.' },
+        hora: { type: ['string', 'null'], description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable. null: sin hora.' },
       },
       required: ['titulo', 'casillas'],
     },
@@ -700,6 +720,7 @@ export const HERRAMIENTAS = [
         proyecto: { type: 'string', description: 'El proyecto ("ninguno" para quitarlo).' },
         revisores: { type: 'array', items: { type: 'string' }, description: 'La lista completa de revisores.' },
         activo: { type: 'boolean', description: 'false para pausarlo (no crea pendientes); true para reanudarlo.' },
+        hora: { type: ['string', 'null'], description: 'A qué hora (HH:MM, hora de Lima) le suena cada día a su responsable. null: sin hora.' },
       },
       required: ['checklist'],
     },
@@ -843,6 +864,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       }),
       ...(p.fecha && { checklist_del_dia: p.fecha }),
       ...(p.incumplido_en && { incumplido: true }),
+      ...(p.urgente_en && { urgente: { desde: p.urgente_en, marcado_por: nombreDe(cat, p.urgente_por) } }),
+      ...(p.recordar_en && { recordar_en: p.recordar_en, ...(p.recordado_en && { recordado: true }) }),
       creado_por: nombreDe(cat, p.creado_por),
       creado_en: p.creado_en,
       actualizado_en: p.actualizado_en,
@@ -878,7 +901,9 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       id: a.id,
       de: a.autor,
       ...(a.via && { via_agente: true }),
-      para: a.area_id ? `Área ${nombreDeArea(cat, a.area_id)}` : 'Todo el equipo',
+      para: a.areas?.length
+        ? `${a.areas.length === 1 ? 'Área' : 'Áreas'} ${a.areas.map((id) => nombreDeArea(cat, id)).join(', ')}`
+        : 'Todo el equipo',
       texto: a.texto,
       ...(a.fijado && { fijado: true }),
       en: a.creado_en,
@@ -900,6 +925,14 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if ('tipo' in args) cambios.tipo = args.tipo;
     if ('etiquetas' in args) cambios.etiquetas = (args.etiquetas ?? []).map((e) => etiquetaDe(cat, e));
     if ('revisores' in args) cambios.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r, quienHabla)).filter(Boolean);
+    if ('urgente' in args) cambios.urgente = Boolean(args.urgente);
+    if ('recordar_en' in args) {
+      const valor = args.recordar_en;
+      if (valor === null || ['', 'ninguno', 'nunca'].includes(normal(valor))) cambios.recordar_en = null;
+      else if (Number.isNaN(Date.parse(valor)) || !/^\d{4}-\d{2}-\d{2}T/.test(String(valor))) {
+        throw new ErrorDeHerramienta('recordar_en va en ISO 8601 con zona, por ejemplo 2026-12-16T15:00:00-05:00.');
+      } else cambios.recordar_en = new Date(valor).toISOString();
+    }
     if (args.descripcion !== undefined) {
       cambios.descripcion = String(args.descripcion).trim() ? textoADescripcion(args.descripcion, cat.perfiles) : null;
       if (crear && cambios.descripcion === null) delete cambios.descripcion;
@@ -960,6 +993,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       titulo: c.titulo,
       responsable: nombreDe(cat, c.perfil_id),
       dias: c.dias.length === 7 ? 'todos' : c.dias.map((d) => DIAS_SEMANA[d - 1]),
+      ...(c.hora && { suena_a_las: c.hora }),
       activo: c.activo,
       casillas: c.casillas,
       ...(c.area_id && { area: nombreDeArea(cat, c.area_id) }),
@@ -987,6 +1021,11 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto);
     if (args.revisores !== undefined) cuerpo.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
     if (args.activo !== undefined) cuerpo.activo = Boolean(args.activo);
+    if (args.hora !== undefined) {
+      const hora = args.hora === null || ['', 'ninguna', 'sin hora'].includes(normal(args.hora)) ? null : String(args.hora).trim().replace(/^(\d):/, '0$1:');
+      if (hora !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(hora)) throw new ErrorDeHerramienta('La hora va como HH:MM (24 horas), por ejemplo 08:30.');
+      cuerpo.hora = hora;
+    }
     return { cat, cuerpo };
   }
 
@@ -1052,11 +1091,13 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const cat = await catalogo();
       const texto = typeof args.texto === 'string' ? args.texto.trim() : '';
       if (!texto) throw new ErrorDeHerramienta('Indica el texto del anuncio.');
-      const areaId = args.area === undefined || args.area === null || normal(args.area) === 'todos' ? null : areaDe(cat, args.area);
-      if (args.area !== undefined && args.area !== null && normal(args.area) !== 'todos' && !areaId) {
-        throw new ErrorDeHerramienta('Indica un área, o no pongas área para que sea para todo el equipo.');
-      }
-      const { anuncio } = await api('POST', '/anuncios', { texto, area_id: areaId, fijado: Boolean(args.fijar) });
+      const pedidas = (Array.isArray(args.area) ? args.area : [args.area]).filter((area) => area != null && !['', 'todos', 'todo el equipo'].includes(normal(area)));
+      const areas = pedidas.map((area) => {
+        const id = areaDe(cat, area);
+        if (!id) throw new ErrorDeHerramienta(`No hay un área «${area}». Indica áreas de ver_contexto, o ninguna para que sea para todo el equipo.`);
+        return id;
+      });
+      const { anuncio } = await api('POST', '/anuncios', { texto, areas: [...new Set(areas)], fijado: Boolean(args.fijar) });
       return { publicado: anuncioResumen(cat, anuncio), avisados: anuncio.destinatarios.length, enlace: `${urlTablero}?anuncios` };
     },
 
@@ -1162,6 +1203,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const deHoy = pendientes.filter((p) => p.fecha && !p.incumplido_en && p.perfil_id === quien.id && p.casillas.some((c) => !c.hecho_en));
       const incumplidos = pendientes.filter((p) => p.incumplido_en && p.fecha >= haceUnaSemana
         && (p.perfil_id === quien.id || p.creado_por === quien.id));
+      // Lo urgente sin cumplir que tiene a su cargo va primero (y no se repite en mis_pendientes).
+      const urgentes = pendientes.filter((p) => p.urgente_en && p.estado !== 'hecho' && p.perfil_id === quien.id);
       const checklistResumido = (p) => ({
         numero: p.numero,
         titulo: p.texto,
@@ -1174,9 +1217,10 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       });
       return {
         ...(quien.id !== yo && { bandeja_de: nombreDe(cat, quien.id) }),
+        ...(urgentes.length > 0 && { urgentes: urgentes.map((p) => resumen(cat, p)) }),
         ...(deHoy.length > 0 && { checklists_de_hoy: deHoy.map(checklistResumido) }),
         ...(incumplidos.length > 0 && { checklists_incumplidos: incumplidos.map(checklistResumido) }),
-        mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho' && !p.fecha).map((p) => resumen(cat, p)),
+        mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho' && !p.fecha && !p.urgente_en).map((p) => resumen(cat, p)),
         me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === quien.id)).map((p) => resumen(cat, p)),
         ...(mias.length > 0 && { observaciones_abiertas: mias.map((o) => observacionResumen(cat, o)) }),
         ...(anunciosSinLeer.length > 0 && { anuncios_sin_leer: anunciosSinLeer.map((a) => anuncioResumen(cat, a)) }),
@@ -1243,6 +1287,9 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
             ...(c.revision && { pedido_de_revision: true }),
             ...(c.aprobacion && { aprobacion: true }),
             ...(c.traspaso && { traspaso: true }),
+            ...(c.avisos_ia?.avisados?.length > 0 && !c.avisos_ia.deshecho_en && {
+              la_ia_aviso_a: c.avisos_ia.avisados.map((a) => ({ persona: a.nombre, motivo: a.motivo })),
+            }),
             ...(c.archivos?.length > 0 && { archivos: c.archivos.map((a) => ({ id: a.id, nombre: a.nombre, tipo: a.tipo })) }),
           })),
         },

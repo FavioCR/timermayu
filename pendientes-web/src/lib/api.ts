@@ -56,6 +56,14 @@ export type Pendiente = {
   checklist_id: string | null
   fecha: string | null
   incumplido_en: string | null
+  // Urgente: desde cuándo y quién lo marcó (null: no es urgente). Le suena a su responsable cada hora, en horario, hasta
+  // que pase a Hecho; urgente_avisado_en, la última vez.
+  urgente_en: string | null
+  urgente_por: string | null
+  urgente_avisado_en: string | null
+  // Recordatorio: cuándo le suena a su responsable (una vez) y, si ya sonó, cuándo.
+  recordar_en: string | null
+  recordado_en: string | null
 }
 
 export type Casilla = { id: string; texto: string; hecho_en: string | null; hecho_por: string | null }
@@ -71,6 +79,8 @@ export type Checklist = {
   proyecto_id: string | null
   revisores: string[]
   dias: number[]
+  // HH:MM (hora de Lima) a la que suena cada día a su responsable; null: no suena.
+  hora: string | null
   activo: boolean
   creado_por: string | null
   creado_en: string
@@ -87,14 +97,17 @@ export type Checklist = {
 }
 
 export type CambiosChecklist = Partial<
-  Pick<Checklist, "titulo" | "casillas" | "perfil_id" | "area_id" | "proyecto_id" | "revisores" | "dias" | "activo">
+  Pick<Checklist, "titulo" | "casillas" | "perfil_id" | "area_id" | "proyecto_id" | "revisores" | "dias" | "hora" | "activo">
 >
 
 // Solo el detalle trae la descripción: el documento del editor en JSON.
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
 
 export type CambiosPendiente = Partial<
-  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores"> & { descripcion: string | null }
+  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores" | "recordar_en"> & {
+    descripcion: string | null
+    urgente: boolean
+  }
 >
 
 // Etiquetas de todo el equipo: el sprint, por ejemplo.
@@ -110,6 +123,8 @@ export type AjustesIA = {
   tipo_automatico: boolean
   // Al escribir en el chat de un pendiente en Hecho, la IA lee el hilo y anota las observaciones.
   observaciones_automaticas: boolean
+  // Si la IA avisa a quien debe saber de un mensaje suelto (sin @) en un pendiente en Haciendo.
+  avisos_automaticos: boolean
   // Hay proveedor elegido y tiene clave.
   lista: boolean
   // La IA de "Escribir con IA" (/ia) si es otra que la de arriba; `lista` dice si su proveedor tiene clave.
@@ -130,6 +145,7 @@ export type CambiosIA = {
   instrucciones?: string | null
   tipo_automatico?: boolean
   observaciones_automaticas?: boolean
+  avisos_automaticos?: boolean
   redaccion?: { proveedor: ProveedorIA; modelo: string } | null
   modelos?: Partial<Record<ProveedorIA, string | null>>
   claves?: Partial<Record<ProveedorIA, string | null>>
@@ -205,6 +221,8 @@ export type Area = { id: string; nombre: string; color: string; usa_tipos: boole
 export type Anuncio = {
   id: string
   texto: string
+  // Para qué áreas (vacío: todo el equipo); area_id, la única si es una.
+  areas: string[]
   area_id: string | null
   perfil_id: string | null
   autor: string
@@ -252,9 +270,22 @@ export type TipoActividad =
   | "anuncio"
   | "casilla"
   | "incumplido"
+  | "aviso_ia"
+  | "urgente"
+  | "urgente_sin_cumplir"
+  | "recordatorio"
+  | "recordar"
 
 // Lo que se anota según el tipo: de/a en los cambios, extracto y menciones (ids de perfil) en los mensajes, etc.
 export type DatosActividad = {
+  // Un aviso de la IA: de quién era el mensaje (de, de_id) y a quiénes avisó, con el motivo.
+  intencion?: string
+  avisados?: { nombre: string; motivo: string }[]
+  // Lo marcaron urgente (o se lo quitaron); cuántas horas lleva sin cumplirse; a qué hora es un recordatorio.
+  urgente?: boolean
+  horas?: number
+  marcado_en?: string
+  en?: string | null
   // Lo creó un checklist diario.
   checklist?: boolean | string
   // Una casilla que se marcó o desmarcó.
@@ -338,6 +369,12 @@ export type CuerpoSeguimiento =
 // Un pendiente con avisos sin leer: cuántos y cuántos son menciones (o respuestas a un mensaje tuyo).
 export type SinLeer = { pendiente_id: string; avisos: number; menciones: number }
 
+export type AvisosIA = {
+  intencion: "pide_revision" | "pide_ayuda" | "pregunta" | "bloqueo" | "avance" | "nota" | null
+  avisados: { perfil_id: string; nombre: string; motivo: string }[]
+  deshecho_en?: string
+}
+
 export type Comentario = {
   id: string
   pendiente_id: string
@@ -354,6 +391,8 @@ export type Comentario = {
   aprobacion: boolean
   // El que queda al pasárselo a otra persona (con la nota de lo que le toca).
   traspaso: boolean
+  // Si era un mensaje suelto en Haciendo: qué entendió la IA y a quiénes avisó (deshecho_en: su autor lo deshizo).
+  avisos_ia: AvisosIA | null
   creado_en: string
   archivos: Archivo[]
 }
@@ -461,6 +500,8 @@ const MENSAJES: Record<string, string> = {
   area_invalida: "Esa área ya no existe.",
   casillas_invalidas: "Escribe al menos una casilla (cada una de hasta 300 letras).",
   dias_invalidos: "Elige al menos un día.",
+  hora_invalida: "La hora va como HH:MM.",
+  recordar_en_invalido: "Esa fecha y hora no es válida.",
   titulo_invalido: "Escribe un título.",
   demasiadas_casillas: "Ya tiene el máximo de casillas.",
   memoria_muy_larga: "La memoria quedó demasiado larga (hasta 20 000 caracteres).",
@@ -867,6 +908,7 @@ export const api = {
       etiquetas?: string[]
       revisores?: string[]
       descripcion?: string
+      urgente?: boolean
     }
   ) =>
     pedir<{ pendiente: Pendiente; eligiendo_tipo: boolean }>(credenciales, "POST", "", datos).then((data) =>
@@ -953,6 +995,8 @@ export const api = {
         (data) => data.comentario
       ),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/comentarios/${id}`),
+    deshacerAvisosIA: (credenciales: string, id: string) =>
+      pedir<{ comentario: Comentario }>(credenciales, "DELETE", `/comentarios/${id}/avisos-ia`).then((data) => data.comentario),
   },
   archivos: {
     listar: (credenciales: string, pendienteId: string) =>
@@ -1021,9 +1065,9 @@ export const api = {
   },
   anuncios: {
     listar: (credenciales: string) => pedir<{ anuncios: Anuncio[] }>(credenciales, "GET", "/anuncios").then((data) => data.anuncios),
-    publicar: (credenciales: string, datos: { texto: string; area_id: string | null; fijado: boolean }) =>
+    publicar: (credenciales: string, datos: { texto: string; areas: string[]; fijado: boolean }) =>
       pedir<{ anuncio: Anuncio }>(credenciales, "POST", "/anuncios", datos).then((data) => data.anuncio),
-    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Anuncio, "texto" | "area_id" | "fijado">>) =>
+    actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Anuncio, "texto" | "areas" | "fijado">>) =>
       pedir<{ anuncio: Anuncio }>(credenciales, "PATCH", `/anuncios/${id}`, cambios).then((data) => data.anuncio),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/anuncios/${id}`),
     leidos: (credenciales: string, ids: string[]) => pedir<{ ok: true }>(credenciales, "POST", "/anuncios/leidos", { ids }),

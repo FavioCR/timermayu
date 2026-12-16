@@ -20,6 +20,7 @@ import {
   MAX_ARCHIVO_BYTES,
   mensajeDeError,
   type Archivo,
+  type AvisosIA,
   type Comentario,
   type Pendiente,
   type Perfil,
@@ -107,6 +108,34 @@ type EnCurso = { inicio: number; fin: number; consulta: string }
 
 // Lo escrito y sin enviar se guarda en este navegador (por pendiente y por perfil): si el panel se cierra sin querer, al
 // volver a abrirlo sigue ahí, con el mensaje al que se respondía. Se borra al enviarlo o al vaciar el campo.
+// Bajo un mensaje suelto: a quiénes avisó la IA y por qué. Quien lo escribió lo puede deshacer.
+function AvisoDeIA({ avisos, mio, onDeshacer }: { avisos: AvisosIA; mio: boolean; onDeshacer: () => void }) {
+  const nombres = avisos.avisados.map((avisado) => `@${avisado.nombre}`).join(", ")
+  const motivos = avisos.avisados.map((avisado) => `${avisado.nombre}: ${avisado.motivo}`).join("\n")
+  const motivo = avisos.avisados.length === 1 ? avisos.avisados[0].motivo.replace(/^./, (letra) => letra.toLowerCase()) : ""
+  return (
+    <p className={cn("m-0 flex max-w-full items-start gap-1 text-[11px] text-muted-foreground", mio && "flex-row-reverse text-right")} title={motivos}>
+      <Sparkles className="mt-px size-3 shrink-0 text-primary" />
+      {avisos.deshecho_en ? (
+        <span className="line-through">La IA había avisado a {nombres}</span>
+      ) : (
+        <span>
+          La IA avisó a <span className="font-medium text-foreground">{nombres}</span>
+          {motivo && `: ${motivo}`}
+          {mio && (
+            <>
+              {" · "}
+              <button type="button" className="font-medium text-primary hover:underline" onClick={onDeshacer}>
+                Deshacer
+              </button>
+            </>
+          )}
+        </span>
+      )}
+    </p>
+  )
+}
+
 type Borrador = { texto: string; respuesta_a: string | null }
 const claveBorrador = (yo: string | null, pendienteId: string) => `pendientes.borrador:${yo ?? "equipo"}:${pendienteId}`
 
@@ -557,6 +586,16 @@ export function ChatPendiente({
     }
   }
 
+  async function deshacerAvisos(comentario: Comentario) {
+    try {
+      const nuevo = await api.comentarios.deshacerAvisosIA(credenciales, comentario.id)
+      setComentarios((actuales) => (actuales ?? []).map((c) => (c.id === nuevo.id ? { ...nuevo, archivos: c.archivos } : c)))
+      setError("")
+    } catch (err) {
+      fallar(err)
+    }
+  }
+
   async function borrar(comentario: Comentario) {
     setConfirmando(null)
     try {
@@ -700,6 +739,9 @@ export function ChatPendiente({
                           )
                         )}
                       </div>
+                    )}
+                    {comentario.avisos_ia && comentario.avisos_ia.avisados.length > 0 && (
+                      <AvisoDeIA avisos={comentario.avisos_ia} mio={mio} onDeshacer={() => deshacerAvisos(comentario)} />
                     )}
                   </div>
                 </div>

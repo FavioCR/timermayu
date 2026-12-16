@@ -29,6 +29,8 @@ type Borrador = {
   proyecto_id: string | null
   revisores: string[]
   dias: number[]
+  // HH:MM o null (no suena).
+  hora: string | null
   activo: boolean
 }
 
@@ -40,6 +42,7 @@ const VACIO: Borrador = {
   proyecto_id: null,
   revisores: [],
   dias: TODOS_LOS_DIAS,
+  hora: null,
   activo: true,
 }
 
@@ -130,6 +133,20 @@ function Contenido({
   }
 
   const poner = (cambios: Partial<Borrador>) => setBorrador((antes) => ({ ...antes, ...cambios }))
+  // Las áreas que se ofrecen son las de su responsable (todas, si no tiene responsable o no está en ninguna).
+  const areasDe = (perfilId: string | null) => {
+    const suyas = perfilId ? areas.filter((area) => area.miembros.includes(perfilId)) : []
+    return suyas.length > 0 ? suyas : areas
+  }
+  const areasDelResponsable = areasDe(borrador.perfil_id)
+  // Al cambiar de responsable, un área que no es suya vuelve a «La del responsable».
+  function elegirResponsable(perfilId: string | null) {
+    setBorrador((antes) => ({
+      ...antes,
+      perfil_id: perfilId,
+      area_id: antes.area_id && areasDe(perfilId).some((area) => area.id === antes.area_id) ? antes.area_id : null,
+    }))
+  }
   const casillas = borrador.casillas
     .split("\n")
     .map((linea) => linea.replace(/^\s*(?:[-*•]|\[[ x]?\]|\d+[.)])\s*/i, "").trim())
@@ -207,7 +224,7 @@ function Contenido({
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5 text-sm">
             <span className="font-medium">Responsable</span>
-            <Select value={borrador.perfil_id ?? NADIE} onValueChange={(valor) => poner({ perfil_id: valor === NADIE ? null : valor })}>
+            <Select value={borrador.perfil_id ?? NADIE} onValueChange={(valor) => elegirResponsable(valor === NADIE ? null : valor)}>
               <SelectTrigger aria-label="Responsable" className="w-full">
                 <SelectValue />
               </SelectTrigger>
@@ -221,7 +238,7 @@ function Contenido({
               </SelectContent>
             </Select>
           </div>
-          {areas.length > 0 && (
+          {areasDelResponsable.length > 0 && (
             <div className="flex flex-col gap-1.5 text-sm">
               <span className="font-medium">Área</span>
               <Select value={borrador.area_id ?? SU_AREA} onValueChange={(valor) => poner({ area_id: valor === SU_AREA ? null : valor })}>
@@ -230,7 +247,7 @@ function Contenido({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={SU_AREA}>La del responsable</SelectItem>
-                  {areas.map((area) => (
+                  {areasDelResponsable.map((area) => (
                     <SelectItem key={area.id} value={area.id}>
                       <span className="size-2 rounded-full" style={{ backgroundColor: area.color }} /> {area.nombre}
                     </SelectItem>
@@ -293,6 +310,29 @@ function Contenido({
           </div>
         </fieldset>
 
+        <div className="flex flex-col gap-1.5 text-sm">
+          <label htmlFor="checklist-hora" className="font-medium">
+            Hora <span className="font-normal text-muted-foreground">· opcional, hora de Lima</span>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              id="checklist-hora"
+              type="time"
+              value={borrador.hora ?? ""}
+              onChange={(event) => poner({ hora: event.target.value || null })}
+              className="w-32"
+            />
+            <span className="text-xs text-muted-foreground">
+              {borrador.hora ? `Cada día le suena a su responsable a las ${borrador.hora}.` : "Sin hora: no suena, solo aparece en su tablero."}
+            </span>
+            {borrador.hora && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => poner({ hora: null })}>
+                Quitar
+              </Button>
+            )}
+          </div>
+        </div>
+
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={borrador.activo} onCheckedChange={(activo) => poner({ activo })} />
           {borrador.activo ? "Activo" : "En pausa: no crea pendientes"}
@@ -351,7 +391,8 @@ function Contenido({
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-medium">{lista.titulo}</span>
                     <span className="text-xs text-muted-foreground">
-                      {responsable?.nombre ?? "Sin asignar"} · {describirDias(lista.dias)} ·{" "}
+                      {responsable?.nombre ?? "Sin asignar"} · {describirDias(lista.dias)}
+                      {lista.hora && ` a las ${lista.hora}`} ·{" "}
                       {lista.casillas.length === 1 ? "1 casilla" : `${lista.casillas.length} casillas`}
                       {area && ` · ${area.nombre}`}
                     </span>

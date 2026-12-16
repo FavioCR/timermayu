@@ -26,12 +26,14 @@ import {
   Clapperboard,
   CircleDashed,
   ClipboardList,
+  Filter,
   Folder,
   BrainCircuit,
   CalendarCheck,
   LayoutGrid,
   Megaphone,
   Settings2,
+  Siren,
   FolderKanban,
   FolderOpen,
   Forward,
@@ -84,7 +86,8 @@ import { InstalarDialog } from "@/components/instalar-dialog"
 import { MemoriaDialog } from "@/components/memoria-dialog"
 import { AreasDialog } from "@/components/areas-dialog"
 import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
-import { CasillasDeTarjeta } from "@/components/checklist-pendiente"
+import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
+import { MarcasDeTarjeta } from "@/components/urgente"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
 import { McpDialog } from "@/components/mcp-dialog"
@@ -163,6 +166,7 @@ import { APARIENCIA_NORMAL, aplicarApariencia } from "@/lib/apariencia"
 import { coincide } from "@/lib/buscar"
 import { agrupar, conOrganizacion, conProyecto, involucrados, organizacionDe, SIN_ORGANIZACION, type Catalogo } from "@/lib/catalogo"
 import { conectarCambios, revisarConexion, useCambios } from "@/lib/cambios"
+import { diaCortoDeChecklist, mananaEnElEquipo, useChecklists } from "@/lib/checklists"
 import { COLUMNAS, NADIE } from "@/lib/estados"
 import { instalar, useInstalacion } from "@/lib/instalar"
 import { usePresencia } from "@/lib/presencia"
@@ -205,12 +209,17 @@ type Tarjeta = Pendiente & { name: string; column: string }
 // Cuánto después de pasar algo a Hecho se revisa si dejó la evidencia en el chat.
 const ESPERA_EVIDENCIA_MS = 2000
 
+// Marca o desmarca uno en una lista de elegidos.
+const alternar = (lista: string[], id: string) => (lista.includes(id) ? lista.filter((otro) => otro !== id) : [...lista, id])
+
 const aTarjeta = (pendiente: Pendiente): Tarjeta => ({ ...pendiente, name: pendiente.texto, column: pendiente.estado })
 
 // Hecho va de lo último terminado a lo más viejo; lo que recién entra (todavía sin fecha), arriba. En las demás columnas
 // lo rebotado va primero; el resto queda en su orden.
 const porHechoReciente = (a: Tarjeta, b: Tarjeta) => (b.hecho_en ?? "\uffff").localeCompare(a.hecho_en ?? "\uffff")
-const primeroRebotados = (a: Tarjeta, b: Tarjeta) => Number(b.rebotado_en !== null) - Number(a.rebotado_en !== null)
+// Lo urgente va antes que todo; después, lo rebotado.
+const primeroRebotados = (a: Tarjeta, b: Tarjeta) =>
+  Number(b.urgente_en !== null) - Number(a.urgente_en !== null) || Number(b.rebotado_en !== null) - Number(a.rebotado_en !== null)
 function enSuOrden(tarjetas: Tarjeta[]) {
   const columnas = new Map<string, Tarjeta[]>()
   for (const tarjeta of tarjetas) columnas.set(tarjeta.column, [...(columnas.get(tarjeta.column) ?? []), tarjeta])
@@ -261,11 +270,12 @@ const TODAS_LAS_AREAS = "todas"
 const SIN_AREA = "sin-area"
 
 type Selecciones = {
-  // El área que se ve: su id, TODAS_LAS_AREAS o SIN_AREA; null: todavía no se eligió (se ve la de quien entró).
-  area: string | null
-  organizacion: string | null
-  proyecto: string | null
-  perfil: string | null
+  // Los filtros admiten varios a la vez; vacío es «todos». Áreas: sus ids o SIN_AREA; null: todavía no se eligió (se
+  // ve la de quien entró).
+  areas: string[] | null
+  organizaciones: string[]
+  proyectos: string[]
+  perfiles: string[]
   proyectoNuevo: string | null
   responsableNuevo: string
   // Organizaciones y proyectos comprimidos en una sola línea "Organización › Proyecto".
@@ -282,11 +292,20 @@ function leerSelecciones(): Selecciones {
     // Sin almacenamiento o con algo ilegible se empieza sin filtros.
   }
   const texto = (valor: unknown) => (typeof valor === "string" ? valor : null)
+  // Antes cada filtro guardaba uno solo («area», «organizacion»…): se leen como una lista de uno.
+  const lista = (valor: unknown, antes: unknown) =>
+    Array.isArray(valor) ? valor.filter((id): id is string => typeof id === "string") : typeof antes === "string" ? [antes] : []
   return {
-    area: texto(guardadas.area),
-    organizacion: texto(guardadas.organizacion),
-    proyecto: texto(guardadas.proyecto),
-    perfil: texto(guardadas.perfil),
+    areas: Array.isArray(guardadas.areas)
+      ? lista(guardadas.areas, null)
+      : guardadas.area === TODAS_LAS_AREAS
+        ? []
+        : typeof guardadas.area === "string"
+          ? [guardadas.area]
+          : null,
+    organizaciones: lista(guardadas.organizaciones, guardadas.organizacion),
+    proyectos: lista(guardadas.proyectos, guardadas.proyecto),
+    perfiles: lista(guardadas.perfiles, guardadas.perfil),
     proyectoNuevo: texto(guardadas.proyectoNuevo),
     responsableNuevo: texto(guardadas.responsableNuevo) ?? NADIE,
     compacto: guardadas.compacto === true,
@@ -476,11 +495,13 @@ export function Tablero({
   const [error, setError] = useState("")
   const [guardadas] = useState(leerSelecciones)
   const [areas, setAreas] = useState<Area[]>([])
-  const [filtroArea, setFiltroArea] = useState(guardadas.area)
-  const [filtroOrganizacion, setFiltroOrganizacion] = useState(guardadas.organizacion)
-  const [filtroProyecto, setFiltroProyecto] = useState(guardadas.proyecto)
-  const [filtroPerfil, setFiltroPerfil] = useState(guardadas.perfil)
+  const [filtroAreas, setFiltroAreas] = useState(guardadas.areas)
+  const [filtroOrganizaciones, setFiltroOrganizaciones] = useState(guardadas.organizaciones)
+  const [filtroProyectos, setFiltroProyectos] = useState(guardadas.proyectos)
+  const [filtroPerfiles, setFiltroPerfiles] = useState(guardadas.perfiles)
   const [filtroMarca, setFiltroMarca] = useState(guardadas.marca)
+  // Ver solo lo urgente sin cumplir.
+  const [soloUrgentes, setSoloUrgentes] = useState(false)
   const [texto, setTexto] = useState("")
   const [proyectoId, setProyectoId] = useState(guardadas.proyectoNuevo)
   const [responsable, setResponsable] = useState(guardadas.responsableNuevo)
@@ -541,10 +562,10 @@ export function Tablero({
 
   useEffect(() => {
     const selecciones: Selecciones = {
-      area: filtroArea,
-      organizacion: filtroOrganizacion,
-      proyecto: filtroProyecto,
-      perfil: filtroPerfil,
+      areas: filtroAreas,
+      organizaciones: filtroOrganizaciones,
+      proyectos: filtroProyectos,
+      perfiles: filtroPerfiles,
       proyectoNuevo: proyectoId,
       responsableNuevo: responsable,
       compacto,
@@ -555,7 +576,7 @@ export function Tablero({
     } catch {
       // Sin almacenamiento las selecciones duran lo que dure la pestaña.
     }
-  }, [filtroArea, filtroOrganizacion, filtroProyecto, filtroPerfil, proyectoId, responsable, compacto, filtroMarca])
+  }, [filtroAreas, filtroOrganizaciones, filtroProyectos, filtroPerfiles, proyectoId, responsable, compacto, filtroMarca])
 
   // La dirección lleva el pendiente abierto, para poder compartirla o recargar sin perderlo.
   useEffect(() => {
@@ -669,17 +690,19 @@ export function Tablero({
   const areasPorId = useMemo(() => new Map(areas.map((area) => [area.id, area])), [areas])
   const yoId = usuario?.perfil_id ?? null
   const misAreas = useMemo(() => (yoId ? areas.filter((area) => area.miembros.includes(yoId)) : []), [areas, yoId])
-  const areaFiltrada: string | null =
-    filtroArea === TODAS_LAS_AREAS
-      ? null
-      : filtroArea === SIN_AREA
-        ? SIN_AREA
-        : filtroArea && areasPorId.has(filtroArea)
-          ? filtroArea
-          : (misAreas[0]?.id ?? null)
+  // Se ven las áreas elegidas (vacío: todas); sin elegir, la de quien entró. Las que ya no existen dejan de filtrar.
+  const areasFiltradas = useMemo(
+    () => (filtroAreas === null ? (misAreas[0] ? [misAreas[0].id] : []) : filtroAreas.filter((id) => id === SIN_AREA || areasPorId.has(id))),
+    [filtroAreas, misAreas, areasPorId]
+  )
+  // Con una sola elegida, lo nuevo va a ella y se ve su forma de trabajar (tipos, personas).
+  const areaFiltrada = areasFiltradas.length === 1 ? areasFiltradas[0] : null
   const areaDelFiltro = areaFiltrada && areaFiltrada !== SIN_AREA ? areasPorId.get(areaFiltrada) : undefined
-  const enArea = useCallback((tarjeta: Pendiente) => areaFiltrada === null || (tarjeta.area_id ?? SIN_AREA) === areaFiltrada, [areaFiltrada])
-  // Lo nuevo va al área que se está viendo; viendo todas, a la de su responsable o la de quien lo crea (lo decide el servidor).
+  const enArea = useCallback(
+    (tarjeta: Pendiente) => areasFiltradas.length === 0 || areasFiltradas.includes(tarjeta.area_id ?? SIN_AREA),
+    [areasFiltradas]
+  )
+  // Lo nuevo va al área que se está viendo; viendo todas o varias, a la de su responsable o la de quien lo crea (lo decide el servidor).
   const areaParaNuevos = areaFiltrada === null ? undefined : areaFiltrada === SIN_AREA ? null : areaFiltrada
 
   // Lo que no tiene proyecto, o tiene uno suelto, cae en "Sin organización".
@@ -687,16 +710,32 @@ export function Tablero({
     (tarjeta: Pendiente) => (tarjeta.proyecto_id && proyectosPorId.get(tarjeta.proyecto_id)?.organizacion_id) || SIN_ORGANIZACION,
     [proyectosPorId]
   )
+  const organizacionDeProyecto = useCallback(
+    (id: string) => proyectosPorId.get(id)?.organizacion_id ?? SIN_ORGANIZACION,
+    [proyectosPorId]
+  )
 
   // Un filtro que apunta a algo borrado deja de filtrar.
-  const organizacionFiltrada =
-    filtroOrganizacion === SIN_ORGANIZACION || (filtroOrganizacion && organizacionesPorId.has(filtroOrganizacion)) ? filtroOrganizacion : null
-  const proyectoFiltrado = filtroProyecto && proyectosPorId.has(filtroProyecto) ? filtroProyecto : null
+  const organizacionesFiltradas = useMemo(
+    () => filtroOrganizaciones.filter((clave) => clave === SIN_ORGANIZACION || organizacionesPorId.has(clave)),
+    [filtroOrganizaciones, organizacionesPorId]
+  )
+  const proyectosFiltrados = useMemo(() => filtroProyectos.filter((id) => proyectosPorId.has(id)), [filtroProyectos, proyectosPorId])
+  // Con una sola organización o un solo proyecto elegidos, el formulario los toma.
+  const organizacionFiltrada = organizacionesFiltradas.length === 1 ? organizacionesFiltradas[0] : null
   const organizacionDelFiltro = organizacionFiltrada ? organizacionesPorId.get(organizacionFiltrada) : undefined
 
-  // Se elige organización, luego proyecto y luego persona: las personas son los involucrados de esa organización.
-  const personasDelFiltro = involucrados(perfiles, organizacionDelFiltro)
-  // Una persona sigue elegida en un área si está en ella o tiene algo de esa área a su cargo; si no, se ven todos.
+  // Se elige organización, luego proyecto y luego persona: las personas son los involucrados de esas organizaciones.
+  const personasDe = useCallback(
+    (claves: string[]) => {
+      if (claves.length === 0) return perfiles
+      const ids = new Set(claves.flatMap((clave) => involucrados(perfiles, organizacionesPorId.get(clave)).map((perfil) => perfil.id)))
+      return perfiles.filter((perfil) => ids.has(perfil.id))
+    },
+    [perfiles, organizacionesPorId]
+  )
+  const personasDelFiltro = useMemo(() => personasDe(organizacionesFiltradas), [personasDe, organizacionesFiltradas])
+  // Una persona sigue elegida si está en alguna de las áreas que se ven o tiene algo de ellas a su cargo.
   const estaEnArea = useCallback(
     (perfilId: string, areaId: string | null) => {
       const area = areaId && areaId !== SIN_AREA ? areasPorId.get(areaId) : undefined
@@ -705,20 +744,28 @@ export function Tablero({
     },
     [areasPorId, tarjetas]
   )
-  const perfilFiltrado =
-    filtroPerfil === null ||
-    filtroPerfil === NADIE ||
-    (personasDelFiltro.some((perfil) => perfil.id === filtroPerfil) && estaEnArea(filtroPerfil, areaFiltrada))
-      ? filtroPerfil
-      : null
-  // Al cambiar de área, quien estaba elegido y no es de la nueva deja de estarlo: se ven todos los de esa área.
-  function elegirArea(area: string) {
-    setFiltroArea(area)
-    if (filtroPerfil && filtroPerfil !== NADIE && !estaEnArea(filtroPerfil, area === TODAS_LAS_AREAS ? null : area)) {
-      setFiltroPerfil(null)
-      // Y del formulario, si fue el filtro el que lo puso ahí.
-      if (responsable === filtroPerfil) setResponsable(NADIE)
-    }
+  const estaEnAreas = useCallback(
+    (perfilId: string, areaIds: string[]) => areaIds.length === 0 || areaIds.some((areaId) => estaEnArea(perfilId, areaId)),
+    [estaEnArea]
+  )
+  const perfilesFiltrados = useMemo(
+    () =>
+      filtroPerfiles.filter(
+        (id) => id === NADIE || (personasDelFiltro.some((perfil) => perfil.id === id) && estaEnAreas(id, areasFiltradas))
+      ),
+    [filtroPerfiles, personasDelFiltro, estaEnAreas, areasFiltradas]
+  )
+  // Quita de las personas elegidas (y del formulario, si el filtro la puso ahí) a quienes ya no entran.
+  function soltarPersonas(fuera: string[]) {
+    if (fuera.length === 0) return
+    setFiltroPerfiles(perfilesFiltrados.filter((id) => !fuera.includes(id)))
+    if (fuera.includes(responsable)) setResponsable(NADIE)
+  }
+  // Marca o desmarca un área (null: todas). Quien estaba elegido y no es de ninguna de las que quedan deja de estarlo.
+  function elegirArea(area: string | null) {
+    const nuevas = area === null ? [] : alternar(areasFiltradas, area)
+    setFiltroAreas(nuevas)
+    soltarPersonas(perfilesFiltrados.filter((id) => id !== NADIE && !estaEnAreas(id, nuevas)))
   }
 
   // Un tipo o una etiqueta que ya no existe deja de filtrar.
@@ -728,15 +775,22 @@ export function Tablero({
       ? filtroMarca
       : null
 
-  const filtrando = organizacionFiltrada !== null || proyectoFiltrado !== null || perfilFiltrado !== null || marcaFiltrada !== null
+  const filtrando = soloUrgentes || organizacionesFiltradas.length > 0 || proyectosFiltrados.length > 0 || perfilesFiltrados.length > 0 || marcaFiltrada !== null
 
+  // Los proyectos elegidos acotan solo su organización: con Mayugo › Web y practidev, se ve Web y todo practidev.
   const enOrganizacionYProyecto = useCallback(
-    (tarjeta: Tarjeta) =>
-      (organizacionFiltrada === null || claveOrganizacion(tarjeta) === organizacionFiltrada) &&
-      (proyectoFiltrado === null || tarjeta.proyecto_id === proyectoFiltrado),
-    [organizacionFiltrada, proyectoFiltrado, claveOrganizacion]
+    (tarjeta: Tarjeta) => {
+      const clave = claveOrganizacion(tarjeta)
+      if (organizacionesFiltradas.length > 0 && !organizacionesFiltradas.includes(clave)) return false
+      const suyos = proyectosFiltrados.filter((id) => organizacionDeProyecto(id) === clave)
+      return suyos.length === 0 || (tarjeta.proyecto_id !== null && suyos.includes(tarjeta.proyecto_id))
+    },
+    [organizacionesFiltradas, proyectosFiltrados, claveOrganizacion, organizacionDeProyecto]
   )
-  const conPersona = useCallback((tarjeta: Tarjeta) => perfilFiltrado === null || (tarjeta.perfil_id ?? NADIE) === perfilFiltrado, [perfilFiltrado])
+  const conPersona = useCallback(
+    (tarjeta: Tarjeta) => perfilesFiltrados.length === 0 || perfilesFiltrados.includes(tarjeta.perfil_id ?? NADIE),
+    [perfilesFiltrados]
+  )
   const conMarca = useCallback(
     (tarjeta: Tarjeta) =>
       marcaFiltrada === null ||
@@ -766,7 +820,27 @@ export function Tablero({
     [recientes, enOrganizacionYProyecto, conMarca]
   )
 
-  const visibles = useMemo(() => enAlcance.filter(conPersona), [enAlcance, conPersona])
+  // Los checklists que mañana crean su pendiente, con los mismos filtros (su área es la suya o la de su responsable).
+  const checklists = useChecklists(credenciales)
+  const manana = mananaEnElEquipo(ahora)
+  const checklistsDeManana = useMemo(
+    () =>
+      marcaFiltrada !== null || soloUrgentes
+        ? []
+        : checklists.filter((lista) => {
+            if (!lista.activo || !lista.dias.includes(manana.dia)) return false
+            const areaId = lista.area_id ?? (lista.perfil_id ? areas.find((area) => area.miembros.includes(lista.perfil_id!))?.id : undefined) ?? null
+            const comoTarjeta = { area_id: areaId, perfil_id: lista.perfil_id, proyecto_id: lista.proyecto_id } as Tarjeta
+            return enArea(comoTarjeta) && enOrganizacionYProyecto(comoTarjeta) && conPersona(comoTarjeta)
+          }),
+    [checklists, manana.dia, areas, marcaFiltrada, soloUrgentes, enArea, enOrganizacionYProyecto, conPersona]
+  )
+  const esUrgente = (tarjeta: Tarjeta) => tarjeta.urgente_en !== null && tarjeta.column !== "hecho"
+  const urgentesEnAlcance = enAlcance.filter((tarjeta) => esUrgente(tarjeta) && conPersona(tarjeta)).length
+  const visibles = useMemo(
+    () => enAlcance.filter((tarjeta) => conPersona(tarjeta) && (!soloUrgentes || (tarjeta.urgente_en !== null && tarjeta.column !== "hecho"))),
+    [enAlcance, conPersona, soloUrgentes]
+  )
 
   // El buscador de cada columna mira el número (#73), el título, la descripción, el proyecto, la persona, el tipo y las etiquetas.
   const textoDe = useCallback(
@@ -810,13 +884,46 @@ export function Tablero({
   }, [paraMarcas])
   const tiposEnUso = TIPOS.filter((tipo) => porTipo.has(tipo.id) || marcaFiltrada === `${PREFIJO_TIPO}${tipo.id}`)
 
-  // Los proyectos de la organización elegida en el filtro.
-  const proyectosDelFiltro =
-    organizacionFiltrada === null
-      ? []
-      : (grupos.find((grupo) => (grupo.organizacion?.id ?? SIN_ORGANIZACION) === organizacionFiltrada)?.proyectos ?? [])
+  // Los proyectos de las organizaciones elegidas en el filtro.
+  const proyectosDelFiltro = grupos
+    .filter((grupo) => organizacionesFiltradas.includes(grupo.organizacion?.id ?? SIN_ORGANIZACION))
+    .flatMap((grupo) => grupo.proyectos)
 
   const hayCatalogo = catalogo.organizaciones.length > 0 || catalogo.proyectos.length > 0
+
+  // Lo elegido en cada filtro, para la línea de los filtros comprimidos.
+  const nombres = (ids: string[], nombre: (id: string) => string | undefined) => ids.map((id) => nombre(id) ?? "").filter(Boolean).join(", ")
+  const migas = [
+    areas.length > 0 && {
+      clave: "areas",
+      elegido: areasFiltradas.length > 0,
+      texto: nombres(areasFiltradas, (id) => (id === SIN_AREA ? "Sin área" : areasPorId.get(id)?.nombre)) || "Todas las áreas",
+    },
+    organizacionesFiltradas.length > 0 && {
+      clave: "organizaciones",
+      elegido: true,
+      texto: nombres(organizacionesFiltradas, (id) => (id === SIN_ORGANIZACION ? "Sin organización" : organizacionesPorId.get(id)?.nombre)),
+    },
+    proyectosFiltrados.length > 0 && { clave: "proyectos", elegido: true, texto: nombres(proyectosFiltrados, (id) => proyectosPorId.get(id)?.nombre) },
+    {
+      clave: "personas",
+      elegido: perfilesFiltrados.length > 0,
+      texto: nombres(perfilesFiltrados, (id) => (id === NADIE ? "Sin asignar" : perfilesPorId.get(id)?.nombre)) || "Todos",
+    },
+    marcaFiltrada !== null && {
+      clave: "marca",
+      elegido: true,
+      texto: marcaFiltrada.startsWith(PREFIJO_TIPO) ? marcaFiltrada.slice(PREFIJO_TIPO.length) : (etiquetasPorId.get(marcaFiltrada)?.nombre ?? ""),
+    },
+    soloUrgentes && { clave: "urgentes", elegido: true, texto: "Urgentes" },
+  ].filter((miga): miga is { clave: string; elegido: boolean; texto: string } => Boolean(miga))
+  const botonComprimir = (
+    <CollapsibleTrigger asChild>
+      <Button variant="ghost" size="icon" className="size-10 text-muted-foreground" aria-label="Comprimir los filtros" title="Comprimir los filtros">
+        <ChevronsDownUp />
+      </Button>
+    </CollapsibleTrigger>
+  )
 
   const miPerfil = usuario?.perfil_id ? perfilesPorId.get(usuario.perfil_id) : null
   // Lo que quien entró tiene en Por hacer, en todo el tablero: sin filtros, en el orden de la columna.
@@ -836,7 +943,8 @@ export function Tablero({
   const anunciosSinLeer = anunciosPorLeer.length
   const anunciosFijados = anuncios.filter(
     (anuncio) =>
-      anuncio.fijado && (anuncio.area_id === null || anuncio.area_id === areaFiltrada || misAreas.some((area) => area.id === anuncio.area_id))
+      anuncio.fijado &&
+      (anuncio.areas.length === 0 || anuncio.areas.some((id) => areasFiltradas.includes(id) || misAreas.some((area) => area.id === id)))
   )
   useEffect(() => {
     if (ventana === "anuncios") return
@@ -954,30 +1062,34 @@ export function Tablero({
 
   // El formulario toma lo que marcan los filtros, para que lo nuevo quede donde se está mirando.
   // Al quitar un filtro, el campo se vacía solo si todavía tenía lo que el filtro le había puesto.
+  // Cada filtro marca y desmarca (null: todos). Con uno solo elegido, el formulario lo toma.
   function filtrarPorPerfil(clave: string | null) {
-    setFiltroPerfil(clave)
-    if (clave !== null) setResponsable(clave)
-    else if (responsable === perfilFiltrado) setResponsable(NADIE)
+    const nuevos = clave === null ? [] : alternar(perfilesFiltrados, clave)
+    setFiltroPerfiles(nuevos)
+    if (nuevos.length === 1) setResponsable(nuevos[0])
+    else if (perfilesFiltrados.includes(responsable)) setResponsable(NADIE)
   }
 
   function filtrarPorOrganizacion(clave: string | null) {
-    setFiltroOrganizacion(clave)
-    setFiltroProyecto(null)
-    // Si la persona elegida no está en la nueva organización, deja de filtrarse (y de rellenar el formulario).
-    const personas = involucrados(perfiles, clave ? organizacionesPorId.get(clave) : undefined)
-    if (perfilFiltrado && perfilFiltrado !== NADIE && !personas.some((perfil) => perfil.id === perfilFiltrado)) {
-      setFiltroPerfil(null)
-      if (responsable === perfilFiltrado) setResponsable(NADIE)
-    }
+    const nuevas = clave === null ? [] : alternar(organizacionesFiltradas, clave)
+    setFiltroOrganizaciones(nuevas)
+    // Los proyectos de una organización que ya no está dejan de filtrar.
+    const proyectos = proyectosFiltrados.filter((id) => nuevas.includes(organizacionDeProyecto(id)))
+    setFiltroProyectos(proyectos)
+    // Quien no está en ninguna de las organizaciones elegidas deja de filtrarse (y de rellenar el formulario).
+    const personas = personasDe(nuevas)
+    soltarPersonas(perfilesFiltrados.filter((id) => id !== NADIE && !personas.some((perfil) => perfil.id === id)))
     const delFormulario = proyectoDelFormulario ? proyectosPorId.get(proyectoDelFormulario) : undefined
-    const deOtraOrganizacion = delFormulario && clave !== null && (delFormulario.organizacion_id ?? SIN_ORGANIZACION) !== clave
-    if (deOtraOrganizacion || (clave === null && proyectoId === proyectoFiltrado)) setProyectoId(null)
+    const deOtraOrganizacion = delFormulario && nuevas.length > 0 && !nuevas.includes(delFormulario.organizacion_id ?? SIN_ORGANIZACION)
+    const lePusoElFiltro = proyectoId !== null && proyectosFiltrados.includes(proyectoId) && !proyectos.includes(proyectoId)
+    if (deOtraOrganizacion || lePusoElFiltro) setProyectoId(proyectos.length === 1 ? proyectos[0] : null)
   }
 
   function filtrarPorProyecto(id: string | null) {
-    setFiltroProyecto(id)
-    if (id !== null) setProyectoId(id)
-    else if (proyectoId === proyectoFiltrado) setProyectoId(null)
+    const nuevos = id === null ? [] : alternar(proyectosFiltrados, id)
+    setFiltroProyectos(nuevos)
+    if (nuevos.length === 1) setProyectoId(nuevos[0])
+    else if (proyectoId !== null && proyectosFiltrados.includes(proyectoId)) setProyectoId(null)
   }
 
   const abrirPendiente = useCallback((id: string) => setAbierto(id), [])
@@ -1470,7 +1582,7 @@ export function Tablero({
             : t
         )
       )
-      if (filtroPerfil === perfil.id) setFiltroPerfil(null)
+      setFiltroPerfiles((actuales) => actuales.filter((id) => id !== perfil.id))
       if (responsable === perfil.id) setResponsable(NADIE)
       setRevisoresNuevos((actuales) => actuales.filter((id) => id !== perfil.id))
       return null
@@ -1850,20 +1962,41 @@ export function Tablero({
         <AnunciosFijados anuncios={anunciosFijados} areasPorId={areasPorId} onAbrir={() => setVentana("anuncios")} />
 
         {(perfiles.length > 0 || hayCatalogo || etiquetas.length > 0) && (
-          <div className="flex flex-col gap-2.5">
+          // Comprimidos, los filtros quedan en una línea con lo elegido: «Desarrollo › Mayugo › Junior, Kenny».
+          <Collapsible open={!compacto} onOpenChange={(abierto) => setCompacto(!abierto)} className="flex flex-col gap-2.5">
+            {compacto && (
+              <div className="flex min-w-0">
+                <CollapsibleTrigger asChild>
+                  <Filtro activo={filtrando || areasFiltradas.length > 0} aria-pressed={undefined} aria-label="Mostrar los filtros" className="max-w-full">
+                    <Filter />
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      {migas.map((miga, i) => (
+                        <Fragment key={miga.clave}>
+                          {i > 0 && <ChevronRight className="shrink-0 text-muted-foreground" />}
+                          <span className={cn("truncate", miga.elegido ? "text-foreground" : "font-normal text-muted-foreground")}>{miga.texto}</span>
+                        </Fragment>
+                      ))}
+                    </span>
+                    <Contador valor={visibles.length} />
+                    <ChevronDown className="text-muted-foreground" />
+                  </Filtro>
+                </CollapsibleTrigger>
+              </div>
+            )}
+            <CollapsibleContent className="flex flex-col gap-2.5">
             {areas.length > 0 && (
               <div
                 className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]"
                 role="group"
                 aria-label="Ver un área"
               >
-                <Filtro activo={areaFiltrada === null} onClick={() => elegirArea(TODAS_LAS_AREAS)}>
+                <Filtro activo={areasFiltradas.length === 0} onClick={() => elegirArea(null)}>
                   <LayoutGrid /> Todas las áreas <Contador valor={sinArchivar.length} />
                 </Filtro>
                 {areas.map((area) => (
                   <Filtro
                     key={area.id}
-                    activo={areaFiltrada === area.id}
+                    activo={areasFiltradas.includes(area.id)}
                     onClick={() => elegirArea(area.id)}
                     title={misAreas.includes(area) ? "Tu área" : undefined}
                   >
@@ -1872,8 +2005,8 @@ export function Tablero({
                     <Contador valor={porArea.get(area.id) ?? 0} />
                   </Filtro>
                 ))}
-                {((porArea.get(SIN_AREA) ?? 0) > 0 || areaFiltrada === SIN_AREA) && (
-                  <Filtro activo={areaFiltrada === SIN_AREA} onClick={() => elegirArea(SIN_AREA)}>
+                {((porArea.get(SIN_AREA) ?? 0) > 0 || areasFiltradas.includes(SIN_AREA)) && (
+                  <Filtro activo={areasFiltradas.includes(SIN_AREA)} onClick={() => elegirArea(SIN_AREA)}>
                     <CircleDashed className="text-muted-foreground" /> Sin área <Contador valor={porArea.get(SIN_AREA) ?? 0} />
                   </Filtro>
                 )}
@@ -1887,37 +2020,13 @@ export function Tablero({
                 >
                   <Settings2 />
                 </Button>
+                {botonComprimir}
               </div>
             )}
             {hayCatalogo && (
-              <Collapsible open={!compacto} onOpenChange={(abierto) => setCompacto(!abierto)} className="flex flex-col gap-2.5">
-                {compacto && (
-                  <div className="flex">
-                    <CollapsibleTrigger asChild>
-                      <Filtro activo={organizacionFiltrada !== null} aria-pressed={undefined} aria-label="Mostrar organizaciones y proyectos">
-                        {organizacionDelFiltro ? (
-                          <span className="size-2.5 rounded-full" style={{ backgroundColor: organizacionDelFiltro.color }} />
-                        ) : organizacionFiltrada === SIN_ORGANIZACION ? (
-                          <CircleDashed className="text-muted-foreground" />
-                        ) : (
-                          <Building2 />
-                        )}
-                        {organizacionDelFiltro?.nombre ?? (organizacionFiltrada === SIN_ORGANIZACION ? "Sin organización" : "Todas las organizaciones")}
-                        {proyectoFiltrado && (
-                          <>
-                            <ChevronRight className="text-muted-foreground" />
-                            <Folder className="text-muted-foreground" /> {proyectosPorId.get(proyectoFiltrado)?.nombre}
-                          </>
-                        )}
-                        <Contador valor={enAlcance.length} />
-                        <ChevronDown className="text-muted-foreground" />
-                      </Filtro>
-                    </CollapsibleTrigger>
-                  </div>
-                )}
-                <CollapsibleContent className="flex flex-col gap-2.5">
+              <>
                   <div className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]" role="group" aria-label="Filtrar por organización">
-                    <Filtro activo={organizacionFiltrada === null} onClick={() => filtrarPorOrganizacion(null)}>
+                    <Filtro activo={organizacionesFiltradas.length === 0} onClick={() => filtrarPorOrganizacion(null)}>
                       <Building2 /> Todas
                     </Filtro>
                     {grupos.map(({ organizacion, proyectos }) => {
@@ -1928,8 +2037,8 @@ export function Tablero({
                       return (
                         <Filtro
                           key={clave}
-                          activo={organizacionFiltrada === clave}
-                          onClick={() => filtrarPorOrganizacion(organizacionFiltrada === clave ? null : clave)}
+                          activo={organizacionesFiltradas.includes(clave)}
+                          onClick={() => filtrarPorOrganizacion(clave)}
                         >
                           {organizacion ? (
                             <span className="size-2.5 rounded-full" style={{ backgroundColor: organizacion.color }} />
@@ -1942,30 +2051,29 @@ export function Tablero({
                         </Filtro>
                       )
                     })}
-                    <CollapsibleTrigger asChild>
-                      <Button variant="ghost" size="icon" className="size-10 text-muted-foreground" aria-label="Comprimir organizaciones y proyectos" title="Comprimir">
-                        <ChevronsDownUp />
-                      </Button>
-                    </CollapsibleTrigger>
+                    {areas.length === 0 && botonComprimir}
                   </div>
                   {proyectosDelFiltro.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]" role="group" aria-label="Filtrar por proyecto">
-                      <Filtro activo={proyectoFiltrado === null} onClick={() => filtrarPorProyecto(null)}>
+                      <Filtro activo={proyectosFiltrados.length === 0} onClick={() => filtrarPorProyecto(null)}>
                         <FolderOpen /> Todos los proyectos
                       </Filtro>
                       {proyectosDelFiltro.map((proyecto) => (
                         <Filtro
                           key={proyecto.id}
-                          activo={proyectoFiltrado === proyecto.id}
-                          onClick={() => filtrarPorProyecto(proyectoFiltrado === proyecto.id ? null : proyecto.id)}
+                          activo={proyectosFiltrados.includes(proyecto.id)}
+                          onClick={() => filtrarPorProyecto(proyecto.id)}
                         >
-                          <Folder className="text-muted-foreground" /> {proyecto.nombre} <Contador valor={porProyecto.get(proyecto.id) ?? 0} />
+                          <Folder className="text-muted-foreground" />
+                          {organizacionesFiltradas.length > 1 && (
+                            <span className="text-muted-foreground">{organizacionesPorId.get(proyecto.organizacion_id ?? "")?.nombre ?? "Sin organización"} ›</span>
+                          )}
+                          {proyecto.nombre} <Contador valor={porProyecto.get(proyecto.id) ?? 0} />
                         </Filtro>
                       ))}
                     </div>
                   )}
-                </CollapsibleContent>
-              </Collapsible>
+              </>
             )}
             {perfiles.length > 0 && (
               <div
@@ -1973,7 +2081,7 @@ export function Tablero({
                 role="group"
                 aria-label={organizacionDelFiltro ? `Filtrar por persona de ${organizacionDelFiltro.nombre}` : "Filtrar por persona"}
               >
-                <Filtro activo={perfilFiltrado === null} onClick={() => filtrarPorPerfil(null)}>
+                <Filtro activo={perfilesFiltrados.length === 0} onClick={() => filtrarPorPerfil(null)}>
                   <Layers /> Todos
                 </Filtro>
                 {[
@@ -1984,7 +2092,7 @@ export function Tablero({
                       areaDelFiltro.miembros.length === 0 ||
                       areaDelFiltro.miembros.includes(perfil.id) ||
                       asignadosEnAlcance.has(perfil.id) ||
-                      perfil.id === perfilFiltrado
+                      perfilesFiltrados.includes(perfil.id)
                   ),
                   null,
                 ].map((perfil) => {
@@ -1992,8 +2100,8 @@ export function Tablero({
                   return (
                     <Filtro
                       key={clave}
-                      activo={perfilFiltrado === clave}
-                      onClick={() => filtrarPorPerfil(perfilFiltrado === clave ? null : clave)}
+                      activo={perfilesFiltrados.includes(clave)}
+                      onClick={() => filtrarPorPerfil(clave)}
                     >
                       {perfil ? (
                         <span className="size-2.5 rounded-full" style={{ backgroundColor: perfil.color }} />
@@ -2019,8 +2127,8 @@ export function Tablero({
                 )}
               </div>
             )}
-            {(tiposEnUso.length > 0 || etiquetas.length > 0) && (
-              <div className="flex">
+            {(tiposEnUso.length > 0 || etiquetas.length > 0 || urgentesEnAlcance > 0 || soloUrgentes) && (
+              <div className="flex flex-wrap gap-2">
                 <FiltroMarca
                   valor={marcaFiltrada}
                   onCambiar={setFiltroMarca}
@@ -2030,9 +2138,15 @@ export function Tablero({
                   porEtiqueta={porEtiqueta}
                   total={paraMarcas.length}
                 />
+                {urgentesEnAlcance > 0 || soloUrgentes ? (
+                  <Filtro activo={soloUrgentes} onClick={() => setSoloUrgentes(!soloUrgentes)} className={cn(!soloUrgentes && "text-destructive")}>
+                    <Siren /> Urgentes <Contador valor={urgentesEnAlcance} />
+                  </Filtro>
+                ) : null}
               </div>
             )}
-          </div>
+            </CollapsibleContent>
+          </Collapsible>
         )}
 
         {error && (
@@ -2183,7 +2297,14 @@ export function Tablero({
                       visibles={5}
                       className={enLista.length === 0 ? "p-0" : "gap-2.5 p-3"}
                       pie={
-                        columna.id === "hecho" && (
+                        columna.id === "pendiente" ? (
+                          <ChecklistsDeManana
+                            checklists={checklistsDeManana.filter((lista) => coincide(lista.titulo, busqueda))}
+                            perfiles={perfilesPorId}
+                            dia={diaCortoDeChecklist(manana.fecha)}
+                            onAbrir={() => setVentana("checklists")}
+                          />
+                        ) : columna.id === "hecho" && (
                           <ArchivadosAlPie
                             total={archivadosEnBusqueda.length}
                             mostrados={archivadosAbajo}
@@ -2206,6 +2327,7 @@ export function Tablero({
                         const colorBorde = tipoDe(tarjeta.tipo)?.color ?? susEtiquetas[0]?.color
                         const aviso = sinLeer.get(tarjeta.id)
                         const rebotada = tarjeta.rebotado_en !== null
+                        const urgente = tarjeta.urgente_en !== null && tarjeta.estado !== "hecho"
                         const porRevisar = usuario?.perfil_id ? tarjeta.revisiones.find((r) => r.revisor_id === usuario.perfil_id) : undefined
                         return (
                           <Fragment key={tarjeta.id}>
@@ -2218,8 +2340,10 @@ export function Tablero({
                               cardStyle={colorBorde ? ({ "--borde": colorBorde } as CSSProperties) : undefined}
                               className={cn(
                                 "rounded-none transition-shadow",
-                                // Rebotada: el borde de atención en vez del de su tipo.
-                                rebotada
+                                // Urgente o rebotada: el borde de atención en vez del de su tipo.
+                                urgente
+                                  ? "bg-destructive/5 ring-2 ring-destructive hover:ring-destructive"
+                                  : rebotada
                                   ? "ring-2 ring-destructive/70 hover:ring-destructive"
                                   : colorBorde
                                     ? "ring-(--borde)/70 hover:ring-2 hover:ring-(--borde)"
@@ -2364,6 +2488,7 @@ export function Tablero({
                                       {organizacion && !organizacion.compartida && <Lock aria-label="Privado" />}
                                     </Badge>
                                   )}
+                                  <MarcasDeTarjeta pendiente={tarjeta} />
                                   {tarjeta.casillas.length > 0 && (
                                     <CasillasDeTarjeta casillas={tarjeta.casillas} incumplido={Boolean(tarjeta.incumplido_en)} />
                                   )}
