@@ -696,8 +696,30 @@ export function Tablero({
 
   // Se elige organización, luego proyecto y luego persona: las personas son los involucrados de esa organización.
   const personasDelFiltro = involucrados(perfiles, organizacionDelFiltro)
+  // Una persona sigue elegida en un área si está en ella o tiene algo de esa área a su cargo; si no, se ven todos.
+  const estaEnArea = useCallback(
+    (perfilId: string, areaId: string | null) => {
+      const area = areaId && areaId !== SIN_AREA ? areasPorId.get(areaId) : undefined
+      if (!area || area.miembros.length === 0 || area.miembros.includes(perfilId)) return true
+      return tarjetas.some((tarjeta) => tarjeta.perfil_id === perfilId && tarjeta.area_id === area.id)
+    },
+    [areasPorId, tarjetas]
+  )
   const perfilFiltrado =
-    filtroPerfil === null || filtroPerfil === NADIE || personasDelFiltro.some((perfil) => perfil.id === filtroPerfil) ? filtroPerfil : null
+    filtroPerfil === null ||
+    filtroPerfil === NADIE ||
+    (personasDelFiltro.some((perfil) => perfil.id === filtroPerfil) && estaEnArea(filtroPerfil, areaFiltrada))
+      ? filtroPerfil
+      : null
+  // Al cambiar de área, quien estaba elegido y no es de la nueva deja de estarlo: se ven todos los de esa área.
+  function elegirArea(area: string) {
+    setFiltroArea(area)
+    if (filtroPerfil && filtroPerfil !== NADIE && !estaEnArea(filtroPerfil, area === TODAS_LAS_AREAS ? null : area)) {
+      setFiltroPerfil(null)
+      // Y del formulario, si fue el filtro el que lo puso ahí.
+      if (responsable === filtroPerfil) setResponsable(NADIE)
+    }
+  }
 
   // Un tipo o una etiqueta que ya no existe deja de filtrar.
   const marcaFiltrada =
@@ -1835,14 +1857,14 @@ export function Tablero({
                 role="group"
                 aria-label="Ver un área"
               >
-                <Filtro activo={areaFiltrada === null} onClick={() => setFiltroArea(TODAS_LAS_AREAS)}>
+                <Filtro activo={areaFiltrada === null} onClick={() => elegirArea(TODAS_LAS_AREAS)}>
                   <LayoutGrid /> Todas las áreas <Contador valor={sinArchivar.length} />
                 </Filtro>
                 {areas.map((area) => (
                   <Filtro
                     key={area.id}
                     activo={areaFiltrada === area.id}
-                    onClick={() => setFiltroArea(area.id)}
+                    onClick={() => elegirArea(area.id)}
                     title={misAreas.includes(area) ? "Tu área" : undefined}
                   >
                     <span className="size-2.5 rounded-full" style={{ backgroundColor: area.color }} />
@@ -1851,7 +1873,7 @@ export function Tablero({
                   </Filtro>
                 ))}
                 {((porArea.get(SIN_AREA) ?? 0) > 0 || areaFiltrada === SIN_AREA) && (
-                  <Filtro activo={areaFiltrada === SIN_AREA} onClick={() => setFiltroArea(SIN_AREA)}>
+                  <Filtro activo={areaFiltrada === SIN_AREA} onClick={() => elegirArea(SIN_AREA)}>
                     <CircleDashed className="text-muted-foreground" /> Sin área <Contador valor={porArea.get(SIN_AREA) ?? 0} />
                   </Filtro>
                 )}

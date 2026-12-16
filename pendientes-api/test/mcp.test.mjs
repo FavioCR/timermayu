@@ -51,7 +51,7 @@ async function startServer(t, opciones = {}) {
     const texto = result.content[0].text;
     return { error: result.isError, datos: result.isError ? texto : JSON.parse(texto), contenido: result.content };
   };
-  return { base, dataDir, api, conContrasena, mcp, herramienta };
+  return { base, dataDir, api, conContrasena, mcp, herramienta, server };
 }
 
 test('la descripción va y vuelve entre Markdown y el documento del editor', () => {
@@ -832,7 +832,7 @@ test('con el MCP se programan checklists diarios y se marcan sus casillas', asyn
   const programado = (await herramienta(diego.auth, 'programar_checklist', {
     titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar vitrinas', 'Encender luces'], responsable: 'Junior',
   })).datos;
-  assert.deepEqual([programado.programado.responsable, programado.programado.dias.length], ['Junior', 7]);
+  assert.deepEqual([programado.programado.responsable, programado.programado.dias, programado.programado.programado_por], ['Junior', 'todos', 'Diego']);
   const numero = programado.pendiente_de_hoy.numero;
 
   // El de hoy: con sus casillas, en el área de Junior y con la etiqueta schedule.
@@ -860,4 +860,56 @@ test('con el MCP se programan checklists diarios y se marcan sus casillas', asyn
   assert.deepEqual(laborables.programado.dias, ['lunes', 'martes', 'miercoles', 'jueves', 'viernes']);
   const fin = (await herramienta(diego.auth, 'programar_checklist', { titulo: 'Inventario', casillas: ['Contar'], dias: ['sáb', 'Domingo'] })).datos;
   assert.deepEqual(fin.programado.dias, ['sabado', 'domingo']);
+});
+
+test('con el MCP se editan las casillas, se cambia o pausa un checklist y la bandeja trae los de hoy y los incumplidos', async (t) => {
+  const { server, api, conContrasena, herramienta } = await startServer(t, { zonaEquipo: 'UTC' });
+  const diego = await conContrasena('Diego');
+  const junior = await conContrasena('Junior');
+
+  // Casillas en un pendiente cualquiera: agregar, cambiar y quitar (por número o por texto).
+  const creado = (await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Preparar la feria', responsable: 'yo' })).datos.creado;
+  let editado = (await herramienta(diego.auth, 'editar_casillas', { pendiente: `#${creado.numero}`, agregar: ['Stand', 'Folletos', 'Banner'] })).datos.pendiente;
+  assert.deepEqual(editado.casillas.map((c) => c.texto), ['Stand', 'Folletos', 'Banner']);
+  editado = (await herramienta(diego.auth, 'editar_casillas', {
+    pendiente: `#${creado.numero}`, cambiar: [{ casilla: '1', texto: 'Armar el stand' }], quitar: ['folletos'], agregar: ['Llevar agua'],
+  })).datos.pendiente;
+  assert.deepEqual(editado.casillas.map((c) => c.texto), ['Armar el stand', 'Banner', 'Llevar agua']);
+  const nada = await herramienta(diego.auth, 'editar_casillas', { pendiente: `#${creado.numero}` });
+  assert.match(nada.datos, /Indica qué casillas agregar, quitar o cambiar/);
+  const ambigua = await herramienta(diego.auth, 'editar_casillas', { pendiente: `#${creado.numero}`, quitar: ['a'] });
+  assert.match(ambigua.datos, /Hay varias casillas que dicen "a": indica su número/);
+  assert.match((await herramienta(diego.auth, 'editar_casillas', { pendiente: `#${creado.numero}`, quitar: ['9'] })).datos, /no tiene la casilla 9/);
+  // Las casillas de un pendiente suelto no lo meten en los checklists de la bandeja.
+  assert.equal((await herramienta(diego.auth, 'mi_bandeja')).datos.checklists_de_hoy, undefined);
+
+  // El checklist de hoy sale aparte en la bandeja de Junior (y no en mis_pendientes).
+  const { pendiente_de_hoy: deHoy } = (await herramienta(diego.auth, 'programar_checklist', {
+    titulo: 'Apertura de tienda', casillas: ['Abrir caja', 'Limpiar'], responsable: 'Junior',
+  })).datos;
+  let bandeja = (await herramienta(junior.auth, 'mi_bandeja')).datos;
+  assert.deepEqual(bandeja.checklists_de_hoy.map((c) => [c.numero, c.marcadas, c.faltan, c.responsable]), [[deHoy.numero, '0/2', ['Abrir caja', 'Limpiar'], 'Junior']]);
+  assert.equal(bandeja.mis_pendientes.some((p) => p.numero === deHoy.numero), false);
+
+  // Cambiarlo: por parte del título; vale para los próximos.
+  const cambiado = (await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'apertura', casillas: ['Abrir caja', 'Limpiar', 'Encender luces'], dias: ['laborables'] })).datos;
+  assert.deepEqual([cambiado.actualizado.casillas.length, cambiado.actualizado.dias], [3, ['lunes', 'martes', 'miercoles', 'jueves', 'viernes']]);
+  assert.equal(cambiado.pendiente_de_hoy, undefined);
+  assert.match((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'cierre', activo: false })).datos, /No hay un checklist "cierre". Checklists: Apertura de tienda/);
+  assert.match((await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'apertura' })).datos, /Indica qué cambiar/);
+
+  // Al día siguiente lo de hoy queda incumplido: sale en la bandeja de Junior y en la de Diego, que lo programó.
+  await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura de tienda', dias: ['todos'] });
+  server.revisarChecklists(Date.now() + 24 * 60 * 60_000);
+  for (const quien of [junior, diego]) {
+    bandeja = (await herramienta(quien.auth, 'mi_bandeja')).datos;
+    assert.deepEqual(bandeja.checklists_incumplidos.map((c) => [c.numero, c.faltan.length]), [[deHoy.numero, 2]]);
+  }
+  assert.equal(bandeja.checklists_de_hoy, undefined);
+
+  // Pausado no crea pendientes.
+  const pausado = (await herramienta(diego.auth, 'actualizar_checklist', { checklist: 'Apertura de tienda', activo: false })).datos.actualizado;
+  assert.equal(pausado.activo, false);
+  assert.deepEqual(server.revisarChecklists(Date.now() + 2 * 24 * 60 * 60_000).creados, []);
+  assert.equal((await api('GET', '/checklists')).datos.checklists[0].activo, false);
 });

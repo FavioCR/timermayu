@@ -39,8 +39,9 @@ publicar_anuncio publica uno y le avisa a todos sus destinatarios: solo cuando e
 Checklists diarios: rutinas (abrir la tienda, revisar las redes…) que cada día que les toca crean un pendiente para su
 responsable, con sus casillas y la etiqueta schedule. Marcar casillas (marcar_casilla) lo pasa a Haciendo y, al marcar todas,
 a Hecho. Si termina el día con casillas sin marcar, queda incumplido y se le avisa a quien hizo el checklist. Cualquier
-pendiente puede tener casillas. ver_checklists muestra los programados y cómo les fue; programar_checklist crea uno nuevo
-(solo cuando el usuario lo pida).
+pendiente puede tener casillas (editar_casillas las agrega, quita o cambia). mi_bandeja trae los checklists de hoy y los
+incumplidos. ver_checklists muestra los programados y cómo les fue; programar_checklist crea uno y actualizar_checklist lo
+cambia o lo pausa (solo cuando el usuario lo pida).
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -297,7 +298,8 @@ export const HERRAMIENTAS = [
   {
     name: 'mi_bandeja',
     title: 'Mi bandeja',
-    description: 'Lo que le toca a la persona conectada: sus pendientes sin terminar, lo que le pidieron revisar y sus avisos sin leer.',
+    description: 'Lo que le toca a la persona conectada: sus checklists de hoy sin terminar, los checklists incumplidos de la última '
+      + 'semana (los suyos y los que programó), sus pendientes sin terminar, lo que le pidieron revisar y sus avisos sin leer.',
     inputSchema: { type: 'object', properties: {} },
     annotations: LECTURA,
   },
@@ -623,6 +625,30 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'editar_casillas',
+    title: 'Editar las casillas de un pendiente',
+    description: 'Agrega, quita o cambia el texto de las casillas (el checklist) de cualquier pendiente. Para marcarlas, marcar_casilla.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        agregar: { type: 'array', items: { type: 'string' }, description: 'Casillas nuevas, al final, en este orden.' },
+        quitar: { type: 'array', items: { type: 'string' }, description: 'Casillas a quitar: su número (1, 2…) o su texto.' },
+        cambiar: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { casilla: { type: 'string', description: 'Su número o su texto.' }, texto: { type: 'string', description: 'El texto nuevo.' } },
+            required: ['casilla', 'texto'],
+          },
+          description: 'Casillas a las que se les cambia el texto.',
+        },
+      },
+      required: ['pendiente'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'ver_checklists',
     title: 'Ver los checklists diarios',
     description: 'Los checklists diarios programados: para quién son, qué días tocan, sus casillas y cómo les fue los últimos días '
@@ -647,13 +673,35 @@ export const HERRAMIENTAS = [
         dias: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Qué días de la semana (lunes … domingo). Sin días: todos. También vale ["laborables"] (lunes a viernes).',
+          description: 'Qué días de la semana (lunes … domingo). Sin días: todos. También vale ["laborables"] o ["fines de semana"].',
         },
         area: { type: 'string', description: 'El área (si no se dice, la del responsable).' },
         proyecto: { type: 'string', description: 'El proyecto, si va en uno.' },
         revisores: { type: 'array', items: { type: 'string' }, description: 'A quiénes pedirles revisión cuando cada día llegue a Hecho.' },
       },
       required: ['titulo', 'casillas'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'actualizar_checklist',
+    title: 'Cambiar o pausar un checklist diario',
+    description: 'Cambia un checklist diario programado (sus casillas, responsable, días, área, proyecto o revisores) o lo pausa '
+      + '(activo: false) y lo reanuda. Vale desde el próximo pendiente que cree. Solo cuando el usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        checklist: { type: 'string', description: 'Cuál: su título (o parte de él) o su id, como sale en ver_checklists.' },
+        titulo: { type: 'string', description: 'El título nuevo.' },
+        casillas: { type: 'array', items: { type: 'string' }, description: 'La lista completa de casillas, ya cambiada.' },
+        responsable: { type: 'string', description: 'Quién lo hace ahora (nombre, "yo" o "nadie").' },
+        dias: { type: 'array', items: { type: 'string' }, description: 'Qué días (lunes … domingo, "laborables", "fines de semana" o "todos").' },
+        area: { type: 'string', description: 'El área ("ninguna": la del responsable).' },
+        proyecto: { type: 'string', description: 'El proyecto ("ninguno" para quitarlo).' },
+        revisores: { type: 'array', items: { type: 'string' }, description: 'La lista completa de revisores.' },
+        activo: { type: 'boolean', description: 'false para pausarlo (no crea pendientes); true para reanudarlo.' },
+      },
+      required: ['checklist'],
     },
     annotations: ESCRITURA,
   },
@@ -859,6 +907,89 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     return { cat, cambios };
   }
 
+  // Una casilla de un pendiente, por su número en la lista (1, 2…) o por su texto (exacto o, si no se repite, una parte).
+  function casillaDe(pendiente, valor) {
+    const texto = String(valor ?? '').trim();
+    const lista = pendiente.casillas.map((c, i) => `${i + 1}. ${c.texto}`).join('; ');
+    const numero = texto.match(/^#?(\d+)$/)?.[1];
+    if (numero) {
+      const casilla = pendiente.casillas[Number(numero) - 1];
+      if (!casilla) throw new ErrorDeHerramienta(`#${pendiente.numero} no tiene la casilla ${numero}. Las suyas: ${lista || 'ninguna'}.`);
+      return casilla;
+    }
+    const exactas = pendiente.casillas.filter((c) => normal(c.texto) === normal(texto));
+    if (exactas.length === 1) return exactas[0];
+    const parecidas = texto ? pendiente.casillas.filter((c) => normal(c.texto).includes(normal(texto))) : [];
+    if (exactas.length === 0 && parecidas.length === 1) return parecidas[0];
+    if (exactas.length > 1 || parecidas.length > 1) {
+      throw new ErrorDeHerramienta(`Hay varias casillas que dicen "${texto}": indica su número. Las de #${pendiente.numero}: ${lista}.`);
+    }
+    throw new ErrorDeHerramienta(`No encontré esa casilla. Las de #${pendiente.numero}: ${lista || 'ninguna'}.`);
+  }
+
+  // Los días de un checklist como los pide el API (1 = lunes … 7 = domingo). Sin días: todos.
+  function diasDe(valor) {
+    const pedidos = (Array.isArray(valor) ? valor : valor ? [valor] : []).map(normal);
+    if (pedidos.length === 0 || pedidos.some((d) => ['todos', 'todos los dias', 'diario'].includes(d))) return [1, 2, 3, 4, 5, 6, 7];
+    if (pedidos.some((d) => ['laborables', 'lunes a viernes', 'dias de semana'].includes(d))) return [1, 2, 3, 4, 5];
+    if (pedidos.some((d) => ['fines de semana', 'fin de semana'].includes(d))) return [6, 7];
+    return [...new Set(pedidos.map((d) => {
+      const indice = DIAS_SEMANA.findIndex((nombre) => nombre === d || (d.length >= 2 && nombre.startsWith(d)));
+      if (indice < 0) throw new ErrorDeHerramienta(`No entiendo el día "${d}". Usa lunes, martes, miércoles, jueves, viernes, sábado o domingo.`);
+      return indice + 1;
+    }))].sort();
+  }
+
+  // Un checklist programado, por su id o su título (o, si no se repite, parte de él).
+  async function checklistDe(valor) {
+    const { checklists } = await api('GET', '/checklists');
+    const texto = String(valor ?? '').trim();
+    const exacto = checklists.filter((c) => c.id === texto || normal(c.titulo) === normal(texto));
+    const parecidos = texto ? checklists.filter((c) => normal(c.titulo).includes(normal(texto))) : [];
+    const opciones = exacto.length ? exacto : parecidos;
+    if (opciones.length === 1) return opciones[0];
+    const titulos = checklists.map((c) => c.titulo).join('; ') || 'ninguno';
+    if (opciones.length > 1) throw new ErrorDeHerramienta(`Hay varios checklists que dicen "${texto}": ${opciones.map((c) => c.titulo).join('; ')}. Indica el título completo.`);
+    throw new ErrorDeHerramienta(`No hay un checklist "${texto}". Checklists: ${titulos}.`);
+  }
+
+  // Un checklist con nombres en vez de ids y cómo le fue en sus últimos días.
+  function checklistResumen(cat, c) {
+    return {
+      id: c.id,
+      titulo: c.titulo,
+      responsable: nombreDe(cat, c.perfil_id),
+      dias: c.dias.length === 7 ? 'todos' : c.dias.map((d) => DIAS_SEMANA[d - 1]),
+      activo: c.activo,
+      casillas: c.casillas,
+      ...(c.area_id && { area: nombreDeArea(cat, c.area_id) }),
+      ...(c.proyecto_id && { proyecto: proyectoEtiqueta(cat, c.proyecto_id) }),
+      ...(c.revisores.length > 0 && { revisores: c.revisores.map((id) => nombreDe(cat, id)) }),
+      programado_por: nombreDe(cat, c.creado_por),
+      ultimos_dias: c.historial.map((d) => ({
+        fecha: d.fecha, numero: d.numero, estado: d.estado, casillas: `${d.hechas}/${d.total}`, ...(d.incumplido_en && { incumplido: true }),
+      })),
+    };
+  }
+
+  // Lo de un checklist que se puede poner al programarlo o cambiarlo, ya como lo pide el API.
+  async function cambiosDeChecklist(args) {
+    const cat = await catalogo();
+    const cuerpo = {};
+    if (args.titulo !== undefined) cuerpo.titulo = args.titulo;
+    if (args.casillas !== undefined) {
+      cuerpo.casillas = (Array.isArray(args.casillas) ? args.casillas : []).map((c) => String(c).trim()).filter(Boolean);
+      if (cuerpo.casillas.length === 0) throw new ErrorDeHerramienta('Indica al menos una casilla.');
+    }
+    if (args.dias !== undefined) cuerpo.dias = diasDe(args.dias);
+    if (args.responsable !== undefined) cuerpo.perfil_id = perfilDe(cat, args.responsable);
+    if (args.area !== undefined) cuerpo.area_id = areaDe(cat, args.area);
+    if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto);
+    if (args.revisores !== undefined) cuerpo.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
+    if (args.activo !== undefined) cuerpo.activo = Boolean(args.activo);
+    return { cat, cuerpo };
+  }
+
   return {
     async ver_contexto() {
       const [{ usuario }, cat, delegaciones, { memoria }] = await Promise.all([
@@ -933,20 +1064,28 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const id = await idDePendiente(args.pendiente);
       const [{ pendiente }, cat] = await Promise.all([api('GET', `/${id}`), catalogo()]);
       if (!pendiente.casillas.length) throw new ErrorDeHerramienta(`#${pendiente.numero} no tiene casillas.`);
-      const valor = String(args.casilla ?? '').trim();
-      const numero = valor.match(/^#?(\d+)$/)?.[1];
-      const opciones = numero
-        ? [pendiente.casillas[Number(numero) - 1]].filter(Boolean)
-        : pendiente.casillas.filter((c) => normal(c.texto) === normal(valor)).concat(pendiente.casillas.filter((c) => normal(c.texto).includes(normal(valor))));
-      const elegidas = [...new Set(opciones)];
-      const lista = pendiente.casillas.map((c, i) => `${i + 1}. ${c.texto}`).join('; ');
-      if (!valor || elegidas.length === 0) throw new ErrorDeHerramienta(`No encontré esa casilla. Las de #${pendiente.numero}: ${lista}.`);
-      const exactas = elegidas.filter((c) => normal(c.texto) === normal(valor));
-      if (!numero && exactas.length !== 1 && elegidas.length > 1) {
-        throw new ErrorDeHerramienta(`Hay varias casillas que dicen "${valor}": indica su número. Las de #${pendiente.numero}: ${lista}.`);
-      }
-      const casilla = numero ? elegidas[0] : exactas[0] ?? elegidas[0];
+      const casilla = casillaDe(pendiente, args.casilla);
       const { pendiente: despues } = await api('PATCH', `/casillas/${casilla.id}`, { hecha: args.hecha !== false });
+      return { pendiente: resumen(cat, despues) };
+    },
+
+    // Primero se ubican todas (en la lista como estaba), después se cambian, se quitan y al final se agregan.
+    async editar_casillas(args) {
+      const id = await idDePendiente(args.pendiente);
+      const [{ pendiente }, cat] = await Promise.all([api('GET', `/${id}`), catalogo()]);
+      const agregar = (Array.isArray(args.agregar) ? args.agregar : []).map((t) => String(t).trim()).filter(Boolean);
+      const quitar = (Array.isArray(args.quitar) ? args.quitar : []).map((valor) => casillaDe(pendiente, valor));
+      const cambiar = (Array.isArray(args.cambiar) ? args.cambiar : []).map(({ casilla, texto }) => {
+        const nuevo = String(texto ?? '').trim();
+        if (!nuevo) throw new ErrorDeHerramienta('En cambiar, cada casilla lleva su texto nuevo.');
+        return { casilla: casillaDe(pendiente, casilla), texto: nuevo };
+      });
+      if (!agregar.length && !quitar.length && !cambiar.length) throw new ErrorDeHerramienta('Indica qué casillas agregar, quitar o cambiar.');
+      if (cambiar.some(({ casilla }) => quitar.includes(casilla))) throw new ErrorDeHerramienta('Una misma casilla no se puede cambiar y quitar a la vez.');
+      let despues = pendiente;
+      for (const { casilla, texto } of cambiar) ({ pendiente: despues } = await api('PATCH', `/casillas/${casilla.id}`, { texto }));
+      for (const casilla of new Set(quitar)) ({ pendiente: despues } = await api('DELETE', `/casillas/${casilla.id}`));
+      for (const texto of agregar) ({ pendiente: despues } = await api('POST', `/${id}/casillas`, { texto }));
       return { pendiente: resumen(cat, despues) };
     },
 
@@ -955,52 +1094,35 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const de = args.responsable === undefined || args.responsable === null ? undefined : perfilDe(cat, args.responsable);
       const lista = checklists.filter((c) => de === undefined || c.perfil_id === de);
       return {
-        checklists: lista.map((c) => ({
-          id: c.id,
-          titulo: c.titulo,
-          responsable: nombreDe(cat, c.perfil_id),
-          dias: c.dias.length === 7 ? 'todos' : c.dias.map((d) => DIAS_SEMANA[d - 1]),
-          activo: c.activo,
-          casillas: c.casillas,
-          ...(c.area_id && { area: nombreDeArea(cat, c.area_id) }),
-          ...(c.proyecto_id && { proyecto: proyectoEtiqueta(cat, c.proyecto_id) }),
-          ...(c.revisores.length > 0 && { revisores: c.revisores.map((id) => nombreDe(cat, id)) }),
-          programado_por: nombreDe(cat, c.creado_por),
-          ultimos_dias: c.historial.map((d) => ({
-            fecha: d.fecha, numero: d.numero, estado: d.estado, casillas: `${d.hechas}/${d.total}`, ...(d.incumplido_en && { incumplido: true }),
-          })),
-        })),
+        checklists: lista.map((c) => checklistResumen(cat, c)),
         ...(lista.length === 0 && { nota: 'No hay checklists diarios programados.' }),
         tablero: urlTablero,
       };
     },
 
     async programar_checklist(args) {
-      const cat = await catalogo();
-      const casillas = (Array.isArray(args.casillas) ? args.casillas : []).map((c) => String(c).trim()).filter(Boolean);
-      if (casillas.length === 0) throw new ErrorDeHerramienta('Indica al menos una casilla.');
-      let dias;
-      const pedidos = (Array.isArray(args.dias) ? args.dias : args.dias ? [args.dias] : []).map(normal);
-      if (pedidos.length === 0 || pedidos.some((d) => ['todos', 'todos los dias', 'diario'].includes(d))) dias = [1, 2, 3, 4, 5, 6, 7];
-      else if (pedidos.some((d) => ['laborables', 'lunes a viernes', 'dias de semana'].includes(d))) dias = [1, 2, 3, 4, 5];
-      else {
-        dias = pedidos.map((d) => {
-          const indice = DIAS_SEMANA.findIndex((nombre) => nombre === d || (d.length >= 2 && nombre.startsWith(d)));
-          if (indice < 0) throw new ErrorDeHerramienta(`No entiendo el día "${d}". Usa lunes, martes, miércoles, jueves, viernes, sábado o domingo.`);
-          return indice + 1;
-        });
-      }
-      const cuerpo = { titulo: args.titulo, casillas, dias };
-      if (args.responsable !== undefined) cuerpo.perfil_id = perfilDe(cat, args.responsable);
-      if (args.area !== undefined) cuerpo.area_id = areaDe(cat, args.area);
-      if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto);
-      if (args.revisores !== undefined) cuerpo.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
+      if (args.casillas === undefined) throw new ErrorDeHerramienta('Indica al menos una casilla.');
+      const { cat, cuerpo } = await cambiosDeChecklist({ ...args, dias: args.dias ?? [] });
       const { checklist } = await api('POST', '/checklists', cuerpo);
       const deHoy = checklist.historial[0];
       return {
-        programado: { id: checklist.id, titulo: checklist.titulo, responsable: nombreDe(cat, checklist.perfil_id), dias: dias.map((d) => DIAS_SEMANA[d - 1]), casillas },
+        programado: checklistResumen(cat, checklist),
         ...(deHoy && { pendiente_de_hoy: { numero: deHoy.numero, enlace: enlace(deHoy.pendiente_id) } }),
-        nota: 'Se puede cambiar, pausar o borrar en el tablero, en Checklists.',
+        nota: 'Se cambia o se pausa con actualizar_checklist; borrarlo, en el tablero (Checklists).',
+      };
+    },
+
+    async actualizar_checklist(args) {
+      const actual = await checklistDe(args.checklist);
+      const { cat, cuerpo } = await cambiosDeChecklist(args);
+      if (Object.keys(cuerpo).length === 0) throw new ErrorDeHerramienta('Indica qué cambiar (titulo, casillas, responsable, dias, area, proyecto, revisores o activo).');
+      const { checklist } = await api('PATCH', `/checklists/${actual.id}`, cuerpo);
+      const deHoy = checklist.historial[0];
+      const nuevoHoy = deHoy && !actual.historial.some((d) => d.pendiente_id === deHoy.pendiente_id);
+      return {
+        actualizado: checklistResumen(cat, checklist),
+        ...(nuevoHoy && { pendiente_de_hoy: { numero: deHoy.numero, enlace: enlace(deHoy.pendiente_id) } }),
+        nota: 'Vale desde el próximo pendiente que cree: los que ya están no cambian (sus casillas se editan con editar_casillas).',
       };
     },
 
@@ -1034,9 +1156,27 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ]);
       const anunciosSinLeer = anuncios.filter((a) => a.para_mi && !a.leido);
       const mias = observaciones.filter((o) => o.pendiente?.perfil_id === quien.id || o.perfil_id === quien.id);
+      // Los checklists: los de hoy sin terminar van aparte; los incumplidos de la última semana, los suyos y los que programó.
+      const fechas = pendientes.filter((p) => p.fecha).map((p) => p.fecha).sort();
+      const haceUnaSemana = fechas.length ? new Date(Date.parse(`${fechas.at(-1)}T00:00:00Z`) - 7 * 24 * 60 * 60_000).toISOString().slice(0, 10) : '';
+      const deHoy = pendientes.filter((p) => p.fecha && !p.incumplido_en && p.perfil_id === quien.id && p.casillas.some((c) => !c.hecho_en));
+      const incumplidos = pendientes.filter((p) => p.incumplido_en && p.fecha >= haceUnaSemana
+        && (p.perfil_id === quien.id || p.creado_por === quien.id));
+      const checklistResumido = (p) => ({
+        numero: p.numero,
+        titulo: p.texto,
+        fecha: p.fecha,
+        responsable: nombreDe(cat, p.perfil_id),
+        estado: p.estado,
+        marcadas: `${p.casillas.filter((c) => c.hecho_en).length}/${p.casillas.length}`,
+        faltan: p.casillas.filter((c) => !c.hecho_en).map((c) => c.texto),
+        enlace: enlace(p.id),
+      });
       return {
         ...(quien.id !== yo && { bandeja_de: nombreDe(cat, quien.id) }),
-        mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho').map((p) => resumen(cat, p)),
+        ...(deHoy.length > 0 && { checklists_de_hoy: deHoy.map(checklistResumido) }),
+        ...(incumplidos.length > 0 && { checklists_incumplidos: incumplidos.map(checklistResumido) }),
+        mis_pendientes: pendientes.filter((p) => p.perfil_id === quien.id && p.estado !== 'hecho' && !p.fecha).map((p) => resumen(cat, p)),
         me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === quien.id)).map((p) => resumen(cat, p)),
         ...(mias.length > 0 && { observaciones_abiertas: mias.map((o) => observacionResumen(cat, o)) }),
         ...(anunciosSinLeer.length > 0 && { anuncios_sin_leer: anunciosSinLeer.map((a) => anuncioResumen(cat, a)) }),
