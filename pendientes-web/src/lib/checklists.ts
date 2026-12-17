@@ -14,11 +14,12 @@ export const DIAS_SEMANA = [
   { dia: 7, corto: "D", nombre: "domingo" },
 ]
 
-// «Todos los días», «De lunes a viernes» o «lunes, miércoles y viernes».
+// «Todos los días», «De lunes a viernes», «De lunes a sábado» o «lunes, miércoles y viernes».
 export function describirDias(dias: number[]) {
   const orden = [...dias].sort()
   if (orden.length === 7) return "Todos los días"
   if (orden.join("") === "12345") return "De lunes a viernes"
+  if (orden.join("") === "123456") return "De lunes a sábado"
   if (orden.join("") === "67") return "Fines de semana"
   return new Intl.ListFormat("es", { type: "conjunction" }).format(orden.map((dia) => DIAS_SEMANA[dia - 1].nombre))
 }

@@ -158,6 +158,39 @@ export const ESQUEMA_AVISOS = {
   additionalProperties: false,
 };
 
+// /recomendar en el chat de un pendiente: la IA dice cómo abordarlo con lo que ofrece el tablero (un mensaje para el
+// chat) y propone acciones concretas que el equipo hace con un clic.
+export const ACCIONES_RECOMENDADAS = ['programar_checklist', 'crear_pendiente', 'agregar_casillas'];
+export const MAX_ACCIONES_RECOMENDADAS = 5;
+export const ESQUEMA_RECOMENDACION = {
+  type: 'object',
+  properties: {
+    mensaje: { type: 'string', description: 'La recomendación para el chat: qué conviene hacer y por qué, breve, en texto plano.' },
+    acciones: {
+      type: 'array',
+      description: `Hasta ${MAX_ACCIONES_RECOMENDADAS} acciones concretas, en el orden en que conviene hacerlas; lista vacía si no hace falta ninguna.`,
+      items: {
+        type: 'object',
+        properties: {
+          tipo: { type: 'string', enum: ACCIONES_RECOMENDADAS },
+          titulo: { type: ['string', 'null'], description: 'programar_checklist: título del checklist; crear_pendiente: título del pendiente nuevo (corto, empieza con un verbo); agregar_casillas: null.' },
+          detalle: { type: ['string', 'null'], description: 'crear_pendiente: lo necesario para hacerlo sin leer este pendiente; si no, null.' },
+          casillas: { type: 'array', items: { type: 'string' }, description: 'programar_checklist: las casillas de cada día; agregar_casillas: las que se agregan a este pendiente; crear_pendiente: lista vacía.' },
+          dias: { type: 'array', items: { type: 'integer' }, description: 'programar_checklist: los días de la semana en que toca, 1 (lunes) a 7 (domingo); si no, lista vacía.' },
+          hora: { type: ['string', 'null'], description: 'programar_checklist: la hora (HH:MM, 24 h) a la que le suena a su responsable, o null.' },
+          responsable: { type: ['string', 'null'], description: 'Nombre exacto de una persona de la lista que lo hará, o null si no está claro (en agregar_casillas, null).' },
+          proyecto: { type: ['string', 'null'], description: 'Proyecto exacto de la lista ("Organización / Proyecto"), o null para usar el de este pendiente.' },
+          motivo: { type: 'string', description: 'Una frase corta: para qué sirve esta acción.' },
+        },
+        required: ['tipo', 'titulo', 'detalle', 'casillas', 'dias', 'hora', 'responsable', 'proyecto', 'motivo'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['mensaje', 'acciones'],
+  additionalProperties: false,
+};
+
 function iaError(status, codigo, detalle) {
   return Object.assign(new Error(codigo), { statusCode: status, ...(detalle && { detalle }) });
 }
@@ -240,6 +273,29 @@ export function instruccionesAvisos({ personas, memoria, extra, hoy }) {
     `Hoy es ${hoy}.`,
     `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta; por ejemplo, quién sabe más de qué: úsalas para elegir a quién avisar):', memoria] : []),
+    ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
+  ].join('\n');
+}
+
+export function instruccionesRecomendacion({ personas, proyectos, memoria, extra, hoy }) {
+  return [
+    'Eres el asistente del tablero de pendientes de un equipo. Alguien te pide, desde el chat de un pendiente, que recomiendes cómo abordarlo de la mejor manera con lo que ofrece el tablero. Te pasan el pendiente entero (datos, descripción, casillas, chat e imágenes), los checklists programados que ya existen y los pendientes creados a partir de este.',
+    'Lo que ofrece el tablero:',
+    '- Pendiente: una tarea con responsable, revisores, proyecto, casillas y chat. Al pasar a Hecho se les pide revisión a sus revisores.',
+    '- Checklist programado: cada día que le toca crea solo un pendiente con sus casillas para su responsable (con la etiqueta schedule). Si tiene hora, le suena a esa hora y le vuelve a avisar cada hora hasta completarlo; el día que no se completa queda incumplido. Es lo indicado para trabajo que se repite (todos los días, cada lunes, «a partir de hoy», «como mínimo N diarios»).',
+    '- Casillas en este pendiente: para partir un trabajo de una sola vez en pasos que se van marcando.',
+    '- Pendientes nuevos: para partes que hace otra persona, que van a otro proyecto o que conviene terminar y revisar por separado.',
+    'Cómo responder:',
+    '- mensaje: lo que le dirías al equipo en el chat, en el idioma del pendiente, breve (de 2 a 6 líneas), en texto plano sin Markdown (puedes listar con guiones): qué conviene hacer y por qué, en orden. Si conviene, di qué hacer con este pendiente (por ejemplo, dejarlo como guía o cerrarlo cuando el checklist ya esté programado). Si falta información para decidir, dilo y pregunta lo que falta. Si ya está bien planteado, dilo y no propongas acciones.',
+    '- Nombra a las personas sin @ (una @ les mandaría un aviso).',
+    '- acciones: solo las que suman, concretas y listas para hacer. No repitas lo que ya existe: las casillas que ya tiene, los checklists ya programados (aunque tengan otro título, si cubren lo mismo) ni los pendientes ya creados a partir de este.',
+    '- programar_checklist: una casilla por cada entrega o paso de cada día (por ejemplo «Video 1», «Video 2»… y «Registrar los enlaces»); los días que dice el texto (todos los días: 1 a 7; días hábiles: 1 a 5); la hora si el texto la dice o se deduce, si no null. Su responsable, normalmente el de este pendiente.',
+    '- crear_pendiente: título corto que empieza con un verbo, y en detalle lo necesario para hacerlo.',
+    '- responsable: nombre exacto de la lista (el de este pendiente, alguien a quien se menciona o, según la memoria del equipo, quien sabe de eso); si no está claro, null.',
+    `Hoy es ${hoy}.`,
+    `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
+    `Proyectos: ${proyectos.length ? proyectos.join(', ') : '(ninguno)'}`,
+    ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta):', memoria] : []),
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
 }
@@ -492,6 +548,33 @@ export function leerAvisos(texto) {
   });
 }
 
+const textoLimpio = (valor, maximo) => (typeof valor === 'string' && valor.trim() ? valor.trim().slice(0, maximo) : null);
+
+export function leerRecomendacion(texto) {
+  const { mensaje, acciones } = leerJson(texto) ?? {};
+  if (typeof mensaje !== 'string' || !mensaje.trim()) throw iaError(502, 'ia_respuesta_invalida');
+  const lista = (Array.isArray(acciones) ? acciones : []).flatMap((item) => {
+    if (!item || !ACCIONES_RECOMENDADAS.includes(item.tipo)) return [];
+    const casillas = (Array.isArray(item.casillas) ? item.casillas : []).map((c) => textoLimpio(c, 200)).filter(Boolean).slice(0, 30);
+    const accion = {
+      tipo: item.tipo,
+      titulo: textoLimpio(item.titulo, 200),
+      detalle: textoLimpio(item.detalle, 2000),
+      casillas,
+      dias: [...new Set((Array.isArray(item.dias) ? item.dias : []).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7))].sort(),
+      hora: typeof item.hora === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(item.hora.trim()) ? item.hora.trim() : null,
+      responsable: textoLimpio(item.responsable, 100),
+      proyecto: textoLimpio(item.proyecto, 200),
+      motivo: textoLimpio(item.motivo, 300) ?? '',
+    };
+    // Cada acción necesita lo suyo: un checklist o un pendiente sin título, o casillas sin casillas, no se pueden hacer.
+    if (accion.tipo !== 'agregar_casillas' && !accion.titulo) return [];
+    if (accion.tipo !== 'crear_pendiente' && !casillas.length) return [];
+    return [accion];
+  });
+  return { mensaje: mensaje.trim().slice(0, 3000), acciones: lista.slice(0, MAX_ACCIONES_RECOMENDADAS) };
+}
+
 export function leerRedaccion(texto, maximo) {
   const { texto: redactado } = leerJson(texto) ?? {};
   if (typeof redactado !== 'string' || !redactado.trim()) throw iaError(502, 'ia_respuesta_invalida');
@@ -533,6 +616,17 @@ export async function pedirObservaciones(opciones) {
 // A quién avisar de los mensajes sueltos de un pendiente en Haciendo (ver ESQUEMA_AVISOS). Sin imágenes: basta el texto.
 export async function pedirAvisos(opciones) {
   return leerAvisos(await consultar({ ...opciones, esquema: ESQUEMA_AVISOS, nombre: 'avisos' }));
+}
+
+// La recomendación de /recomendar (ver ESQUEMA_RECOMENDACION). Si el modelo no acepta imágenes, se vuelve a pedir sin ellas.
+export async function pedirRecomendacion(opciones) {
+  const pedido = { ...opciones, esquema: ESQUEMA_RECOMENDACION, nombre: 'recomendacion' };
+  try {
+    return leerRecomendacion(await consultar(pedido));
+  } catch (error) {
+    if (error.message !== 'ia_sin_imagenes' || !opciones.imagenes?.length) throw error;
+    return leerRecomendacion(await consultar({ ...pedido, imagenes: [] }));
+  }
 }
 
 // Los modelos de OpenAI que no aceptan cuánto razonar: se recuerdan para no volver a preguntar.

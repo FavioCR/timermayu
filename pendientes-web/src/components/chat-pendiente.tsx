@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type TouchEvent } from "react"
-import { BadgeCheck, CopyPlus, Forward, Paperclip, Reply, ScanEye, SendHorizontal, Sparkles, Trash2, X, type LucideIcon } from "lucide-react"
+import { BadgeCheck, CopyPlus, Forward, Lightbulb, Paperclip, Reply, ScanEye, SendHorizontal, Sparkles, Trash2, X, type LucideIcon } from "lucide-react"
+import { toast } from "sonner"
 import { cn } from "cn"
 
 import { ChipArchivo, esImagenVisible, MiniaturaArchivo } from "@/components/archivos"
@@ -7,6 +8,7 @@ import { VisorImagenes } from "@/components/visor-imagenes"
 import { PedirRevision } from "@/components/pedir-revision"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { RedactarIA } from "@/components/redactar-ia"
+import { PensandoIA, RecomendacionIA } from "@/components/recomendacion-ia"
 import { ReferenciaPendiente, NUMERO_DE_PENDIENTE, type Referencias } from "@/components/referencia-pendiente"
 import { TextoConFormato } from "@/components/texto-con-formato"
 import { Button } from "@/components/ui/button"
@@ -101,7 +103,7 @@ const MENCION_EN_CURSO = /(?:^|\s)@([^\s@]{0,30})$/u
 // Lo escrito entre una / (al principio o tras un espacio) y el cursor, mientras se elige un comando.
 const COMANDO_EN_CURSO = /(?:^|\s)\/(\p{L}{0,20})$/u
 
-type NombreComando = "ia" | "revisar" | "nuevo"
+type NombreComando = "ia" | "recomendar" | "revisar" | "nuevo"
 type Comando = { nombre: NombreComando; descripcion: string; Icono: LucideIcon }
 // Lo escrito para un comando: desde la / hasta el cursor.
 type EnCurso = { inicio: number; fin: number; consulta: string }
@@ -222,6 +224,8 @@ export function ChatPendiente({
   onDerivar,
   revision,
   referencias,
+  onCreado,
+  onActualizado,
 }: {
   credenciales: string
   pendienteId: string
@@ -244,6 +248,9 @@ export function ChatPendiente({
   }
   // Para que «#277» en un mensaje sea un enlace a ese pendiente, con su resumen al pasar por encima.
   referencias?: Referencias
+  // Lo que hacen las acciones de /recomendar: un pendiente nuevo, o este con casillas nuevas.
+  onCreado?: (nuevo: Pendiente & { eligiendoTipo?: boolean }) => void
+  onActualizado?: (pendiente: Pendiente) => void
 }) {
   const [comentarios, setComentarios] = useState<Comentario[] | null>(null)
   const borrador = claveBorrador(usuario?.perfil_id ?? null, pendienteId)
@@ -262,6 +269,8 @@ export function ChatPendiente({
   // /ia abierto: dónde estaba escrito (ahí va lo que redacte la IA) y lo que ya había en el mensaje.
   const [ia, setIa] = useState<{ posicion: number; previo: string } | null>(null)
   const [pidiendoRevision, setPidiendoRevision] = useState(false)
+  // /recomendar: la IA está leyendo el pendiente.
+  const [recomendando, setRecomendando] = useState(false)
   const [adjuntos, setAdjuntos] = useState<Adjunto[]>([])
   const [encima, setEncima] = useState(false)
   const [respondiendo, setRespondiendo] = useState<Comentario | null>(null)
@@ -316,7 +325,7 @@ export function ChatPendiente({
   // Si el servidor no responde (un despliegue lo reinicia unos segundos), se vuelve a pedir solo, cada vez más espaciado
   // (2 s, 4 s… hasta 30 s), y el aviso se va en cuanto carga.
   const reintento = useRef<{ espera?: number; intento: number }>({ intento: 0 })
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async function cargarMensajes() {
     window.clearTimeout(reintento.current.espera)
     try {
       setComentarios(await api.comentarios.listar(credenciales, pendienteId))
@@ -326,7 +335,7 @@ export function ChatPendiente({
       fallar(err)
       if (esSinConexion(err)) {
         const espera = Math.min(2000 * 2 ** reintento.current.intento++, 30_000)
-        reintento.current.espera = window.setTimeout(() => cargar(), espera)
+        reintento.current.espera = window.setTimeout(() => cargarMensajes(), espera)
       }
     }
   }, [credenciales, pendienteId, fallar])
@@ -400,15 +409,16 @@ export function ChatPendiente({
     setMencion({ inicio: fin - consulta.length - 1, fin, consulta })
   }
 
-  // Los comandos que hay en este chat: /revisar y /nuevo solo con perfil.
+  // Los comandos que hay en este chat: /recomendar, /revisar y /nuevo solo con perfil.
   const comandos = useMemo(() => {
     const todos: (Comando | false)[] = [
       { nombre: "ia", descripcion: "Redactar el mensaje con IA", Icono: Sparkles },
+      yo !== null && { nombre: "recomendar", descripcion: "Que la IA recomiende cómo abordarlo (checklists, pendientes…)", Icono: Lightbulb },
       Boolean(revision) && { nombre: "revisar", descripcion: "Pedirle a un compañero que lo revise", Icono: ScanEye },
       Boolean(onDerivar) && { nombre: "nuevo", descripcion: "Crear un pendiente nuevo a partir de este", Icono: CopyPlus },
     ]
     return todos.filter((c): c is Comando => Boolean(c))
-  }, [revision, onDerivar])
+  }, [revision, onDerivar, yo])
   // Los que empiezan como lo escrito.
   const comandosSugeridos = useMemo(
     () => (comando ? comandos.filter((c) => c.nombre.startsWith(sinTildes(comando.consulta))) : []),
@@ -447,6 +457,8 @@ export function ChatPendiente({
     if (nombre === "ia") {
       setIa({ posicion: inicio, previo: sinComando })
       cursorTrasIA.current = inicio
+    } else if (nombre === "recomendar") {
+      recomendar()
     } else if (nombre === "revisar") {
       setPidiendoRevision(true)
     } else {
@@ -473,6 +485,42 @@ export function ChatPendiente({
     cursorTrasIA.current = Math.min(reemplaza ? redactado.length : ia.posicion + redactado.length, nuevo.length)
     setTexto(nuevo)
     setIa(null)
+  }
+
+  async function recomendar() {
+    if (recomendando) return
+    setRecomendando(true)
+    abajo.current = true
+    try {
+      const nuevo = await api.ia.recomendar(credenciales, pendienteId)
+      if (nuevo) setComentarios((actuales) => (actuales?.some((c) => c.id === nuevo.id) ? actuales : [...(actuales ?? []), nuevo]))
+      setError("")
+    } catch (err) {
+      fallar(err)
+    } finally {
+      setRecomendando(false)
+    }
+  }
+
+  async function hacerAccion(comentario: Comentario, indice: number) {
+    const accion = comentario.recomendacion?.acciones[indice]
+    try {
+      const hecho = await api.comentarios.hacerAccion(credenciales, comentario.id, indice)
+      setComentarios((actuales) => (actuales ?? []).map((c) => (c.id === hecho.comentario.id ? hecho.comentario : c)))
+      setError("")
+      if (hecho.checklist) {
+        toast.success(`Se programó «${hecho.checklist.titulo}»`, { description: "Lo ves y lo cambias en Checklists." })
+      } else if (hecho.pendiente && accion?.tipo === "crear_pendiente") {
+        onCreado?.({ ...hecho.pendiente, eligiendoTipo: hecho.eligiendo_tipo })
+      } else if (hecho.pendiente) {
+        onActualizado?.(hecho.pendiente)
+        toast.success(`Se ${accion && accion.casillas.length > 1 ? "agregaron las casillas" : "agregó la casilla"}`)
+      }
+    } catch (err) {
+      fallar(err)
+      // Si alguien ya la hizo, se ve cómo quedó.
+      cargar()
+    }
   }
 
   async function pedirRevision(revisores: string[], nota: string) {
@@ -621,12 +669,28 @@ export function ChatPendiente({
       >
         {comentarios === null ? (
           !error && <p className="text-sm text-muted-foreground">Cargando…</p>
-        ) : comentarios.length === 0 ? (
+        ) : comentarios.length === 0 && !recomendando ? (
           <p className="m-auto max-w-64 text-center text-sm text-muted-foreground">
-            Todavía no hay mensajes. Escribe aquí para coordinar este pendiente; con @nombre le avisas a alguien.
+            Todavía no hay mensajes. Escribe aquí para coordinar este pendiente; con @nombre le avisas a alguien
+            {yo !== null && " y con /recomendar la IA te dice cómo abordarlo"}.
           </p>
         ) : (
           comentarios.map((comentario) => {
+            if (comentario.recomendacion) {
+              const conRecomendacion = { ...comentario, recomendacion: comentario.recomendacion }
+              return (
+                <div key={comentario.id} id={`${idChat}-${comentario.id}`} className={cn("-m-1 rounded-xl p-1 transition-colors duration-700", resaltado === comentario.id && "bg-primary/15")}>
+                  <RecomendacionIA
+                    comentario={conRecomendacion}
+                    texto={<TextoConFormato texto={comentario.texto} mio={false} hoja={(texto) => formatear(texto, perfiles, yo, false, referencias)} />}
+                    yo={yo}
+                    onHacer={(indice) => hacerAccion(comentario, indice)}
+                    onAbrir={(id) => referencias?.onAbrir(id)}
+                    onBorrar={() => borrar(comentario)}
+                  />
+                </div>
+              )
+            }
             const mio = esMio(comentario)
             const perfil = perfilDe(comentario)
             const original = comentario.respuesta_a ? porId.get(comentario.respuesta_a) : undefined
@@ -749,6 +813,7 @@ export function ChatPendiente({
             )
           })
         )}
+        {recomendando && <PensandoIA />}
       </div>
       <VisorImagenes
         imagenes={imagenesDelChat}

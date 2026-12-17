@@ -382,6 +382,23 @@ export type AvisosIA = {
   deshecho_en?: string
 }
 
+// Lo que propone la IA con /recomendar; cada acción se hace una vez (hecha: quién y qué salió).
+export type AccionRecomendada = {
+  tipo: "programar_checklist" | "crear_pendiente" | "agregar_casillas"
+  titulo: string | null
+  detalle: string | null
+  casillas: string[]
+  dias: number[]
+  hora: string | null
+  perfil_id: string | null
+  responsable: string | null
+  proyecto_id: string | null
+  proyecto: string | null
+  motivo: string
+  hecha: { por: string; en: string; numero?: number; pendiente_id?: string; checklist_id?: string } | null
+}
+export type Recomendacion = { pedida_por: string; pedida_por_id: string; acciones: AccionRecomendada[] }
+
 export type Comentario = {
   id: string
   pendiente_id: string
@@ -400,6 +417,8 @@ export type Comentario = {
   traspaso: boolean
   // Si era un mensaje suelto en Haciendo: qué entendió la IA y a quiénes avisó (deshecho_en: su autor lo deshizo).
   avisos_ia: AvisosIA | null
+  // El mensaje de la IA de /recomendar (autor «IA», sin perfil): quién la pidió y las acciones que propone.
+  recomendacion: Recomendacion | null
   creado_en: string
   archivos: Archivo[]
 }
@@ -557,6 +576,7 @@ const MENSAJES: Record<string, string> = {
   imagenes_ia_muy_grandes: "Las imágenes pesan demasiado juntas. Quita alguna y vuelve a intentar.",
   ia_sin_imagenes: "Ese modelo no lee imágenes. Elige otro en la configuración de la IA o quita las imágenes.",
   ia_no_configurada: "Todavía no hay una IA configurada.",
+  accion_ya_hecha: "Alguien ya lo hizo.",
   ia_sin_clave: "Falta la clave de ese proveedor. Agrégala en la configuración de la IA.",
   ia_clave_invalida: "El proveedor rechazó la clave. Revísala en la configuración de la IA.",
   ia_sin_saldo: "La cuenta del proveedor no tiene saldo.",
@@ -1010,6 +1030,13 @@ export const api = {
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/comentarios/${id}`),
     deshacerAvisosIA: (credenciales: string, id: string) =>
       pedir<{ comentario: Comentario }>(credenciales, "DELETE", `/comentarios/${id}/avisos-ia`).then((data) => data.comentario),
+    // Hace una de las acciones que propuso la IA con /recomendar (la `indice`): devuelve el mensaje marcado y lo creado.
+    hacerAccion: (credenciales: string, id: string, indice: number) =>
+      pedir<{ comentario: Comentario; pendiente?: Pendiente; checklist?: Checklist; eligiendo_tipo: boolean }>(
+        credenciales,
+        "POST",
+        `/comentarios/${id}/acciones/${indice}`
+      ),
   },
   archivos: {
     listar: (credenciales: string, pendienteId: string) =>
@@ -1149,6 +1176,12 @@ export const api = {
         imagenes: imagenes.map((datos) => ({ datos })),
       })
       return (await esperarTrabajo<{ sugerencias: Sugerencia[] }>(credenciales, `/ia/sugerir/${trabajo}`)).sugerencias
+    },
+    // /recomendar: la IA lee el pendiente entero y deja en su chat cómo abordarlo, con acciones para hacer con un clic.
+    // Tarda lo que la IA: como al sugerir, se le pregunta hasta que termina. Devuelve el mensaje de la IA.
+    recomendar: async (credenciales: string, pendienteId: string) => {
+      const { trabajo } = await pedir<{ trabajo: string }>(credenciales, "POST", `/${pendienteId}/recomendacion`)
+      return (await esperarTrabajo<{ comentario: Comentario | null }>(credenciales, `/ia/sugerir/${trabajo}`)).comentario
     },
     // Un borrador (o lo que ya está escrito) bien redactado para el chat o la descripción de un pendiente.
     redactar: (credenciales: string, pendienteId: string, donde: "chat" | "descripcion", texto: string, opciones: OpcionesRedaccion = {}) =>

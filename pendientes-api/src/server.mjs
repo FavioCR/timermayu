@@ -17,6 +17,7 @@ import {
   instruccionesApuntes,
   instruccionesIA,
   instruccionesObservaciones,
+  instruccionesRecomendacion,
   instruccionesRedaccion,
   instruccionesTipo,
   listarModelos,
@@ -26,6 +27,7 @@ import {
   pedirAvisos,
   pedirObservaciones,
   pedirPendientes,
+  pedirRecomendacion,
   pedirRedaccion,
   pedirTipo,
   PROVEEDORES_IA,
@@ -272,6 +274,9 @@ const COMENTARIOS_PATH = new RegExp(`^/api/pendientes/${UUID}/comentarios$`);
 const COMENTARIO_PATH = new RegExp(`^/api/pendientes/comentarios/${UUID}$`);
 // Deshacer los avisos que la IA mandó por un mensaje suelto.
 const AVISOS_IA_PATH = new RegExp(`^/api/pendientes/comentarios/${UUID}/avisos-ia$`);
+// /recomendar: la IA deja en el chat cómo abordar el pendiente; cada acción que propone se hace con un clic.
+const RECOMENDACION_PATH = new RegExp(`^/api/pendientes/${UUID}/recomendacion$`);
+const ACCION_RECOMENDADA_PATH = new RegExp(`^/api/pendientes/comentarios/${UUID}/acciones/(\\d{1,2})$`);
 const ARCHIVOS_PATH = new RegExp(`^/api/pendientes/${UUID}/archivos$`);
 const ARCHIVO_PATH = new RegExp(`^/api/pendientes/archivos/${UUID}$`);
 const PARTES_DE_ARCHIVO_PATH = new RegExp(`^/api/pendientes/archivos/${UUID}/partes$`);
@@ -328,7 +333,7 @@ const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
   TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
-  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
+  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, RECOMENDACION_PATH, ACCION_RECOMENDADA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
   PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, TIPOS_DE_AREA_PATH, TIPO_DE_AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH];
@@ -384,7 +389,7 @@ const ACTIVIDAD_VISIBLE = `(a.pendiente_id IN (SELECT id FROM pendientes WHERE $
   OR (a.pendiente_id IS NULL AND (a.privado_de IS NULL OR EXISTS (SELECT 1 FROM (SELECT ? AS yo) qa
     LEFT JOIN organizaciones oa ON oa.id = a.privado_de WHERE a.privado_de = qa.yo OR (oa.id IS NOT NULL AND ${ORGANIZACION_VISIBLE('oa', 'qa.yo')})))))`;
 const SELECT_ACTIVIDAD = 'SELECT a.id, a.pendiente_id, a.texto_pendiente, a.perfil_id, a.autor, a.via, a.tipo, a.datos, a.creado_en FROM actividad a';
-const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, avisos_ia, creado_en FROM comentarios';
+const SELECT_COMENTARIO = 'SELECT id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, revision, aprobacion, traspaso, avisos_ia, recomendacion, creado_en FROM comentarios';
 const SELECT_ARCHIVO = 'SELECT id, pendiente_id, comentario_id, nombre, tipo, tamano, subido, perfil_id, autor, creado_en FROM archivos';
 // Una observación con el pendiente al que se pasó (si se pasó a uno).
 const SELECT_OBSERVACION = `SELECT o.id, o.pendiente_id, o.titulo, o.detalle, o.perfil_id, o.mensajes, o.estado, o.motivo, o.resuelta_con,
@@ -948,6 +953,10 @@ const MIGRACIONES = [
       const plantilla = usaTipos ? PLANTILLAS_DE_TIPOS[0] : PLANTILLAS_DE_TIPOS.find((p) => sinTildes(p.nombre) === sinTildes(nombre));
       plantilla?.tipos.forEach((tipo, i) => insertar.run(randomUUID(), id, tipo.clave, tipo.descripcion, tipo.color, i, ahora));
     }
+  },
+  // El mensaje de la IA de /recomendar guarda quién la pidió y las acciones que propone.
+  (db) => {
+    db.exec('ALTER TABLE comentarios ADD COLUMN recomendacion TEXT');
   },
 ];
 
@@ -1898,8 +1907,17 @@ const checklistFila = (row) => (row
 // dejó al pasárselo a otra persona.
 const observacionFila = (row) => (row ? { ...row, mensajes: JSON.parse(row.mensajes) } : null);
 // avisos_ia: lo que hizo la IA con un mensaje suelto ({ intencion, avisados: [{ perfil_id, nombre, motivo }], deshecho_en }), o null.
+// recomendacion: en el mensaje de la IA de /recomendar, quién la pidió y las acciones que propone (cada una con `hecha`
+// cuando alguien la hizo: { por, en, numero, pendiente_id, checklist_id }), o null.
 const comentarioFila = (row) => (row
-  ? { ...row, revision: Boolean(row.revision), aprobacion: Boolean(row.aprobacion), traspaso: Boolean(row.traspaso), avisos_ia: row.avisos_ia ? JSON.parse(row.avisos_ia) : null }
+  ? {
+    ...row,
+    revision: Boolean(row.revision),
+    aprobacion: Boolean(row.aprobacion),
+    traspaso: Boolean(row.traspaso),
+    avisos_ia: row.avisos_ia ? JSON.parse(row.avisos_ia) : null,
+    recomendacion: row.recomendacion ? JSON.parse(row.recomendacion) : null,
+  }
   : null);
 const MENSAJE_DE_APROBACION = '👍 Lo aprobé';
 
@@ -3470,6 +3488,203 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(comentarioId));
     },
 
+    // /recomendar: la IA del equipo lee el pendiente entero (datos, descripción con sus imágenes, casillas, chat con las
+    // imágenes de los últimos mensajes), los checklists programados que ya hay y los pendientes creados a partir de este, y
+    // deja en el chat un mensaje suyo con cómo abordarlo y las acciones que propone (responsable y proyecto ya resueltos).
+    // Viajan los nombres de las personas, nunca sus correos ni teléfonos. Devuelve el mensaje, o null si no lo ve.
+    async recomendar(quien, id, bases) {
+      const yo = quien.perfil_id;
+      const item = pendiente(yo, id);
+      if (!item) return null;
+      const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
+      if (!proveedor) throw httpError(422, 'ia_no_configurada');
+      if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
+      const { descripcion: documento } = db.prepare('SELECT descripcion FROM pendientes WHERE id = ?').get(id);
+      const personas = db.prepare("SELECT id, nombre FROM perfiles WHERE tipo = 'persona' ORDER BY creado_en, rowid").all();
+      const nombreDe = (perfilId) => db.prepare('SELECT nombre FROM perfiles WHERE id = ?').get(perfilId)?.nombre ?? null;
+      const proyectos = db.prepare(`SELECT id FROM proyectos WHERE id IN (${PROYECTOS_VISIBLES})`).all(yo)
+        .map(({ id: proyectoId }) => ({ id: proyectoId, etiqueta: etiquetaDeProyecto(proyectoId) }))
+        .sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'));
+      const comentarios = db.prepare(`${SELECT_COMENTARIO} WHERE pendiente_id = ? ORDER BY creado_en, rowid`).all(id).slice(-MAX_MENSAJES_AVISOS_IA);
+      const adjuntos = Map.groupBy(db.prepare(`SELECT comentario_id, nombre, tipo, tamano, sha256 FROM archivos
+          WHERE pendiente_id = ? AND comentario_id IS NOT NULL AND borrador = 0 AND subido IS NULL ORDER BY creado_en, rowid`).all(id),
+        (archivo) => archivo.comentario_id);
+      // Las imágenes: primero las de la descripción, después las de los últimos mensajes.
+      const deDescripcion = [...String(documento ?? '').matchAll(/\/imagenes\/([0-9a-f-]{36})/g)].map((m) => m[1])
+        .flatMap((imagenId) => {
+          const imagen = db.prepare('SELECT tipo, tamano, sha256 FROM imagenes WHERE id = ? AND pendiente_id = ?').get(imagenId, id);
+          return imagen ? [{ ...imagen, nombre: 'imagen de la descripción' }] : [];
+        });
+      const delChat = comentarios.flatMap((c) => (adjuntos.get(c.id) ?? []).map((a) => ({ ...a, nombre: `«${a.nombre}» de un mensaje de ${c.autor}` })));
+      const candidatas = [...deDescripcion, ...delChat.reverse()]
+        .filter((a) => IMAGENES_PARA_IA.includes(a.tipo) && (a.tamano ?? 0) <= MAX_IMAGEN_OBSERVACIONES_BYTES).slice(0, MAX_IMAGENES_OBSERVACIONES);
+      const imagenes = [];
+      for (const imagen of candidatas) {
+        const contenido = await leerContenido(imagen.sha256);
+        if (contenido) imagenes.push({ tipo: imagen.tipo, datos: contenido.toString('base64'), nombre: imagen.nombre });
+      }
+      const checklists = this.listarChecklists(yo).filter((lista) => lista.activo);
+      const derivados = db.prepare(`SELECT numero, texto, estado FROM pendientes WHERE id != ? AND (
+          id IN (SELECT derivado_id FROM observaciones WHERE pendiente_id = ?) OR instr(COALESCE(descripcion, ''), ?) > 0) ORDER BY numero`)
+        .all(id, id, `?p=${id}`);
+      const nombresDeEstado = { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' };
+      const nombresDeDia = ['', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'];
+      const fecha = (iso) => new Date(iso).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' });
+      const descripcion = descripcionATexto(documento);
+      const texto = [
+        `Pendiente #${item.numero}: «${item.texto}» (${nombresDeEstado[item.estado] ?? item.estado})`,
+        `Proyecto: ${item.proyecto_id ? etiquetaDeProyecto(item.proyecto_id) : '(ninguno)'}`,
+        ...(item.area_id ? [`Área: ${nombreDeArea(item.area_id)}`] : []),
+        ...(item.tipo ? [`Tipo: ${item.tipo}`] : []),
+        `Responsable: ${nombreDe(item.perfil_id) ?? '(nadie)'}`,
+        ...(item.creado_por ? [`Lo creó: ${nombreDe(item.creado_por)}`] : []),
+        `Revisores: ${item.revisores.length ? item.revisores.map(nombreDe).filter(Boolean).join(', ') : '(ninguno)'}`,
+        ...(item.checklist_id ? ['Es el pendiente de un día de un checklist programado.'] : []),
+        '',
+        'Descripción:',
+        descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        '',
+        'Casillas:',
+        ...(item.casillas.length ? item.casillas.map((c) => `- [${c.hecho_en ? 'x' : ' '}] ${c.texto}`) : ['(ninguna)']),
+        '',
+        'Chat, en orden:',
+        ...(comentarios.length
+          ? comentarios.map((c) => {
+            const archivos = (adjuntos.get(c.id) ?? []).map((a) => a.nombre);
+            return `${fecha(c.creado_en)} · ${c.autor}: ${c.texto.slice(0, MAX_MENSAJE_OBSERVACIONES) || '(sin texto)'}`
+              + (archivos.length ? ` [adjuntos: ${archivos.join(', ')}]` : '');
+          })
+          : ['(todavía no hay mensajes)']),
+        '',
+        'Checklists programados que ya existen:',
+        ...(checklists.length
+          ? checklists.map((lista) => `- «${lista.titulo}» (${lista.dias.length === 7 ? 'todos los días' : lista.dias.map((d) => nombresDeDia[d]).join(', ')}`
+            + `${lista.hora ? ` a las ${lista.hora}` : ''}; responsable ${nombreDe(lista.perfil_id) ?? '(nadie)'}`
+            + `${lista.proyecto_id ? `; proyecto ${etiquetaDeProyecto(lista.proyecto_id)}` : ''}): ${lista.casillas.join(' · ')}`)
+          : ['(ninguno)']),
+        '',
+        'Creados a partir de este:',
+        ...(derivados.length ? derivados.map((d) => `#${d.numero} «${d.texto}» (${nombresDeEstado[d.estado] ?? d.estado})`) : ['(ninguno)']),
+        ...(imagenes.length ? ['', `Imágenes: ${imagenes.map((im, i) => `Imagen ${i + 1} es ${im.nombre}`).join('; ')}.`] : []),
+      ].join('\n');
+      const { mensaje, acciones } = await pedirRecomendacion({
+        proveedor,
+        modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
+        clave: claves[proveedor],
+        base: bases[proveedor],
+        sistema: instruccionesRecomendacion({
+          personas: personas.map((p) => p.nombre),
+          proyectos: proyectos.map((p) => p.etiqueta),
+          memoria: this.memoriaParaIA(),
+          extra: instrucciones,
+          hoy: new Date().toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+        }),
+        texto,
+        imagenes: imagenes.map(({ tipo, datos }) => ({ tipo, datos })),
+      });
+      // La IA contesta con nombres: se pasan a ids. Un proyecto vale con su etiqueta completa o, si no se repite, solo con su
+      // nombre; si no se entiende, el de este pendiente.
+      const porNombre = new Map(personas.map((p) => [normalizarNombre(p.nombre), p]));
+      const comoEtiqueta = (nombre) => normalizarNombre(nombre).replace(/\s*[/›>]\s*/g, ' › ');
+      const proyectoDe = (nombre) => {
+        if (!nombre) return item.proyecto_id;
+        const exacto = proyectos.find((p) => comoEtiqueta(p.etiqueta) === comoEtiqueta(nombre));
+        const porSuNombre = proyectos.filter((p) => normalizarNombre(p.etiqueta.split(/ [/›] /).pop()) === normalizarNombre(nombre));
+        return exacto?.id ?? (porSuNombre.length === 1 ? porSuNombre[0].id : item.proyecto_id);
+      };
+      const recomendacion = {
+        pedida_por: quien.nombre,
+        pedida_por_id: yo,
+        acciones: acciones.map(({ responsable, proyecto, ...accion }) => {
+          const persona = accion.tipo === 'agregar_casillas' ? null : porNombre.get(normalizarNombre(responsable));
+          return {
+            ...accion,
+            casillas: accion.casillas.slice(0, MAX_CASILLAS).map((c) => c.slice(0, MAX_CASILLA)),
+            ...(accion.tipo === 'programar_checklist' && !accion.dias.length && { dias: [1, 2, 3, 4, 5, 6, 7] }),
+            perfil_id: persona?.id ?? (accion.tipo === 'agregar_casillas' ? null : item.perfil_id),
+            responsable: persona?.nombre ?? (accion.tipo === 'agregar_casillas' ? null : nombreDe(item.perfil_id)),
+            proyecto_id: accion.tipo === 'agregar_casillas' ? null : proyectoDe(proyecto),
+            proyecto: accion.tipo === 'agregar_casillas' ? null : etiquetaDeProyecto(proyectoDe(proyecto)),
+            hecha: null,
+          };
+        }),
+      };
+      if (!pendiente(yo, id)) return null;
+      const comentarioId = randomUUID();
+      db.prepare(`INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, recomendacion, creado_en)
+        VALUES (?, ?, NULL, 'IA', NULL, ?, NULL, ?, ?)`)
+        .run(comentarioId, id, mensaje.slice(0, MAX_COMENTARIO), JSON.stringify(recomendacion), new Date().toISOString());
+      return { ...comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(comentarioId)), archivos: [] };
+    },
+
+    // Hace una de las acciones que propuso la IA en su mensaje de /recomendar, a nombre de quien la toca: programa el
+    // checklist (con el área y los revisores de este pendiente), crea el pendiente (con un enlace a este en la descripción)
+    // o le agrega las casillas. Cada acción se hace una sola vez. Devuelve { comentario, pendiente?, checklist? }.
+    hacerAccionRecomendada(quien, comentarioId, indice, urlTablero) {
+      const yo = quien.perfil_id;
+      const fila = db.prepare(`SELECT c.pendiente_id, c.recomendacion FROM comentarios c JOIN pendientes ON pendientes.id = c.pendiente_id
+        WHERE c.id = ? AND ${PENDIENTE_VISIBLE}`).get(comentarioId, yo);
+      const recomendacion = fila?.recomendacion ? JSON.parse(fila.recomendacion) : null;
+      const accion = recomendacion?.acciones[indice];
+      if (!accion) return null;
+      if (accion.hecha) throw httpError(409, 'accion_ya_hecha');
+      const original = pendiente(yo, fila.pendiente_id);
+      const proyectoId = accion.proyecto_id && db.prepare('SELECT 1 FROM proyectos WHERE id = ?').get(accion.proyecto_id) ? accion.proyecto_id : null;
+      const perfilId = accion.perfil_id && perfil(accion.perfil_id) ? accion.perfil_id : null;
+      // Sin transacción alrededor: crear el checklist o el pendiente ya tiene la suya (y todo esto corre de una vez).
+      const resultado = {};
+      {
+        if (accion.tipo === 'programar_checklist') {
+          resultado.checklist = this.crearChecklist(quien, parseChecklist({
+            titulo: accion.titulo,
+            casillas: accion.casillas,
+            perfil_id: perfilId,
+            area_id: original.area_id,
+            proyecto_id: proyectoId,
+            revisores: original.revisores,
+            dias: accion.dias.length ? accion.dias : [1, 2, 3, 4, 5, 6, 7],
+            hora: accion.hora,
+          }));
+        } else if (accion.tipo === 'crear_pendiente') {
+          const parrafo = (contenido) => ({ type: 'paragraph', content: contenido });
+          const textoPlano = (texto) => ({ type: 'text', text: texto, styles: {} });
+          const descripcion = [
+            parrafo([
+              textoPlano('A partir de '),
+              { type: 'link', href: `${urlTablero}?p=${original.id}`, content: [textoPlano(`#${original.numero} ${original.texto}`)] },
+            ]),
+            ...String(accion.detalle ?? '').split('\n').map((linea) => linea.trim()).filter(Boolean).map((linea) => parrafo([textoPlano(linea)])),
+          ];
+          resultado.pendiente = this.crearPendiente(quien, {
+            texto: accion.titulo.slice(0, MAX_TEXTO),
+            proyecto_id: proyectoId,
+            ...(perfilId ? {} : { area_id: original.area_id }),
+            perfil_id: perfilId,
+            revisores: original.revisores,
+            descripcion: JSON.stringify(descripcion),
+          });
+        } else {
+          const libres = MAX_CASILLAS - original.casillas.length;
+          if (libres < accion.casillas.length) throw httpError(422, 'demasiadas_casillas');
+          for (const texto of accion.casillas) this.agregarCasilla(quien, original.id, { texto });
+          resultado.pendiente = pendiente(yo, original.id);
+        }
+        accion.hecha = {
+          por: quien.nombre,
+          en: new Date().toISOString(),
+          ...(resultado.pendiente && accion.tipo === 'crear_pendiente' && { numero: resultado.pendiente.numero, pendiente_id: resultado.pendiente.id }),
+          ...(resultado.checklist && { checklist_id: resultado.checklist.id }),
+        };
+      }
+      db.prepare('UPDATE comentarios SET recomendacion = ? WHERE id = ?').run(JSON.stringify(recomendacion), comentarioId);
+      return { comentario: this.comentarioConArchivos(comentarioId), ...resultado };
+    },
+
+    comentarioConArchivos(id) {
+      const comentario = comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(id));
+      return comentario && { ...comentario, archivos: db.prepare(`${SELECT_ARCHIVO} WHERE comentario_id = ? ORDER BY creado_en, rowid`).all(id).map(fila) };
+    },
+
     // ---------- Observaciones ----------
 
     // Las de un pendiente que ve `yo`, de la más vieja a la más nueva, con quién las pidió (de sus mensajes).
@@ -4008,10 +4223,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Cada quien borra solo sus mensajes; con el mensaje se van su entrada del historial y sus avisos (y, si era un pedido de
     // revisión, el pedido; si era el de una aprobación, la aprobación).
     async borrarComentario(quien, id) {
-      const comentario = db.prepare(`SELECT c.perfil_id, c.autor, c.pendiente_id, c.revision, c.aprobacion, c.creado_en FROM comentarios c
+      const comentario = db.prepare(`SELECT c.perfil_id, c.autor, c.pendiente_id, c.revision, c.aprobacion, c.recomendacion, c.creado_en FROM comentarios c
         JOIN pendientes ON pendientes.id = c.pendiente_id WHERE c.id = ? AND ${PENDIENTE_VISIBLE}`).get(id, quien.perfil_id);
       if (!comentario) return false;
-      const esSuyo = comentario.perfil_id ? comentario.perfil_id === quien.perfil_id : quien.perfil_id === null && comentario.autor === quien.nombre;
+      // El mensaje de la IA de /recomendar lo borra quien la pidió.
+      const pidio = comentario.recomendacion && JSON.parse(comentario.recomendacion).pedida_por_id;
+      const esSuyo = comentario.recomendacion ? Boolean(pidio) && pidio === quien.perfil_id
+        : comentario.perfil_id ? comentario.perfil_id === quien.perfil_id : quien.perfil_id === null && comentario.autor === quien.nombre;
       if (!esSuyo) throw httpError(403, 'solo_el_autor');
       const contenidos = db.prepare('SELECT sha256 FROM archivos WHERE comentario_id = ?').all(id).map((row) => row.sha256);
       transaction(db, () => {
@@ -4965,6 +5183,10 @@ export function createApp(options = {}) {
       return deRuta(PENDIENTE_DE_OBSERVACION_PATH) ? [{ tipo: 'pendientes' }, observada] : observada;
     }
     if (deRuta(AVISOS_IA_PATH)) return { tipo: 'comentarios', pendiente_id: repo.pendienteDeComentario(deRuta(AVISOS_IA_PATH)) };
+    // Hacer una acción de /recomendar marca el mensaje y crea un pendiente, un checklist o casillas.
+    if (deRuta(ACCION_RECOMENDADA_PATH)) {
+      return [{ tipo: 'comentarios', pendiente_id: repo.pendienteDeComentario(deRuta(ACCION_RECOMENDADA_PATH)) }, { tipo: 'pendientes' }, { tipo: 'checklists' }];
+    }
     // Borrar un mensaje puede quitar una aprobación o un pedido de revisión: también cambia el pendiente.
     if (deRuta(COMENTARIO_PATH)) {
       const deMensaje = repo.pendienteDeComentario(deRuta(COMENTARIO_PATH));
@@ -5526,6 +5748,28 @@ export function createApp(options = {}) {
       if (comentarioId && req.method === 'DELETE') return listo(await repo.borrarComentario(usuario, comentarioId));
       const comentarioConAvisos = url.pathname.match(AVISOS_IA_PATH)?.[1];
       if (comentarioConAvisos && req.method === 'DELETE') return enviar(200, 'comentario', repo.deshacerAvisosIA(usuario, comentarioConAvisos));
+      // /recomendar tarda lo que tarde la IA: se responde con un trabajo (como al sugerir) y el mensaje llega al chat al final.
+      const pendienteARecomendar = url.pathname.match(RECOMENDACION_PATH)?.[1];
+      if (pendienteARecomendar && req.method === 'POST') {
+        if (!repo.detallePendiente(yo, pendienteARecomendar)) return json(res, 404, { error: 'not_found' });
+        return json(res, 202, {
+          trabajo: empezarTrabajo(yo, async () => {
+            const comentario = await repo.recomendar(usuario, pendienteARecomendar, basesIA);
+            if (comentario) avisarCambio({ tipo: 'comentarios', pendiente_id: pendienteARecomendar });
+            return { comentario };
+          }),
+        });
+      }
+      const accionRecomendada = url.pathname.match(ACCION_RECOMENDADA_PATH);
+      if (accionRecomendada && req.method === 'POST') {
+        const hecho = repo.hacerAccionRecomendada(usuario, accionRecomendada[1], Number(accionRecomendada[2]), urlTablero);
+        if (!hecho) return json(res, 404, { error: 'not_found' });
+        if (hecho.checklist) revisarChecklists();
+        const eligiendoTipo = Boolean(hecho.pendiente && !hecho.pendiente.tipo && hecho.pendiente.id !== hecho.comentario.pendiente_id
+          && repo.tipoAutomatico() && repo.usaTipos(hecho.pendiente.area_id));
+        if (eligiendoTipo) elegirTipo(hecho.pendiente.id);
+        return json(res, 201, { ...hecho, eligiendo_tipo: eligiendoTipo });
+      }
 
       if (url.pathname === TODOS_LOS_ARCHIVOS_PATH && req.method === 'GET') {
         return json(res, 200, { archivos: repo.buscarArchivos(yo, String(url.searchParams.get('q') ?? '').slice(0, 200)) });

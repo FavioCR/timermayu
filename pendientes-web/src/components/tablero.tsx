@@ -1317,14 +1317,18 @@ export function Tablero({
   // Un pendiente nuevo a partir de otro: su proyecto, tipo y etiquetas, y en la descripción el enlace al original y lo
   // que hay que hacer. Entra en Por hacer, como cualquier pendiente nuevo.
   // Un pendiente creado con una observación (desde el detalle): entra al tablero como cualquier pendiente nuevo.
-  function alCrearDesdeObservacion(nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente) {
+  function alCrearDesdeObservacion(
+    nuevo: Pendiente & { eligiendoTipo?: boolean },
+    original: Pendiente,
+    desde: "observacion" | "recomendacion" = "observacion"
+  ) {
     setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
     if (nuevo.eligiendoTipo) {
       setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
       dejarDeElegir(nuevo.id, 65_000)
     }
     setError("")
-    toast.success(`Se creó #${nuevo.numero} con la observación de #${original.numero}`, {
+    toast.success(`Se creó #${nuevo.numero} con ${desde === "observacion" ? "la observación" : "lo que recomendó la IA"} de #${original.numero}`, {
       action: { label: "Abrir", onClick: () => setAbierto(nuevo.id) },
     })
     avisarPorWhatsApp(nuevo)

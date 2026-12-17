@@ -3470,3 +3470,116 @@ test('tipos por área: cada una tiene los suyos (de una plantilla o creados), y 
   assert.equal((await data('GET', `/${otro.id}`)).pendiente.tipo, null);
   assert.equal((await call('DELETE', `/areas/${desarrollo.id}/tipos/${contrato.id}`)).status, 404);
 });
+
+test('IA: /recomendar deja en el chat cómo abordar el pendiente y cada acción que propone se hace con un clic', async (t) => {
+  let respuesta = null;
+  const proveedor = await startProveedor(t, async (ruta, cuerpo) => {
+    if (/sin tipo/.test(cuerpo.system_instruction)) {
+      return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: '{"tipo":null}' }] }] } };
+    }
+    return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(respuesta) }] }] } };
+  });
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, urlTablero: 'https://tablero.test/pendientes/' });
+  const diego = await entrarComo('Diego');
+  const alberto = await entrarComo('Favio');
+  const franklin = await entrarComo('Junior');
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true });
+  const { proyecto } = await diego.data('POST', '/proyectos', { nombre: 'Instituto', organizacion_id: organizacion.id });
+  const descripcion = JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: 'A partir de hoy, como mínimo 5 videos diarios para el Instituto.', styles: {} }] }]);
+  const { pendiente } = await diego.data('POST', '', {
+    texto: 'Producción diaria de videos', proyecto_id: proyecto.id, perfil_id: alberto.perfil.id, revisores: [franklin.perfil.id], descripcion,
+  });
+  const id = pendiente.id;
+  const esperar = async (trabajo, quien = diego) => {
+    let listo;
+    do listo = await quien.call('GET', `/ia/sugerir/${trabajo}`); while ((await listo.clone().json()).estado === 'pensando');
+    return listo;
+  };
+
+  // Sin IA configurada, el trabajo termina con el error.
+  const { trabajo: sinIA } = await diego.data('POST', `/${id}/recomendacion`);
+  assert.equal((await (await esperar(sinIA)).json()).error, 'ia_no_configurada');
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-rec' } });
+  assert.equal((await diego.call('POST', '/00000000-0000-0000-0000-000000000000/recomendacion')).status, 404);
+
+  respuesta = {
+    mensaje: 'Es trabajo diario: conviene un checklist programado para Alberto.\n- Este pendiente puede quedar como guía.',
+    acciones: [
+      { tipo: 'programar_checklist', titulo: 'Videos del Instituto', detalle: null, casillas: ['Video 1', 'Video 2', 'Registrar los enlaces'], dias: [1, 2, 3, 4, 5],
+        hora: '17:00', responsable: 'favio', proyecto: 'Mayugo / Instituto', motivo: 'Se crea solo cada día y le avisa.' },
+      { tipo: 'crear_pendiente', titulo: 'Definir la línea gráfica', detalle: 'Colores y logos del 3i.\nCon ejemplos.', casillas: [], dias: [], hora: null,
+        responsable: 'Junior', proyecto: null, motivo: 'Lo necesitan todos los videos.' },
+      { tipo: 'agregar_casillas', titulo: null, detalle: null, casillas: ['Pedir los logos'], dias: [], hora: null, responsable: null, proyecto: null, motivo: 'Para empezar.' },
+      // Sin casillas no se puede hacer: no queda.
+      { tipo: 'agregar_casillas', titulo: null, detalle: null, casillas: [], dias: [], hora: null, responsable: null, proyecto: null, motivo: '' },
+    ],
+  };
+  const empezado = await diego.call('POST', `/${id}/recomendacion`);
+  assert.equal(empezado.status, 202);
+  const listo = await esperar((await empezado.json()).trabajo);
+  assert.equal(listo.status, 200);
+  const { comentario } = await listo.json();
+  const pedido = proveedor.pedidos.at(-1).cuerpo;
+  assert.match(pedido.system_instruction, /Checklist programado/);
+  assert.match(pedido.system_instruction, /Proyectos: .*Mayugo › Instituto/);
+  const texto = typeof pedido.input === 'string' ? pedido.input : pedido.input[0].text;
+  assert.match(texto, /Pendiente #\d+: «Producción diaria de videos» \(Por hacer\)/);
+  assert.match(texto, /Responsable: Favio/);
+  assert.match(texto, /Revisores: Junior/);
+  assert.match(texto, /como mínimo 5 videos diarios/);
+  assert.match(texto, /Checklists programados que ya existen:\n\(ninguno\)/);
+  assert.doesNotMatch(texto, /AIza/);
+
+  // El mensaje es de la IA, con quién lo pidió y las acciones ya con ids.
+  assert.equal(comentario.autor, 'IA');
+  assert.equal(comentario.perfil_id, null);
+  assert.match(comentario.texto, /checklist programado/);
+  assert.equal(comentario.recomendacion.pedida_por_id, diego.perfil.id);
+  assert.deepEqual(comentario.recomendacion.acciones.map((a) => [a.tipo, a.responsable, a.perfil_id, a.proyecto_id]), [
+    ['programar_checklist', 'Favio', alberto.perfil.id, proyecto.id],
+    ['crear_pendiente', 'Junior', franklin.perfil.id, proyecto.id],
+    ['agregar_casillas', null, null, null],
+  ]);
+  const chat = await alberto.data('GET', `/${id}/comentarios`);
+  assert.equal(chat.comentarios.at(-1).id, comentario.id);
+  // Un mensaje de la IA no avisa a nadie.
+  assert.equal((await alberto.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.pendiente_id === id && n.actividad.tipo === 'comentario').length, 0);
+
+  // Programar el checklist: con los días, la hora, el área y los revisores de este pendiente.
+  const accion = (quien, n) => quien.call('POST', `/comentarios/${comentario.id}/acciones/${n}`);
+  const programado = await accion(alberto, 0);
+  assert.equal(programado.status, 201);
+  const { checklist, comentario: marcado } = await programado.json();
+  assert.deepEqual([checklist.titulo, checklist.casillas, checklist.dias, checklist.hora, checklist.perfil_id, checklist.proyecto_id, checklist.revisores],
+    ['Videos del Instituto', ['Video 1', 'Video 2', 'Registrar los enlaces'], [1, 2, 3, 4, 5], '17:00', alberto.perfil.id, proyecto.id, [franklin.perfil.id]]);
+  assert.equal(marcado.recomendacion.acciones[0].hecha.por, 'Favio');
+  assert.equal(marcado.recomendacion.acciones[0].hecha.checklist_id, checklist.id);
+  // Cada acción se hace una vez.
+  assert.equal((await accion(diego, 0)).status, 409);
+  assert.equal((await accion(diego, 7)).status, 404);
+
+  // Crear el pendiente: con el enlace a este en la descripción.
+  const { pendiente: nuevo, comentario: conNuevo } = await (await accion(diego, 1)).json();
+  assert.deepEqual([nuevo.texto, nuevo.perfil_id, nuevo.proyecto_id, nuevo.revisores], ['Definir la línea gráfica', franklin.perfil.id, proyecto.id, [franklin.perfil.id]]);
+  assert.deepEqual(conNuevo.recomendacion.acciones[1].hecha.numero, nuevo.numero);
+  const detalle = await diego.data('GET', `/${nuevo.id}`);
+  assert.match(detalle.pendiente.descripcion, /A partir de .*https:\/\/tablero\.test\/pendientes\/\?p=/);
+  assert.match(detalle.pendiente.descripcion, /Colores y logos del 3i/);
+
+  // Agregar las casillas a este pendiente.
+  const { pendiente: conCasillas } = await (await accion(diego, 2)).json();
+  assert.deepEqual(conCasillas.casillas.map((c) => c.texto), ['Pedir los logos']);
+
+  // Lo que ya está programado viaja en el siguiente pedido, para no repetirlo.
+  respuesta = { mensaje: 'Ya está bien planteado.', acciones: [] };
+  const { trabajo } = await diego.data('POST', `/${id}/recomendacion`);
+  const { comentario: otro } = await (await esperar(trabajo)).json();
+  const segundo = proveedor.pedidos.at(-1).cuerpo;
+  assert.match(typeof segundo.input === 'string' ? segundo.input : segundo.input[0].text,
+    /«Videos del Instituto» \(lun, mar, mié, jue, vie a las 17:00; responsable Favio; proyecto Mayugo › Instituto\): Video 1 · Video 2 · Registrar los enlaces/);
+  assert.deepEqual(otro.recomendacion.acciones, []);
+
+  // El mensaje de la IA lo borra quien la pidió.
+  assert.equal((await alberto.call('DELETE', `/comentarios/${otro.id}`)).status, 403);
+  assert.equal((await diego.call('DELETE', `/comentarios/${otro.id}`)).status, 200);
+});

@@ -88,7 +88,8 @@ type Props = {
   // Abre el diálogo para crear un pendiente nuevo a partir de este (botón junto a Rebotar y /nuevo en el chat).
   onDerivar: (pendiente: Pendiente) => void
   // Se creó un pendiente con una de sus observaciones (lo que se pidió en el chat después de Hecho).
-  onCreadoDesdeObservacion: (nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente) => void
+  // También lo que crea una acción de /recomendar en el chat (desde: "recomendacion").
+  onCreadoDesdeObservacion: (nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente, desde?: "observacion" | "recomendacion") => void
   // Les pide a compañeros que lo revisen (desde el chat).
   onPedirRevision: (id: string, revisores: string[], nota: string) => Promise<boolean>
   // Quien no puede cerrar su pedido aprobándolo (su responsable, o quien ya lo aprobó) lo da por revisado.
@@ -748,6 +749,8 @@ function Contenido({
               numComentarios={pendiente.num_comentarios}
               referencias={{ porNumero: pendientesPorNumero, perfilesPorId, catalogo, onAbrir: onAbrirReferencia }}
               onDerivar={yo ? () => onDerivar(pendiente) : undefined}
+              onCreado={(nuevo) => onCreadoDesdeObservacion(nuevo, pendiente, "recomendacion")}
+              onActualizado={onActualizado}
               revision={
                 yo
                   ? { pendiente, candidatos: revisores, onPedir: (elegidos, nota) => onPedirRevision(id, elegidos, nota) }
