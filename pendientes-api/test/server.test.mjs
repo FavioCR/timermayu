@@ -3691,3 +3691,209 @@ test('partes: un pendiente puede ser parte de otro (un solo nivel); el padre mue
   assert.equal((await diego.call('DELETE', `/${lanzamiento.id}`)).status, 200);
   assert.equal((await ver(formulario.id)).padre_id, null);
 });
+
+test('buzón: mensajes de a dos y en grupo, con no leídos, respuestas y avisos solo a sus miembros', async (t) => {
+  const { base, call, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const ninguno = '00000000-0000-0000-0000-000000000000';
+
+  // La cuenta del equipo no tiene buzón; uno no se escribe a sí mismo.
+  assert.equal((await call('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id })).status, 403);
+  assert.equal((await diego.call('POST', '/buzon', { tipo: 'directa', con: diego.perfil.id })).status, 422);
+  assert.equal((await diego.call('POST', '/buzon', { tipo: 'directa', con: ninguno })).status, 422);
+
+  // De a dos: abrirla otra vez devuelve la misma. Solo Favio se entera del mensaje (Junior no).
+  const { conversacion } = await diego.data('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id, texto: 'Hola, ¿viste #1?' });
+  assert.equal((await favio.data('POST', '/buzon', { tipo: 'directa', con: diego.perfil.id })).conversacion.id, conversacion.id);
+  const [eventosFavio, eventosJunior] = await Promise.all([
+    leerEventos(base, favio.headers, {
+      alConectar: () => diego.call('POST', `/buzon/${conversacion.id}/mensajes`, { texto: '¿Tienes un minuto?' }),
+    }),
+    leerEventos(base, junior.headers, { esperaMs: 800 }),
+  ]);
+  assert.deepEqual(eventosFavio, [{ tipo: 'buzon', conversacion_id: conversacion.id }]);
+  assert.equal(eventosJunior.filter((e) => e.tipo === 'buzon').length, 0);
+
+  let [deFavio] = (await favio.data('GET', '/buzon')).conversaciones;
+  assert.deepEqual([deFavio.tipo, deFavio.sin_leer, deFavio.ultimo.texto, deFavio.ultimo.autor], ['directa', 2, '¿Tienes un minuto?', 'Diego']);
+  assert.deepEqual((await junior.data('GET', '/buzon')).conversaciones, []);
+  assert.equal((await junior.call('GET', `/buzon/${conversacion.id}`)).status, 404);
+  assert.equal((await junior.call('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'Hola' })).status, 404);
+
+  // Responder un mensaje; leer deja en cero los no leídos.
+  const leida = await favio.data('GET', `/buzon/${conversacion.id}`);
+  assert.deepEqual(leida.mensajes.map((m) => [m.autor, m.mio]), [['Diego', false], ['Diego', false]]);
+  const { mensaje } = await favio.data('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'Sí, dime', respuesta_a: leida.mensajes[1].id });
+  assert.deepEqual(mensaje.respuesta, { id: leida.mensajes[1].id, perfil_id: diego.perfil.id, autor: 'Diego', extracto: '¿Tienes un minuto?' });
+  assert.equal(mensaje.mio, true);
+  [deFavio] = (await favio.data('GET', '/buzon')).conversaciones;
+  assert.equal(deFavio.sin_leer, 0);
+  assert.equal((await diego.data('GET', '/buzon')).conversaciones[0].sin_leer, 1);
+  assert.equal((await diego.call('POST', `/buzon/${conversacion.id}/leida`)).status, 200);
+  assert.equal((await diego.data('GET', '/buzon')).conversaciones[0].sin_leer, 0);
+
+  // Cada uno borra solo lo suyo; la respuesta queda con la cita borrada.
+  assert.equal((await diego.call('DELETE', `/buzon/mensajes/${mensaje.id}`)).status, 403);
+  assert.equal((await diego.call('DELETE', `/buzon/mensajes/${leida.mensajes[1].id}`)).status, 200);
+  const despues = await diego.data('GET', `/buzon/${conversacion.id}`);
+  assert.deepEqual(despues.mensajes.at(-1).respuesta, { id: leida.mensajes[1].id, borrado: true });
+
+  // Archivar y silenciar son de cada uno; un mensaje nuevo la saca del archivo.
+  await favio.data('PATCH', `/buzon/${conversacion.id}`, { archivada: true, silenciada: true });
+  [deFavio] = (await favio.data('GET', '/buzon')).conversaciones;
+  assert.deepEqual([deFavio.archivada, deFavio.silenciada], [true, true]);
+  assert.equal((await diego.data('GET', '/buzon')).conversaciones[0].archivada, false);
+  await diego.data('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'Otra cosa' });
+  [deFavio] = (await favio.data('GET', '/buzon')).conversaciones;
+  assert.deepEqual([deFavio.archivada, deFavio.silenciada], [false, true]);
+
+  // Grupo: con nombre; cualquiera suma gente o le cambia el nombre (queda un aviso) y cada uno se puede salir.
+  assert.equal((await diego.call('POST', '/buzon', { tipo: 'grupo', titulo: 'Solo yo', miembros: [diego.perfil.id] })).status, 422);
+  const { conversacion: grupo } = await diego.data('POST', '/buzon', { tipo: 'grupo', titulo: 'Lanzamiento', miembros: [favio.perfil.id], texto: 'Arrancamos' });
+  assert.deepEqual(grupo.miembros.map((m) => m.perfil_id), [diego.perfil.id, favio.perfil.id]);
+  assert.equal((await favio.call('PATCH', `/buzon/${conversacion.id}`, { titulo: 'X' })).status, 422);
+  await favio.data('PATCH', `/buzon/${grupo.id}`, { agregar: [junior.perfil.id], titulo: 'Lanzamiento Vendeizi' });
+  const delGrupo = await junior.data('GET', `/buzon/${grupo.id}`);
+  assert.equal(delGrupo.conversacion.titulo, 'Lanzamiento Vendeizi');
+  assert.deepEqual(delGrupo.mensajes.map((m) => [m.tipo, m.autor, m.texto]), [
+    ['aviso', 'Diego', 'creó el grupo con Favio'],
+    ['mensaje', 'Diego', 'Arrancamos'],
+    ['aviso', 'Favio', 'le cambió el nombre al grupo: «Lanzamiento Vendeizi»'],
+    ['aviso', 'Favio', 'agregó a Junior'],
+  ]);
+  // Los avisos no cuentan como no leídos.
+  assert.equal((await junior.data('GET', '/buzon')).conversaciones[0].sin_leer, 1);
+  assert.deepEqual(await junior.data('PATCH', `/buzon/${grupo.id}`, { salir: true }), { ok: true });
+  assert.equal((await junior.call('GET', `/buzon/${grupo.id}`)).status, 404);
+  assert.equal((await diego.data('GET', `/buzon/${grupo.id}`)).mensajes.at(-1).texto, 'salió del grupo');
+});
+
+test('buzón: una sugerencia anónima no dice quién la dejó, se responde y se vuelve pendiente', async (t) => {
+  const { data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const { area } = await data('POST', '/areas', { nombre: 'RRHH', miembros: [favio.perfil.id, diego.perfil.id] });
+
+  assert.equal((await junior.call('POST', '/buzon', { tipo: 'sugerencia', titulo: 'Algo', texto: 'Algo' })).status, 422);
+  const { conversacion } = await junior.data('POST', '/buzon', {
+    tipo: 'sugerencia', titulo: 'Horario flexible', texto: 'Que los viernes se pueda salir a las 4', anonima: true, area_id: area.id,
+  });
+  assert.deepEqual([conversacion.estado, conversacion.mia, conversacion.creado_por], ['abierta', true, junior.perfil.id]);
+
+  // Quienes la reciben no ven quién fue: ni en la conversación, ni en sus miembros, ni en los mensajes.
+  const vista = await favio.data('GET', `/buzon/${conversacion.id}`);
+  assert.deepEqual([vista.conversacion.creado_por, vista.conversacion.mia, vista.conversacion.anonima], [null, false, true]);
+  assert.deepEqual(vista.conversacion.miembros.map((m) => m.perfil_id).sort(), [diego.perfil.id, favio.perfil.id].sort());
+  assert.deepEqual(vista.mensajes.map((m) => [m.autor, m.perfil_id, m.anonimo]), [['Anónimo', null, true]]);
+  assert.ok(!JSON.stringify(vista).includes(junior.perfil.id));
+  assert.ok(!JSON.stringify(vista).includes('Junior'));
+
+  // Responder la marca respondida; quien la dejó contesta y sigue anónimo para los demás (pero sabe que es suyo).
+  await favio.data('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'Buena idea, lo vemos el lunes' });
+  const { mensaje } = await junior.data('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'Gracias' });
+  assert.deepEqual([mensaje.autor, mensaje.mio, mensaje.perfil_id], ['Anónimo', true, junior.perfil.id]);
+  const deDiego = await diego.data('GET', `/buzon/${conversacion.id}`);
+  assert.equal(deDiego.conversacion.estado, 'respondida');
+  assert.ok(!JSON.stringify(deDiego).includes(junior.perfil.id));
+
+  // Quien la dejó no la vuelve pendiente; quien la recibió sí, y queda cerrada con un aviso.
+  assert.equal((await junior.call('POST', `/buzon/${conversacion.id}/pendiente`, {})).status, 403);
+  const { pendiente, conversacion: cerrada } = await favio.data('POST', `/buzon/${conversacion.id}/pendiente`, { perfil_id: favio.perfil.id });
+  assert.deepEqual([pendiente.texto, pendiente.area_id, pendiente.perfil_id, pendiente.creado_por], ['Horario flexible', area.id, favio.perfil.id, favio.perfil.id]);
+  assert.deepEqual([cerrada.estado, cerrada.pendiente_numero], ['cerrada', pendiente.numero]);
+  assert.ok(!JSON.stringify(pendiente).includes('Junior'));
+  assert.equal((await favio.call('POST', `/buzon/${conversacion.id}/pendiente`, {})).status, 409);
+  const final = await junior.data('GET', `/buzon/${conversacion.id}`);
+  assert.equal(final.mensajes.at(-1).texto, `creó el pendiente #${pendiente.numero} a partir de esta sugerencia`);
+
+  // Una sugerencia con nombre, para una persona: la ven quien la dejó y esa persona.
+  const { conversacion: conNombre } = await junior.data('POST', '/buzon', { tipo: 'sugerencia', titulo: 'Más café', texto: 'Por favor', personas: [diego.perfil.id] });
+  assert.equal((await diego.data('GET', `/buzon/${conNombre.id}`)).mensajes[0].autor, 'Junior');
+  assert.equal((await favio.call('GET', `/buzon/${conNombre.id}`)).status, 404);
+  assert.equal((await diego.data('PATCH', `/buzon/${conNombre.id}`, { estado: 'cerrada' })).conversacion.estado, 'cerrada');
+});
+
+test('avisos por correo: los mensajes del buzón sin leer van en su caja, una vez, y no los de una conversación silenciada', async (t) => {
+  const enviados = [];
+  const correo = { enviar: async (mensaje) => enviados.push(mensaje) };
+  const { server, entrarComo } = await startServer(t, { correo, reglasCorreo: { zona: 'UTC' }, urlTablero: 'https://tablero.ejemplo/pendientes/' });
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  await favio.call('PATCH', `/perfiles/${favio.perfil.id}`, { correo: 'favio@ejemplo.com' });
+  const vuelta = (momento) => server.mandarAvisosPorCorreo(momento);
+  const { conversacion } = await diego.data('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id, texto: '¿Revisas lo del login hoy?' });
+  const { conversacion: silenciada } = await junior.data('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id, texto: 'Nada urgente' });
+  await favio.data('PATCH', `/buzon/${silenciada.id}`, { silenciada: true });
+
+  await vuelta(enDias(1));
+  assert.equal(enviados.length, 1);
+  assert.equal(enviados[0].subject, '💬 Diego te escribió en el buzón');
+  for (const parte of ['UN MENSAJE SIN LEER', '• «Diego»\n  > Diego: ¿Revisas lo del login hoy?', `?buzon=${conversacion.id}`]) {
+    assert.ok(enviados[0].text.includes(parte), parte);
+  }
+  assert.ok(!enviados[0].text.includes('Nada urgente'));
+  // Lo mismo no se repite en el próximo correo.
+  await vuelta(enDias(3));
+  assert.equal(enviados.length, 1);
+});
+
+test('buzón: adjuntos (fotos y archivos, también por partes) que solo ven sus miembros y se van al borrar el mensaje', async (t) => {
+  const { base, dataDir, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const { conversacion } = await diego.data('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id });
+  const subir = (quien, cuerpo, headers = {}) => fetch(`${base}/api/pendientes/buzon/${conversacion.id}/archivos`, {
+    method: 'POST', headers: { ...quien.headers, 'X-Nombre-Archivo': encodeURIComponent('captura 1.png'), ...headers }, body: cuerpo,
+  });
+
+  // Un borrador lo ve solo quien lo subió; alguien que no está en la conversación no puede subir.
+  assert.equal((await subir(junior, PNG)).status, 404);
+  const { archivo: foto } = await (await subir(diego, PNG)).json();
+  assert.deepEqual([foto.nombre, foto.tipo, foto.tamano, foto.mensaje_id], ['captura 1.png', 'image/png', PNG.length, null]);
+  assert.equal((await diego.call('GET', `/buzon/archivos/${foto.id}`)).status, 200);
+  assert.equal((await favio.call('GET', `/buzon/archivos/${foto.id}`)).status, 404);
+
+  // Lo grande, por partes.
+  const grande = Buffer.from('%PDF-1.4 un pdf de prueba');
+  let { archivo: pdf } = await (await subir(diego, grande.subarray(0, 10), { 'X-Tamano': String(grande.length), 'X-Nombre-Archivo': 'informe.pdf' })).json();
+  assert.equal(pdf.subido, 10);
+  const parte = await fetch(`${base}/api/pendientes/buzon/archivos/${pdf.id}/partes?desde=10`, { method: 'POST', headers: diego.headers, body: grande.subarray(10) });
+  ({ archivo: pdf } = await parte.json());
+  assert.deepEqual([pdf.subido, pdf.tipo], [null, 'application/pdf']);
+
+  // Un mensaje puede ser solo adjuntos; un adjunto no se usa dos veces ni se adjunta el de otro.
+  assert.equal((await favio.call('POST', `/buzon/${conversacion.id}/mensajes`, { archivos: [foto.id] })).status, 422);
+  const { mensaje } = await diego.data('POST', `/buzon/${conversacion.id}/mensajes`, { archivos: [foto.id, pdf.id] });
+  assert.deepEqual([mensaje.texto, mensaje.archivos.map((a) => a.nombre)], ['', ['captura 1.png', 'informe.pdf']]);
+  assert.equal((await diego.call('POST', `/buzon/${conversacion.id}/mensajes`, { texto: 'otra vez', archivos: [foto.id] })).status, 422);
+  assert.equal((await diego.call('POST', `/buzon/${conversacion.id}/mensajes`, {})).status, 422);
+  assert.equal((await favio.data('GET', '/buzon')).conversaciones[0].ultimo.texto, '📎 2 archivos');
+  const vista = await favio.call('GET', `/buzon/archivos/${foto.id}`);
+  assert.deepEqual([vista.status, vista.headers.get('content-type'), Buffer.from(await vista.arrayBuffer()).equals(PNG)], [200, 'image/png', true]);
+  assert.equal((await junior.call('GET', `/buzon/archivos/${foto.id}`)).status, 404);
+  // Ya en un mensaje no se quita suelto.
+  assert.equal((await diego.call('DELETE', `/buzon/archivos/${foto.id}`)).status, 409);
+
+  // Un enlace firmado (para el <video>) sirve sin contraseña.
+  const { url } = await favio.data('GET', `/buzon/archivos/${pdf.id}/enlace`);
+  assert.equal((await fetch(`${base}${url}`)).status, 200);
+
+  // Responder una foto cita «📷 Foto»; borrar el mensaje se lleva sus adjuntos y su contenido del disco.
+  const { conversacion: otra } = await diego.data('POST', '/buzon', { tipo: 'directa', con: junior.perfil.id });
+  const sola = (await (await fetch(`${base}/api/pendientes/buzon/${otra.id}/archivos`, { method: 'POST', headers: { ...diego.headers, 'X-Nombre-Archivo': 'x.png' }, body: PNG })).json()).archivo;
+  const { mensaje: conFoto } = await diego.data('POST', `/buzon/${otra.id}/mensajes`, { archivos: [sola.id] });
+  const { mensaje: respuesta } = await junior.data('POST', `/buzon/${otra.id}/mensajes`, { texto: '¡Linda!', respuesta_a: conFoto.id });
+  assert.equal(respuesta.respuesta.extracto, '📷 Foto');
+  assert.ok(blobs(dataDir).includes(sha(PNG)));
+  assert.equal((await diego.call('DELETE', `/buzon/mensajes/${mensaje.id}`)).status, 200);
+  assert.equal((await favio.call('GET', `/buzon/archivos/${foto.id}`)).status, 404);
+  assert.ok(blobs(dataDir).includes(sha(PNG)), 'la misma foto sigue en el otro mensaje');
+  assert.ok(!blobs(dataDir).includes(sha(grande)));
+  await diego.call('DELETE', `/buzon/mensajes/${conFoto.id}`);
+  assert.ok(!blobs(dataDir).includes(sha(PNG)));
+});

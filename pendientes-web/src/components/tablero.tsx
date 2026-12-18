@@ -87,11 +87,13 @@ import { InstalarDialog } from "@/components/instalar-dialog"
 import { MemoriaDialog } from "@/components/memoria-dialog"
 import { AreasDialog } from "@/components/areas-dialog"
 import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
+import { BuzonDialog } from "@/components/buzon"
 import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
 import { MarcasDeTarjeta } from "@/components/urgente"
 import { AvanceDeTarjeta, type Avance } from "@/components/partes-pendiente"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
+import { useBuzon } from "@/lib/buzon"
 import { McpDialog } from "@/components/mcp-dialog"
 import { NuevaTarjeta, type DatosNuevaTarjeta } from "@/components/nueva-tarjeta"
 import { IlustracionColumna } from "@/components/ilustraciones"
@@ -334,6 +336,7 @@ type Ventana =
   | "areas"
   | "anuncios"
   | "checklists"
+  | "buzon"
 
 // Tocar un botón dentro de la tarjeta no debe empezar a arrastrarla.
 const detener = (event: SyntheticEvent) => event.stopPropagation()
@@ -529,7 +532,12 @@ export function Tablero({
   // Un enlace con ?p=<id> (el de WhatsApp, por ejemplo) abre ese pendiente.
   const [abierto, setAbierto] = useState(() => new URLSearchParams(window.location.search).get("p"))
   // ?anuncios (el enlace de los correos) abre los anuncios.
-  const [ventana, setVentana] = useState<Ventana | null>(() => (new URLSearchParams(window.location.search).has("anuncios") ? "anuncios" : null))
+  const [ventana, setVentana] = useState<Ventana | null>(() => {
+    const parametros = new URLSearchParams(window.location.search)
+    return parametros.has("buzon") ? "buzon" : parametros.has("anuncios") ? "anuncios" : null
+  })
+  // La conversación que se ve en el buzón (?buzon=<id> la abre, por ejemplo desde el correo).
+  const [conversacionElegida, setConversacionElegida] = useState<string | null>(() => new URLSearchParams(window.location.search).get("buzon") || null)
   const instalacion = useInstalacion()
   // Abierta una vez, Perfiles queda montada para que se cierre con su animación.
   const [perfilesAbiertos, setPerfilesAbiertos] = useState(false)
@@ -677,7 +685,8 @@ export function Tablero({
   useCambios((cambio) => {
     // El aviso de un pendiente que esperaba su tipo es la respuesta de la IA: el tipo llega con la recarga.
     if (cambio.pendiente_id && eligiendoTipo.has(cambio.pendiente_id)) dejarDeElegir(cambio.pendiente_id, 1500)
-    if (cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cambio.tipo !== "memoria" && cambio.tipo !== "anuncios") recargarPronto()
+    // El buzón es aparte: no cambia el tablero.
+    if (!["ia", "presencia", "memoria", "anuncios", "buzon"].includes(cambio.tipo)) recargarPronto()
   })
 
   const dejarDeElegir = useCallback((id: string, enMs: number) => {
@@ -973,6 +982,40 @@ export function Tablero({
     const url = new URL(window.location.href)
     if (!url.searchParams.has("anuncios")) return
     url.searchParams.delete("anuncios")
+    window.history.replaceState(null, "", url)
+  }, [ventana])
+
+  // Buzón: mensajes privados y sugerencias. Un mensaje nuevo suena y avisa (salvo que se esté leyendo esa conversación).
+  const {
+    conversaciones,
+    recargar: recargarBuzon,
+    marcarLeida: marcarConversacionLeida,
+    sinLeer: mensajesSinLeer,
+  } = useBuzon(credenciales, usuario?.perfil_id ?? null, perfilesPorId, {
+    leyendo: ventana === "buzon" ? conversacionElegida : null,
+    // Con el buzón abierto basta con que suene y suba en la lista (su capa no deja tocar el aviso).
+    onNuevo: ({ conversacion, nombre, autor, texto }) =>
+      ventana !== "buzon" &&
+      toast(conversacion.tipo === "directa" ? nombre : `${autor} · ${nombre}`, {
+        id: `buzon-${conversacion.id}`,
+        duration: 10_000,
+        description: texto.length > 140 ? `${texto.slice(0, 140)}…` : texto,
+        icon: <Inbox className="size-4" />,
+        action: {
+          label: "Abrir",
+          onClick: () => {
+            setConversacionElegida(conversacion.id)
+            setVentana("buzon")
+          },
+        },
+      }),
+    onSalir,
+  })
+  useEffect(() => {
+    if (ventana === "buzon") return
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has("buzon")) return
+    url.searchParams.delete("buzon")
     window.history.replaceState(null, "", url)
   }, [ventana])
 
@@ -1865,6 +1908,22 @@ export function Tablero({
                 perfilesPorId={perfilesPorId}
                 onAbrir={abrirPendiente}
               />
+            )}
+            {usuario?.perfil_id && (
+              <Button
+                variant="ghost"
+                className="relative px-2.5"
+                onClick={() => setVentana("buzon")}
+                aria-label={mensajesSinLeer ? `Buzón: ${mensajesSinLeer} ${mensajesSinLeer === 1 ? "conversación" : "conversaciones"} sin leer` : "Buzón"}
+                title="Buzón: mensajes privados y sugerencias"
+              >
+                <Inbox /> <span className="hidden 2xl:inline">Buzón</span>
+                {mensajesSinLeer > 0 && (
+                  <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums">
+                    {mensajesSinLeer > 9 ? "9+" : mensajesSinLeer}
+                  </span>
+                )}
+              </Button>
             )}
             <Button
               variant="ghost"
@@ -2813,6 +2872,33 @@ export function Tablero({
           areasPorId={areasPorId}
           perfilesPorId={perfilesPorId}
           onAnuncios={setAnuncios}
+        />
+      )}
+      {usuario?.perfil_id && (
+        <BuzonDialog
+          abierto={ventana === "buzon"}
+          onAbiertoChange={(siguiente) => setVentana(siguiente ? "buzon" : null)}
+          credenciales={credenciales}
+          yo={usuario.perfil_id}
+          perfiles={perfiles}
+          perfilesPorId={perfilesPorId}
+          areas={areas}
+          conversaciones={conversaciones}
+          elegida={conversacionElegida}
+          onElegir={setConversacionElegida}
+          onMarcarLeida={marcarConversacionLeida}
+          onRecargar={recargarBuzon}
+          referencias={{
+            porNumero: pendientesPorNumero,
+            perfilesPorId,
+            catalogo,
+            onAbrir: (id) => {
+              setVentana(null)
+              setAbierto(id)
+              setChatEnfocado(null)
+            },
+          }}
+          onSalir={onSalir}
         />
       )}
       <AnunciosDialog

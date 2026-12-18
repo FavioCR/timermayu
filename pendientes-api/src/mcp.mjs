@@ -50,6 +50,10 @@ cambia o lo pausa (solo cuando el usuario lo pida).
 Partes: un trabajo grande (un lanzamiento, una campaña) puede ser un pendiente padre con otros pendientes como sus partes
 (parte_de en crear_pendiente o actualizar_pendiente; un solo nivel). Cada parte es un pendiente normal, con su responsable.
 ver_pendiente del padre trae sus partes y el avance: úsalo para responder qué falta, quién tiene qué y qué está trabado.
+Buzón: mensajes privados entre personas (de a dos o en grupo) y sugerencias para un área o para algunas personas, que
+pueden ser anónimas (nadie ve quién la dejó). ver_buzon muestra las conversaciones y lee una; enviar_mensaje escribe y
+dejar_sugerencia deja una: solo cuando el usuario lo pida, con el texto que aprobó. Un mensaje del buzón no es un mensaje
+en el chat de un pendiente: lo que es sobre un pendiente va en su chat (comentar_pendiente). mi_bandeja trae los mensajes sin leer.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -661,6 +665,61 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'ver_buzon',
+    title: 'Ver el buzón',
+    description: 'Tus conversaciones del buzón (mensajes privados de a dos o en grupo, y sugerencias), la más reciente primero, con cuántos '
+      + 'mensajes no leíste. Con conversacion, trae sus mensajes (los últimos 30) y la deja leída.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversacion: { type: 'string', description: 'Cuál leer: el nombre de la persona, el del grupo, el asunto de la sugerencia o su id.' },
+        solo_sin_leer: { type: 'boolean', description: 'En la lista, solo las que tienen mensajes sin leer.' },
+      },
+    },
+    annotations: LECTURA,
+  },
+  {
+    name: 'enviar_mensaje',
+    title: 'Enviar un mensaje por el buzón',
+    description: 'Manda un mensaje privado por el buzón: a una persona, a varias (abre un grupo con nombre, o usa el que ya tiene exactamente a '
+      + 'esas personas) o en una conversación que ya existe. Les suena enseguida a quienes lo reciben. Solo cuando el usuario lo pida, con el '
+      + 'texto que aprobó. Lo que es sobre un pendiente va en su chat (comentar_pendiente), no aquí.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        texto: { type: 'string', description: 'El mensaje (hasta 4000 caracteres). #12 enlaza a ese pendiente.' },
+        para: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description: 'A quién: un nombre (de ver_contexto) o varios. Con varios hace falta grupo, salvo que ya haya uno con justo esas personas.',
+        },
+        grupo: { type: 'string', description: 'El nombre del grupo nuevo, cuando va a varias personas.' },
+        conversacion: { type: 'string', description: 'En vez de para: una conversación que ya existe (nombre del grupo, asunto de la sugerencia o id, como en ver_buzon).' },
+      },
+      required: ['texto'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'dejar_sugerencia',
+    title: 'Dejar una sugerencia en el buzón',
+    description: 'Deja una sugerencia (una idea, una queja, un pedido) para un área o para algunas personas; puede ser anónima: nadie en el '
+      + 'tablero ve quién la dejó, ni en sus respuestas. Quienes la reciben la contestan y la pueden volver un pendiente. '
+      + 'Solo cuando el usuario lo pida, con el texto que aprobó.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        asunto: { type: 'string', description: 'De qué trata, en pocas palabras.' },
+        texto: { type: 'string', description: 'La sugerencia (hasta 4000 caracteres).' },
+        area: { type: 'string', description: 'Para qué área (de ver_contexto): le llega a sus personas.' },
+        personas: { type: 'array', items: { type: 'string' }, description: 'Para qué personas (además del área, o en vez de ella).' },
+        anonima: { type: 'boolean', description: 'true para que no se sepa quién la dejó. Solo si el usuario lo pide.' },
+      },
+      required: ['asunto', 'texto'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'editar_tipos',
     title: 'Crear o quitar tipos de un área',
     description: 'Los tipos de un área (lo que va antes del título: "fix", "post", "compra"…): agrega tipos nuevos, quita los que sobran o le pone '
@@ -984,6 +1043,40 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   }
 
   // Un anuncio con nombres: para quién es, quiénes lo leyeron y a quiénes les falta.
+  // Cómo se llama una conversación: la otra persona, el nombre del grupo o el asunto de la sugerencia.
+  function nombreDeConversacion(cat, c) {
+    if (c.tipo === 'grupo') return c.titulo;
+    if (c.tipo === 'sugerencia') return `Sugerencia: ${c.titulo}`;
+    return nombreDe(cat, c.miembros.find((m) => m.perfil_id !== yo)?.perfil_id) ?? 'Alguien que ya no está';
+  }
+  function conversacionResumen(cat, c) {
+    return {
+      id: c.id,
+      nombre: nombreDeConversacion(cat, c),
+      tipo: { directa: 'de a dos', grupo: 'grupo', sugerencia: c.anonima ? 'sugerencia anónima' : 'sugerencia' }[c.tipo],
+      ...(c.tipo !== 'directa' && { miembros: c.miembros.map((m) => nombreDe(cat, m.perfil_id)) }),
+      ...(c.tipo === 'sugerencia' && {
+        estado: c.estado,
+        ...(c.mia ? { la_dejaste_tu: true } : c.creado_por && { la_dejo: nombreDe(cat, c.creado_por) }),
+        ...(c.area_id && { para_area: nombreDeArea(cat, c.area_id) }),
+        ...(c.pendiente_numero && { se_volvio: `#${c.pendiente_numero}` }),
+      }),
+      sin_leer: c.sin_leer,
+      ...(c.silenciada && { silenciada: true }),
+      ...(c.archivada && { archivada: true }),
+      ...(c.ultimo && { ultimo: `${c.ultimo.mio ? 'Tú' : c.ultimo.autor}: ${c.ultimo.texto.slice(0, 140)}`, ultimo_en: c.ultimo.creado_en }),
+    };
+  }
+  // La conversación que se nombra: por id, por la persona (de a dos), por el nombre del grupo o el asunto de la sugerencia.
+  function conversacionDe(cat, conversaciones, valor) {
+    const buscado = normal(valor);
+    const exacta = conversaciones.filter((c) => c.id === valor || normal(nombreDeConversacion(cat, c)) === buscado || normal(c.titulo ?? '') === buscado);
+    const opciones = exacta.length ? exacta : conversaciones.filter((c) => normal(nombreDeConversacion(cat, c)).includes(buscado));
+    if (opciones.length === 1) return opciones[0];
+    const nombres = (lista) => lista.map((c) => nombreDeConversacion(cat, c)).join('; ');
+    if (opciones.length > 1) throw new ErrorDeHerramienta(`Hay varias conversaciones "${valor}": ${nombres(opciones)}. Indica cuál (o su id).`);
+    throw new ErrorDeHerramienta(`No tienes una conversación "${valor}". Las tuyas: ${nombres(conversaciones) || 'ninguna'}. Para escribirle a alguien nuevo usa para.`);
+  }
   function anuncioResumen(cat, a) {
     return {
       id: a.id,
@@ -1200,6 +1293,83 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       return { publicado: anuncioResumen(cat, anuncio), avisados: anuncio.destinatarios.length, enlace: `${urlTablero}?anuncios` };
     },
 
+    async ver_buzon(args) {
+      if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.' };
+      const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+      if (args.conversacion === undefined || args.conversacion === null || String(args.conversacion).trim() === '') {
+        const lista = conversaciones.filter((c) => !args.solo_sin_leer || c.sin_leer > 0);
+        return {
+          conversaciones: lista.map((c) => conversacionResumen(cat, c)),
+          ...(lista.length === 0 && { nota: args.solo_sin_leer ? 'No tienes mensajes sin leer.' : 'Tu buzón está vacío.' }),
+        };
+      }
+      const elegida = conversacionDe(cat, conversaciones, args.conversacion);
+      const { conversacion, mensajes, hay_mas: hayMas } = await api('GET', `/buzon/${elegida.id}`);
+      await api('POST', `/buzon/${elegida.id}/leida`);
+      return {
+        conversacion: conversacionResumen(cat, { ...conversacion, sin_leer: 0 }),
+        mensajes: mensajes.slice(-30).map((m) => (m.tipo === 'aviso'
+          ? { aviso: `${m.autor} ${m.texto}`, en: m.creado_en }
+          : {
+            de: m.mio ? `${m.autor} (tú)` : m.autor,
+            ...(m.texto && { texto: m.texto }),
+            ...(m.archivos?.length > 0 && { adjuntos: m.archivos.map((archivo) => `${archivo.nombre} (${archivo.tipo})`) }),
+            ...(m.respuesta && { responde_a: m.respuesta.borrado ? '(un mensaje borrado)' : `${m.respuesta.autor}: ${m.respuesta.extracto}` }),
+            en: m.creado_en,
+          })),
+        ...((hayMas || mensajes.length > 30) && { nota: 'Hay mensajes anteriores: estos son los últimos 30.' }),
+        enlace: `${urlTablero}?buzon=${elegida.id}`,
+      };
+    },
+
+    async enviar_mensaje(args) {
+      if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.');
+      const texto = typeof args.texto === 'string' ? args.texto.trim() : '';
+      if (!texto) throw new ErrorDeHerramienta('Indica el texto del mensaje.');
+      const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+      let id;
+      if (args.conversacion) {
+        id = conversacionDe(cat, conversaciones, args.conversacion).id;
+      } else {
+        const para = [...new Set((Array.isArray(args.para) ? args.para : [args.para]).filter((nombre) => nombre != null && String(nombre).trim())
+          .map((nombre) => perfilDe(cat, nombre)).filter((perfilId) => perfilId && perfilId !== yo))];
+        if (para.length === 0) throw new ErrorDeHerramienta('Indica a quién (para) o en qué conversación.');
+        if (para.length === 1) {
+          ({ conversacion: { id } } = await api('POST', '/buzon', { tipo: 'directa', con: para[0] }));
+        } else {
+          const mismas = (c) => c.tipo === 'grupo' && c.miembros.length === para.length + 1 && para.every((p) => c.miembros.some((m) => m.perfil_id === p));
+          id = conversaciones.find(mismas)?.id;
+          if (!id) {
+            const grupo = typeof args.grupo === 'string' ? args.grupo.trim() : '';
+            if (!grupo) throw new ErrorDeHerramienta('Para varias personas hace falta el nombre del grupo (grupo). Pregúntale al usuario cómo llamarlo.');
+            ({ conversacion: { id } } = await api('POST', '/buzon', { tipo: 'grupo', titulo: grupo, miembros: para }));
+          }
+        }
+      }
+      const { mensaje } = await api('POST', `/buzon/${id}/mensajes`, { texto });
+      const { conversacion } = await api('GET', `/buzon/${id}`);
+      return { enviado: { a: nombreDeConversacion(cat, conversacion), texto: mensaje.texto, en: mensaje.creado_en }, enlace: `${urlTablero}?buzon=${id}` };
+    },
+
+    async dejar_sugerencia(args) {
+      if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.');
+      const cat = await catalogo();
+      const areaId = args.area ? areaDe(cat, args.area) : null;
+      const personas = (args.personas ?? []).map((nombre) => perfilDe(cat, nombre)).filter(Boolean);
+      if (!areaId && personas.length === 0) {
+        throw new ErrorDeHerramienta(`Indica para qué área o para qué personas es. Áreas: ${cat.areas.map((a) => a.nombre).join(', ') || 'ninguna'}.`);
+      }
+      const { conversacion } = await api('POST', '/buzon', {
+        tipo: 'sugerencia', titulo: String(args.asunto ?? ''), texto: String(args.texto ?? ''), anonima: Boolean(args.anonima),
+        ...(areaId && { area_id: areaId }), personas,
+      });
+      return {
+        dejada: conversacionResumen(cat, conversacion),
+        ...(conversacion.anonima && { nota: 'Es anónima: quienes la reciben no ven quién la dejó, tampoco en tus respuestas.' }),
+        enlace: `${urlTablero}?buzon=${conversacion.id}`,
+      };
+    },
+
     async editar_tipos(args) {
       const cat = await catalogo();
       const areaId = areaDe(cat, String(args.area ?? ''));
@@ -1316,10 +1486,13 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene bandeja: conéctate con tu perfil.' };
       const quien = await enNombreDe(args.como);
       // Los pendientes, los que ve el agente; los avisos, los de la persona. Leerlos no los marca como leídos.
-      const [{ pendientes }, avisos, cat, { observaciones }, { anuncios }] = await Promise.all([
+      const [{ pendientes }, avisos, cat, { observaciones }, { anuncios }, { conversaciones }] = await Promise.all([
         api('GET', ''), quien.api('GET', '/notificaciones'), catalogo(), api('GET', '/observaciones?estado=abierta'),
         quien.id === yo ? api('GET', '/anuncios') : { anuncios: [] },
+        // El buzón es privado: el de la persona conectada, no el de alguien en cuyo nombre se actúa.
+        quien.id === yo ? api('GET', '/buzon') : { conversaciones: [] },
       ]);
+      const conMensajes = conversaciones.filter((c) => c.sin_leer > 0 && !c.silenciada);
       const anunciosSinLeer = anuncios.filter((a) => a.para_mi && !a.leido);
       const mias = observaciones.filter((o) => o.pendiente?.perfil_id === quien.id || o.perfil_id === quien.id);
       // Los checklists: los de hoy sin terminar van aparte; los incumplidos de la última semana, los suyos y los que programó.
@@ -1349,6 +1522,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         me_piden_revisar: pendientes.filter((p) => p.revisiones.some((r) => r.revisor_id === quien.id)).map((p) => resumen(cat, p)),
         ...(mias.length > 0 && { observaciones_abiertas: mias.map((o) => observacionResumen(cat, o)) }),
         ...(anunciosSinLeer.length > 0 && { anuncios_sin_leer: anunciosSinLeer.map((a) => anuncioResumen(cat, a)) }),
+        ...(conMensajes.length > 0 && { mensajes_sin_leer: conMensajes.map((c) => conversacionResumen(cat, c)) }),
         avisos_sin_leer: avisos.notificaciones.filter((n) => !n.leida).map(({ actividad: a }) => ({
           de: a.autor, ...(a.via && { via_agente: true }), que: a.tipo, pendiente: a.texto_pendiente, pendiente_id: a.pendiente_id, datos: a.datos, en: a.creado_en,
         })),

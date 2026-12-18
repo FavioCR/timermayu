@@ -168,7 +168,7 @@ export function Notificaciones({
   }, [])
 
   // Cualquier cambio de otra persona puede traer un aviso nuevo.
-  useCambios((cambio) => cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cargar())
+  useCambios((cambio) => cambio.tipo !== "ia" && cambio.tipo !== "presencia" && cambio.tipo !== "buzon" && cargar())
 
   // El intervalo se arma una vez por sesión y siempre usa el `cargar` del último render.
   const cargarActual = useRef(cargar)

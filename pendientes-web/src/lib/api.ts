@@ -249,6 +249,55 @@ export type Anuncio = {
   leido: boolean
 }
 
+// Buzón: una conversación de a dos, un grupo o una sugerencia (para un área o para algunas personas, quizá anónima: entonces
+// creado_por es null para todos menos para quien la dejó, y sus mensajes salen como «Anónimo»).
+export type Conversacion = {
+  id: string
+  tipo: "directa" | "grupo" | "sugerencia"
+  titulo: string | null
+  anonima: boolean
+  creado_por: string | null
+  mia: boolean
+  area_id: string | null
+  estado: "abierta" | "respondida" | "cerrada" | null
+  pendiente_id: string | null
+  pendiente_numero: number | null
+  miembros: { perfil_id: string; leido_en: string | null }[]
+  ultimo: MensajeBuzon | null
+  sin_leer: number
+  silenciada: boolean
+  archivada: boolean
+  creado_en: string
+  ultimo_en: string
+}
+
+// Un adjunto de un mensaje del buzón (subido antes de enviarlo: hasta entonces mensaje_id es null).
+export type ArchivoBuzon = { id: string; nombre: string; tipo: string; tamano: number; mensaje_id?: string | null; subido?: number | null }
+
+// Un mensaje del buzón; «aviso» lo pone el tablero (alguien entró al grupo, se creó un pendiente…). respuesta: el que contesta.
+export type MensajeBuzon = {
+  id: string
+  conversacion_id: string
+  tipo: "mensaje" | "aviso"
+  perfil_id: string | null
+  autor: string
+  via: string | null
+  anonimo: boolean
+  mio: boolean
+  // Vacío si el mensaje es solo adjuntos.
+  texto: string
+  archivos: ArchivoBuzon[]
+  creado_en: string
+  respuesta: { id: string; borrado: true } | { id: string; borrado?: undefined; perfil_id: string | null; autor: string; extracto: string } | null
+}
+
+export type NuevaConversacion =
+  | { tipo: "directa"; con: string; texto?: string }
+  | { tipo: "grupo"; titulo: string; miembros: string[]; texto?: string }
+  | { tipo: "sugerencia"; titulo: string; texto: string; anonima: boolean; area_id?: string | null; personas?: string[] }
+
+export type CambiosConversacion = { silenciada?: boolean; archivada?: boolean; titulo?: string; agregar?: string[]; salir?: boolean; estado?: "abierta" | "cerrada" }
+
 export type Memoria = { texto: string; version: number; editado_por: string | null; via: string | null; actualizado_en: string | null }
 
 export type Proyecto = {
@@ -528,6 +577,13 @@ const MENSAJES: Record<string, string> = {
   telefono_invalido: "Escribe el teléfono con código de país, por ejemplo +506 8888 8888.",
   comentario_invalido: "Escribe el mensaje (máximo 2000 caracteres).",
   solo_el_autor: "Solo quien lo escribió lo puede cambiar o borrar.",
+  mensaje_invalido: "Escribe el mensaje (máximo 4000 caracteres).",
+  buzon_con_perfil: "El buzón es de cada persona: entra con tu perfil.",
+  contigo_mismo: "Elige a otra persona.",
+  personas_invalidas: "Alguna de esas personas ya no está. Recarga la página.",
+  sin_destinatarios: "Elige para qué área o para quiénes es (que no seas solo tú).",
+  la_dejaste_tu: "Quien recibió la sugerencia es quien la vuelve pendiente.",
+  ya_es_pendiente: "Esta sugerencia ya se volvió pendiente.",
   aprobar_con_perfil: "Para aprobar, entra con tu perfil.",
   aprobar_solo_hechos: "Solo se aprueba lo que está en Hecho.",
   aprobar_lo_propio: "Lo que está a tu cargo lo aprueba otra persona.",
@@ -880,6 +936,41 @@ async function subirArchivo(credenciales: string, pendienteId: string, archivo: 
   return subido
 }
 
+// Un adjunto del buzón, como uno del chat: lo chico de una vez, lo grande por partes.
+async function subirAlBuzon(credenciales: string, conversacionId: string, archivo: File, onProgreso: (avance: number) => void = () => {}) {
+  if (archivo.size > MAX_ARCHIVO_BYTES) throw new ApiError("archivo_muy_grande", 413)
+  if (archivo.size === 0) throw new ApiError("archivo_vacio", 422)
+  const auth = { Authorization: `Basic ${credenciales}`, "X-Cliente": CLIENTE }
+  const nombre = { "X-Nombre-Archivo": encodeURIComponent(archivo.name) }
+  const avance = (desde: number) => (bytes: number) => onProgreso(Math.min((desde + bytes) / archivo.size, 1))
+  const url = `${BASE}/buzon/${conversacionId}/archivos`
+  let subido =
+    archivo.size <= PARTE_BYTES
+      ? await enviarParte<ArchivoBuzon>(url, { ...auth, ...nombre, "Content-Type": archivo.type || "application/octet-stream" }, archivo, "archivo", avance(0))
+      : await enviarParte<ArchivoBuzon>(
+          url,
+          { ...auth, ...nombre, "Content-Type": "application/octet-stream", "X-Tamano": String(archivo.size) },
+          archivo.slice(0, PARTE_BYTES),
+          "archivo",
+          avance(0)
+        )
+  while (subido.subido !== null && subido.subido !== undefined) {
+    const desde = subido.subido
+    subido = await enviarParte<ArchivoBuzon>(
+      `${BASE}/buzon/archivos/${subido.id}/partes?desde=${desde}`,
+      { ...auth, "Content-Type": "application/octet-stream" },
+      archivo.slice(desde, desde + PARTE_BYTES),
+      "archivo",
+      avance(desde)
+    )
+  }
+  onProgreso(1)
+  return subido
+}
+
+// Dónde se pide un adjunto del buzón (con la contraseña).
+export const urlDeArchivoDelBuzon = (id: string) => `${BASE}/buzon/archivos/${id}`
+
 async function descargarArchivo(credenciales: string, id: string) {
   let response: Response
   try {
@@ -1134,6 +1225,44 @@ export const api = {
       borrar: (credenciales: string, areaId: string, tipoId: string) =>
         pedir<{ area: Area }>(credenciales, "DELETE", `/areas/${areaId}/tipos/${tipoId}`).then((data) => data.area),
     },
+  },
+  buzon: {
+    listar: (credenciales: string) => pedir<{ conversaciones: Conversacion[] }>(credenciales, "GET", "/buzon").then((data) => data.conversaciones),
+    // Los últimos mensajes, o los anteriores a `antes`.
+    abrir: (credenciales: string, id: string, antes?: string) =>
+      pedir<{ conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: boolean }>(
+        credenciales,
+        "GET",
+        `/buzon/${id}${antes ? `?antes=${encodeURIComponent(antes)}` : ""}`
+      ),
+    crear: (credenciales: string, datos: NuevaConversacion) =>
+      pedir<{ conversacion: Conversacion }>(credenciales, "POST", "/buzon", datos).then((data) => data.conversacion),
+    enviar: (credenciales: string, id: string, texto: string, respuestaA?: string | null, archivos: string[] = []) =>
+      pedir<{ mensaje: MensajeBuzon }>(credenciales, "POST", `/buzon/${id}/mensajes`, { texto, respuesta_a: respuestaA ?? null, archivos }).then(
+        (data) => data.mensaje
+      ),
+    subir: subirAlBuzon,
+    // Quitar un adjunto que se subió y al final no se envió.
+    quitarArchivo: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/buzon/archivos/${id}`),
+    descargar: async (credenciales: string, id: string) => {
+      let response: Response
+      try {
+        response = await fetch(urlDeArchivoDelBuzon(id), { headers: { Authorization: `Basic ${credenciales}` } })
+      } catch {
+        throw new ApiError("sin_conexion", 0)
+      }
+      if (!response.ok) throw new ApiError(response.status === 404 ? "not_found" : `http_${response.status}`, response.status)
+      return response.blob()
+    },
+    // Un enlace que sirve sin contraseña por unas horas, para el <video>.
+    enlace: (credenciales: string, id: string) => pedir<{ url: string }>(credenciales, "GET", `/buzon/archivos/${id}/enlace`).then((data) => data.url),
+    borrar: (credenciales: string, mensajeId: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/buzon/mensajes/${mensajeId}`),
+    leida: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "POST", `/buzon/${id}/leida`),
+    // Salirse de un grupo devuelve { ok: true } (ya no se ve).
+    actualizar: (credenciales: string, id: string, cambios: CambiosConversacion) =>
+      pedir<{ conversacion?: Conversacion; ok?: true }>(credenciales, "PATCH", `/buzon/${id}`, cambios).then((data) => data.conversacion ?? null),
+    aPendiente: (credenciales: string, id: string, datos: { texto?: string; perfil_id?: string | null; proyecto_id?: string | null }) =>
+      pedir<{ pendiente: Pendiente; conversacion: Conversacion }>(credenciales, "POST", `/buzon/${id}/pendiente`, datos),
   },
   anuncios: {
     listar: (credenciales: string) => pedir<{ anuncios: Anuncio[] }>(credenciales, "GET", "/anuncios").then((data) => data.anuncios),

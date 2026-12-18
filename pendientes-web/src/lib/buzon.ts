@@ -1,0 +1,130 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
+
+import { api, esNoAutorizado, mensajeDeError, type ArchivoBuzon, type Conversacion, type Perfil } from "@/lib/api"
+import { useCambios } from "@/lib/cambios"
+import { sinFormato } from "@/lib/formato"
+import { sonarAviso } from "@/lib/sonido"
+
+// Cómo se llama una conversación para quien entró: la otra persona, el nombre del grupo o el asunto de la sugerencia.
+export function nombreDeConversacion(conversacion: Conversacion, yo: string | null, perfilesPorId: Map<string, Perfil>) {
+  if (conversacion.tipo === "grupo") return conversacion.titulo ?? "Grupo"
+  if (conversacion.tipo === "sugerencia") return conversacion.titulo ?? "Sugerencia"
+  const otro = conversacion.miembros.find((miembro) => miembro.perfil_id !== yo)
+  return (otro && perfilesPorId.get(otro.perfil_id)?.nombre) ?? "Alguien que ya no está"
+}
+
+// La otra persona de una conversación de a dos.
+export const otroDe = (conversacion: Conversacion, yo: string | null) =>
+  conversacion.tipo === "directa" ? (conversacion.miembros.find((miembro) => miembro.perfil_id !== yo)?.perfil_id ?? null) : null
+
+type Aviso = { conversacion: Conversacion; nombre: string; autor: string; texto: string }
+
+// Las conversaciones del buzón de quien entró, al día: se recargan cuando cambia una de las suyas (el servidor solo les avisa
+// a sus miembros) y al reconectar. Cuando llega un mensaje de otro en una conversación no silenciada que no se está
+// leyendo, suena y llama a `onNuevo` (para mostrar el aviso).
+export function useBuzon(
+  credenciales: string,
+  yo: string | null,
+  perfilesPorId: Map<string, Perfil>,
+  { leyendo, onNuevo, onSalir }: { leyendo: string | null; onNuevo: (aviso: Aviso) => void; onSalir: () => void }
+) {
+  const [conversaciones, setConversaciones] = useState<Conversacion[]>([])
+  // El último mensaje que se vio de cada conversación; null: todavía no se cargó la primera vez (no se avisa de lo viejo).
+  const vistos = useRef<Map<string, string | null> | null>(null)
+  const leyendoAhora = useRef(leyendo)
+  const avisar = useRef(onNuevo)
+  const perfiles = useRef(perfilesPorId)
+  useEffect(() => {
+    leyendoAhora.current = leyendo
+    avisar.current = onNuevo
+    perfiles.current = perfilesPorId
+  })
+
+  const recargar = useCallback(() => {
+    if (!yo) return Promise.resolve()
+    return api.buzon.listar(credenciales).then((lista) => {
+      const antes = vistos.current
+      vistos.current = new Map(lista.map((c) => [c.id, c.ultimo?.id ?? null]))
+      setConversaciones(lista)
+      if (!antes) return
+      const nuevas = lista.filter(
+        (c) =>
+          c.ultimo &&
+          c.ultimo.tipo === "mensaje" &&
+          !c.ultimo.mio &&
+          c.sin_leer > 0 &&
+          !c.silenciada &&
+          antes.get(c.id) !== c.ultimo.id &&
+          !(c.id === leyendoAhora.current && document.visibilityState === "visible")
+      )
+      if (nuevas.length === 0) return
+      void sonarAviso()
+      for (const c of nuevas) {
+        avisar.current({
+          conversacion: c,
+          nombre: nombreDeConversacion(c, yo, perfiles.current),
+          autor: c.ultimo!.autor,
+          texto: sinFormato(c.ultimo!.texto),
+        })
+      }
+    }, (error) => {
+      if (esNoAutorizado(error)) onSalir()
+    })
+  }, [credenciales, yo, onSalir])
+
+  useEffect(() => {
+    void recargar()
+  }, [recargar])
+  useCambios((cambio) => (cambio.tipo === "buzon" || cambio.tipo === "conectado") && recargar())
+
+  // Leer una conversación la deja sin pendientes de leer enseguida, sin esperar la recarga.
+  const marcarLeida = useCallback(
+    (id: string) => {
+      setConversaciones((actuales) => actuales.map((c) => (c.id === id && c.sin_leer > 0 ? { ...c, sin_leer: 0 } : c)))
+      api.buzon.leida(credenciales, id).catch(() => {})
+    },
+    [credenciales]
+  )
+
+  // Lo que suma el botón del buzón: las conversaciones no silenciadas con algo sin leer.
+  const sinLeer = conversaciones.filter((c) => c.sin_leer > 0 && !c.silenciada).length
+  return { conversaciones, setConversaciones, recargar, marcarLeida, sinLeer }
+}
+
+// Lo que se eligió para mandar y todavía no se envió: el archivo y, si es imagen o video, una url para verlo ya.
+export type Adjunto = { clave: string; archivo: File; url: string | null }
+
+export const MAX_ADJUNTOS = 30
+
+export const seVe = (archivo: File) => /^image\/(png|jpeg|gif|webp)$/.test(archivo.type)
+export const esVideo = (archivo: File) => archivo.type.startsWith("video/")
+
+export function nuevoAdjunto(archivo: File): Adjunto {
+  return { clave: crypto.randomUUID(), archivo, url: seVe(archivo) || esVideo(archivo) ? URL.createObjectURL(archivo) : null }
+}
+export const soltarAdjuntos = (adjuntos: Adjunto[]) => adjuntos.forEach((adjunto) => adjunto.url && URL.revokeObjectURL(adjunto.url))
+
+// Abre un PDF o una imagen en otra pestaña; lo demás se descarga con su nombre.
+export async function abrirDelBuzon(credenciales: string, archivo: ArchivoBuzon) {
+  const seMuestra = archivo.tipo === "application/pdf" || archivo.tipo.startsWith("image/")
+  const pestana = seMuestra ? window.open("", "_blank") : null
+  try {
+    const contenido = await api.buzon.descargar(credenciales, archivo.id)
+    const url = URL.createObjectURL(contenido)
+    if (pestana) {
+      pestana.opener = null
+      pestana.location.href = url
+    } else {
+      const enlace = document.createElement("a")
+      enlace.href = url
+      enlace.download = archivo.nombre
+      enlace.click()
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 5 * 60_000)
+  } catch (error) {
+    pestana?.close()
+    toast.error(mensajeDeError(error))
+  }
+}
+

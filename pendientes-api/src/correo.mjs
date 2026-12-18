@@ -148,6 +148,7 @@ const MAX_EN_CORREO = 20;
 // Los colores de cada caja destacada del correo y el ícono de su círculo.
 const ROJO = { fondo: '#fff1f2', borde: '#fecdd3', acento: '#dc2626', titulo: '#c81e1e', item: '#fde4e7', icono: 'alerta' };
 const AZUL = { fondo: '#eff6ff', borde: '#bfdbfe', acento: '#2563eb', titulo: '#1d4ed8', item: '#dfeafe', icono: 'lupa' };
+const VIOLETA = { fondo: '#f5f3ff', borde: '#ddd6fe', acento: '#7c3aed', titulo: '#6d28d9', item: '#ede9fe', icono: 'mensajes' };
 
 // "Mayugo › Vendeizi", o solo el proyecto si no está en una organización.
 const ubicacionDe = ({ organizacion, proyecto } = {}) => [organizacion, proyecto].filter(Boolean).join(' › ') || null;
@@ -189,8 +190,12 @@ const CABECERA = `<meta charset="utf-8"><meta name="viewport" content="width=dev
 // abrió (`porRevisar`: id, texto, por, pedido_en): asunto, texto y HTML. Todo puede traer la organización y el proyecto de
 // su pendiente. Rebotados y pedidos van primero, cada uno en su caja; su aviso no se repite en la lista. Las imágenes
 // (PNG, porque Gmail no muestra SVG; el SVG de al lado es su fuente) se publican con el tablero, en /pendientes/correo.
-export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], urlTablero, ahora = Date.now() }) {
+// `mensajes`: las conversaciones del buzón con mensajes sin leer ({ id, nombre, sin_leer, autor, extracto, creado_en }).
+export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], mensajes = [], urlTablero, ahora = Date.now() }) {
   const enlace = (pendienteId) => pendienteId && `${urlTablero}?p=${pendienteId}`;
+  // Un item de una caja abre su pendiente o, si es una conversación, el buzón en ella.
+  const enlaceDeItem = (item) => item.url ?? enlace(item.id);
+  const sinLeer = mensajes.reduce((total, conversacion) => total + conversacion.sin_leer, 0);
   // Un anuncio abre los anuncios del tablero.
   const enlaceDe = (actividad) => (actividad.tipo === 'anuncio' ? `${urlTablero}?anuncios` : enlace(actividad.pendiente_id));
   const frase = (actividad) => `${autorDe(actividad)} ${describir(actividad, perfil.id)}`;
@@ -202,7 +207,9 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
     ? rebotados.length === 1 ? `⚠️ Rebotaron «${rebotados[0].texto}» y todavía no lo abres` : `⚠️ Tienes ${rebotados.length} pendientes rebotados sin abrir`
     : porRevisar.length > 0
       ? porRevisar.length === 1 ? `🔍 ${porRevisar[0].por ?? 'Alguien'} te pidió revisar «${porRevisar[0].texto}»` : `🔍 Tienes ${porRevisar.length} pendientes por revisar`
-      : lista.length === 1 ? frase(lista[0]) : `Tienes ${lista.length} avisos sin ver en Pendientes`;
+      : lista.length === 0 && mensajes.length > 0
+        ? mensajes.length === 1 ? `💬 ${mensajes[0].autor} te escribió en el buzón` : `💬 Tienes ${sinLeer} mensajes sin leer en el buzón`
+        : lista.length === 1 ? frase(lista[0]) : `Tienes ${lista.length} avisos sin ver en Pendientes`;
   const cajas = [
     rebotados.length > 0 && {
       titulo: rebotados.length === 1 ? 'Rebotado sin abrir' : 'Rebotados sin abrir',
@@ -222,6 +229,18 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
       // Lo pedido lleva dentro de su recuadro quién lo pidió y cuándo.
       items: porRevisar.map((item) => ({ ...item, dentro: `Te lo pidió ${item.por ?? 'alguien'} ${haceCuanto(item.pedido_en, ahora)}` })),
     },
+    mensajes.length > 0 && {
+      titulo: sinLeer === 1 ? 'Un mensaje sin leer' : `${sinLeer} mensajes sin leer`,
+      explicacion: 'Te escribieron en el buzón del tablero. Ábrelo para contestar.',
+      colores: VIOLETA,
+      items: mensajes.map((item) => ({
+        id: item.id,
+        url: `${urlTablero}?buzon=${item.id}`,
+        texto: item.nombre,
+        nota: `${item.autor}: ${item.extracto}`,
+        debajo: `${item.sin_leer === 1 ? 'Un mensaje' : `${item.sin_leer} mensajes`}, el último ${haceCuanto(item.creado_en, ahora)}`,
+      })),
+    },
   ].filter(Boolean);
   const tituloLista = cajas.length > 0 ? 'Otras actividades relacionadas' : 'Lo que no viste';
   const repetidos = rebotados.length > 0 && porRevisar.length > 0
@@ -237,6 +256,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
   const avance = [
     rebotados.length > 0 && `${rebotados.length} ${rebotados.length === 1 ? 'rebotado' : 'rebotados'} sin abrir`,
     porRevisar.length > 0 && `${porRevisar.length} por revisar`,
+    sinLeer > 0 && `${sinLeer} ${sinLeer === 1 ? 'mensaje' : 'mensajes'} sin leer`,
     lista.length > 0 && `${lista.length} ${lista.length === 1 ? 'aviso' : 'avisos'} sin ver`,
   ].filter(Boolean).join(' · ');
 
@@ -250,7 +270,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
         `• «${item.texto}»${ubicacionDe(item) ? ` (${ubicacionDe(item)})` : ''}`,
         ...(item.nota ? item.nota.split('\n').map((linea) => `  > ${linea}`) : []),
         ...[item.dentro, item.debajo].filter(Boolean).map((linea) => `  ${linea}`),
-        ...(enlace(item.id) ? [`  ${enlace(item.id)}`] : []),
+        ...(enlaceDeItem(item) ? [`  ${enlaceDeItem(item)}`] : []),
         '',
       ]),
     ]),
@@ -292,7 +312,7 @@ export function armarResumen({ perfil, avisos, rebotados = [], porRevisar = [], 
               <td width="30" valign="top" style="width:30px;padding:16px 0 14px 16px">${imagen('carta', 18, 18)}</td>
               <td valign="top" style="padding:13px 16px 14px 12px;font-family:${FUENTE}">
                 ${ubicacionHtml(item)}
-                <div style="font-size:15px;line-height:21px;font-weight:700;color:#111827">${conEnlace(enlace(item.id), `«${escapar(item.texto)}»`, '#111827')}</div>
+                <div style="font-size:15px;line-height:21px;font-weight:700;color:#111827">${conEnlace(enlaceDeItem(item), `«${escapar(item.texto)}»`, '#111827')}</div>
                 ${[item.nota, item.dentro].filter(Boolean).map((linea) => `<div style="font-size:13.5px;line-height:20px;color:#4b5563;padding-top:2px;white-space:pre-line">${escapar(linea)}</div>`).join('')}
               </td>
             </tr>

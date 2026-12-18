@@ -959,3 +959,42 @@ test('con el MCP se ven los tipos de cada área, se crean o quitan, y un tipo qu
   assert.match((await herramienta(diego.auth, 'crear_pendiente', { titulo: 'Arreglar', proyecto: 'ninguno', area: 'Marketing', tipo: 'fix' })).datos,
     /no es de los del área.*Marketing: post/s);
 });
+
+test('con el MCP se lee el buzón, se mandan mensajes (de a dos o en grupo) y se dejan sugerencias anónimas', async (t) => {
+  const { api, conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const favio = await conContrasena('Favio');
+  const junior = await conContrasena('Junior');
+  await api('POST', '/areas', { nombre: 'RRHH', miembros: [favio.perfil.id] });
+
+  assert.equal((await herramienta(diego.auth, 'ver_buzon')).datos.nota, 'Tu buzón está vacío.');
+  const enviado = (await herramienta(diego.auth, 'enviar_mensaje', { para: 'Favio', texto: '¿Vemos #1 hoy?' })).datos;
+  assert.equal(enviado.enviado.a, 'Favio');
+  assert.match(enviado.enlace, /\?buzon=/);
+  // A la misma persona va a la misma conversación.
+  await herramienta(diego.auth, 'enviar_mensaje', { para: ['favio'], texto: 'Avísame' });
+
+  const bandeja = (await herramienta(favio.auth, 'mi_bandeja')).datos;
+  assert.deepEqual(bandeja.mensajes_sin_leer.map((c) => [c.nombre, c.sin_leer, c.ultimo]), [['Diego', 2, 'Diego: Avísame']]);
+  const leida = (await herramienta(favio.auth, 'ver_buzon', { conversacion: 'diego' })).datos;
+  assert.deepEqual(leida.mensajes.map((m) => [m.de, m.texto]), [['Diego', '¿Vemos #1 hoy?'], ['Diego', 'Avísame']]);
+  assert.equal((await herramienta(favio.auth, 'mi_bandeja')).datos.mensajes_sin_leer, undefined);
+
+  // A varias personas: hace falta el nombre del grupo; después se reusa el mismo grupo.
+  const sinNombre = await herramienta(diego.auth, 'enviar_mensaje', { para: ['Favio', 'Junior'], texto: 'Hola a los dos' });
+  assert.equal(sinNombre.error, true);
+  await herramienta(diego.auth, 'enviar_mensaje', { para: ['Favio', 'Junior'], grupo: 'Lanzamiento', texto: 'Hola a los dos' });
+  await herramienta(diego.auth, 'enviar_mensaje', { para: ['Junior', 'Favio'], texto: 'Mañana a las 10' });
+  await herramienta(junior.auth, 'enviar_mensaje', { conversacion: 'lanzamiento', texto: 'Ok' });
+  const grupo = (await herramienta(favio.auth, 'ver_buzon', { conversacion: 'Lanzamiento' })).datos;
+  assert.deepEqual(grupo.mensajes.map((m) => m.texto ?? m.aviso), ['Diego creó el grupo con Favio y Junior', 'Hola a los dos', 'Mañana a las 10', 'Ok']);
+
+  // Sugerencia anónima: quien la recibe no sabe quién fue.
+  assert.equal((await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Café', texto: 'Más café' })).error, true);
+  const dejada = (await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Horario', texto: 'Viernes hasta las 4', area: 'RRHH', anonima: true })).datos;
+  assert.deepEqual([dejada.dejada.tipo, dejada.dejada.la_dejaste_tu, dejada.dejada.para_area], ['sugerencia anónima', true, 'RRHH']);
+  const recibida = (await herramienta(favio.auth, 'ver_buzon', { conversacion: 'horario' })).datos;
+  assert.deepEqual(recibida.mensajes.map((m) => m.de), ['Anónimo']);
+  assert.equal(recibida.conversacion.la_dejo, undefined);
+  assert.ok(!JSON.stringify(recibida).includes('Junior'));
+});
