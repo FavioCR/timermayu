@@ -100,6 +100,8 @@ const ESPERA_OBSERVACIONES_MS = 90_000;
 // Avisos de la IA: espera un rato después del último mensaje (por si quien escribe etiqueta a alguien en el siguiente) y
 // solo mira los mensajes sueltos recientes.
 const ESPERA_AVISOS_IA_MS = 120_000;
+// Lo que espera la IA después de crear un pendiente para mirarlo (a que quien lo crea termine la descripción).
+const ESPERA_RECOMENDACION_MS = 120_000;
 const RECIENTES_AVISOS_IA_MS = 30 * 60_000;
 const MAX_MENSAJES_AVISOS_IA = 60;
 // Al arrancar, se leen los hilos que quedaron sin leer (por un reinicio) si su último mensaje es de estos días.
@@ -341,7 +343,10 @@ const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, 
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 const SHA256 = /^[0-9a-f]{64}$/;
 const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
-  checklist_id, fecha, incumplido_en, urgente_en, urgente_por, urgente_avisado_en, recordar_en, recordado_en,
+  checklist_id, fecha, incumplido_en, urgente_en, urgente_por, urgente_avisado_en, recordar_en, recordado_en, padre_id,
+  (SELECT pa.numero FROM pendientes pa WHERE pa.id = pendientes.padre_id) AS padre_numero,
+  (SELECT COUNT(*) FROM pendientes h WHERE h.padre_id = pendientes.id) AS partes_total,
+  (SELECT COUNT(*) FROM pendientes h WHERE h.padre_id = pendientes.id AND h.estado = 'hecho') AS partes_hechas,
   (SELECT json_group_array(json_object('id', c.id, 'texto', c.texto, 'hecho_en', c.hecho_en, 'hecho_por', c.hecho_por) ORDER BY c.orden, c.rowid)
     FROM casillas c WHERE c.pendiente_id = pendientes.id) AS casillas,
   rebotado_en, rebotado_por, rebote_nota, rebote_visto_en,
@@ -958,6 +963,13 @@ const MIGRACIONES = [
   (db) => {
     db.exec('ALTER TABLE comentarios ADD COLUMN recomendacion TEXT');
   },
+  // Un pendiente puede ser parte de otro (un solo nivel): el padre muestra el avance de sus partes.
+  (db) => {
+    db.exec(`
+      ALTER TABLE pendientes ADD COLUMN padre_id TEXT REFERENCES pendientes(id) ON DELETE SET NULL;
+      CREATE INDEX pendientes_padre ON pendientes (padre_id);
+    `);
+  },
 ];
 
 function json(res, status, body) {
@@ -1280,6 +1292,8 @@ export function parsePendiente(input, { partial = false } = {}) {
   if (!partial || 'texto' in input) changes.texto = nombreValido(input.texto, MAX_TEXTO, 'texto_invalido');
   if ('proyecto_id' in input) changes.proyecto_id = idOpcional(input, 'proyecto_id', 'proyecto_invalido');
   if ('area_id' in input) changes.area_id = idOpcional(input, 'area_id', 'area_invalida');
+  // De qué pendiente es parte; null lo suelta.
+  if ('padre_id' in input) changes.padre_id = idOpcional(input, 'padre_id', 'padre_invalido');
   if ('estado' in input) {
     if (!ESTADOS.includes(input.estado)) throw httpError(422, 'estado_invalido');
     changes.estado = input.estado;
@@ -1711,6 +1725,10 @@ export function parseAjustesIA(input) {
     if (typeof input.avisos_automaticos !== 'boolean') throw httpError(422, 'avisos_automaticos_invalidos');
     changes.avisos_automaticos = input.avisos_automaticos;
   }
+  if ('recomendaciones_automaticas' in input) {
+    if (typeof input.recomendaciones_automaticas !== 'boolean') throw httpError(422, 'recomendaciones_automaticas_invalidas');
+    changes.recomendaciones_automaticas = input.recomendaciones_automaticas;
+  }
   // La IA de "Escribir con IA" (/ia): un proveedor y un modelo propios, o null para usar la del equipo.
   if ('redaccion' in input) {
     const { redaccion } = input;
@@ -1849,7 +1867,8 @@ export function parsePedidoModelos(input) {
 
 // Lo que se muestra de la IA: de cada clave, solo si hay una y sus últimos 4 caracteres.
 export function iaPublica({
-  proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, avisos_automaticos: avisos, redaccion, modelos, claves,
+  proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, avisos_automaticos: avisos,
+  recomendaciones_automaticas: recomendaciones, redaccion, modelos, claves,
 }) {
   return {
     proveedor,
@@ -1857,6 +1876,7 @@ export function iaPublica({
     tipo_automatico: tipoAutomatico,
     observaciones_automaticas: observaciones,
     avisos_automaticos: avisos,
+    recomendaciones_automaticas: recomendaciones,
     lista: Boolean(proveedor && claves[proveedor]),
     redaccion: redaccion && { ...redaccion, lista: Boolean(claves[redaccion.proveedor]) },
     proveedores: Object.entries(PROVEEDORES_IA).map(([id, { nombre, modelo }]) => ({
@@ -2288,6 +2308,38 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
   function verificarProyecto(yo, proyectoId) {
     if (proyectoId && !proyecto(yo, proyectoId)) throw httpError(422, 'proyecto_invalido');
+  }
+
+  // Partes: un pendiente puede ser parte de otro que se ve, de un solo nivel (el padre no es parte de nada y una parte no
+  // tiene partes).
+  function verificarPadre(yo, id, padreId) {
+    if (!padreId) return;
+    const padre = padreId === id ? null : pendiente(yo, padreId);
+    if (!padre) throw httpError(422, 'padre_invalido');
+    if (padre.padre_id) throw httpError(422, 'padre_es_parte');
+    if (id && db.prepare('SELECT 1 FROM pendientes WHERE padre_id = ? LIMIT 1').get(id)) throw httpError(422, 'tiene_partes');
+  }
+
+  // Lo que pasa con el padre cuando una parte se mueve: la primera que empieza lo pasa a Haciendo y, cuando terminan
+  // todas, se le avisa a su responsable y a quien lo creó que ya puede cerrarlo (no se cierra solo: pasa por su revisión).
+  function seguirPadre(quien, padreId, { termino = false } = {}) {
+    if (!padreId) return;
+    const padre = pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(padreId));
+    if (!padre || padre.partes_total === 0 || padre.estado === 'hecho') return;
+    const empezo = db.prepare("SELECT 1 FROM pendientes WHERE padre_id = ? AND estado <> 'pendiente' LIMIT 1").get(padreId);
+    if (padre.estado === 'pendiente' && empezo) {
+      db.prepare("UPDATE pendientes SET estado = 'haciendo', actualizado_en = ? WHERE id = ?").run(new Date().toISOString(), padreId);
+      registrar(quien, padre, 'estado', { de: 'pendiente', a: 'haciendo', por_partes: true });
+    }
+    if (termino && padre.partes_hechas === padre.partes_total) {
+      registrar(quien, padre, 'partes_terminadas', { total: padre.partes_total }, [padre.perfil_id, padre.creado_por]);
+    }
+  }
+
+  // En el historial del padre queda qué partes se le sumaron o se le quitaron (sin avisar a nadie).
+  function anotarParte(quien, padreId, parte, quitada) {
+    const padre = padreId && pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(padreId));
+    if (padre) registrar(quien, padre, 'parte', { numero: parte.numero, texto: parte.texto, ...(quitada && { quitada: true }) });
   }
 
   const area = (id) => areaFila(db.prepare(`${SELECT_AREA} WHERE id = ?`).get(id));
@@ -3152,6 +3204,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         observaciones_automaticas: ajustes.observaciones_automaticas ?? true,
         // Si alguien escribe en el chat de un pendiente en Haciendo sin etiquetar a nadie, la IA avisa a quien debe saberlo.
         avisos_automaticos: ajustes.avisos_automaticos ?? true,
+        // Al crear un pendiente, la IA mira cómo está planteado y, solo si hace falta, recomienda en su chat cómo abordarlo.
+        recomendaciones_automaticas: ajustes.recomendaciones_automaticas ?? true,
         // "Escribir con IA" puede usar otra IA (por ejemplo, un modelo más rápido); null = la de arriba.
         redaccion: ajustes.redaccion ?? null,
         modelos: ajustes.modelos ?? {},
@@ -3174,6 +3228,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return Boolean(proveedor && claves[proveedor] && automaticos);
     },
 
+    recomendacionesAutomaticas() {
+      const { proveedor, claves, recomendaciones_automaticas: automaticas } = this.ajustesIA();
+      return Boolean(proveedor && claves[proveedor] && automaticas);
+    },
+
     guardarAjustesIA(changes) {
       const actual = this.ajustesIA();
       const juntar = (antes, nuevos = {}) => Object.fromEntries(Object.entries({ ...antes, ...nuevos }).filter(([, valor]) => valor !== null));
@@ -3183,6 +3242,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         tipo_automatico: 'tipo_automatico' in changes ? changes.tipo_automatico : actual.tipo_automatico,
         observaciones_automaticas: 'observaciones_automaticas' in changes ? changes.observaciones_automaticas : actual.observaciones_automaticas,
         avisos_automaticos: 'avisos_automaticos' in changes ? changes.avisos_automaticos : actual.avisos_automaticos,
+        recomendaciones_automaticas: 'recomendaciones_automaticas' in changes ? changes.recomendaciones_automaticas : actual.recomendaciones_automaticas,
         redaccion: 'redaccion' in changes ? changes.redaccion : actual.redaccion,
         modelos: juntar(actual.modelos, changes.modelos),
         claves: juntar(actual.claves, changes.claves),
@@ -3492,10 +3552,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // imágenes de los últimos mensajes), los checklists programados que ya hay y los pendientes creados a partir de este, y
     // deja en el chat un mensaje suyo con cómo abordarlo y las acciones que propone (responsable y proyecto ya resueltos).
     // Viajan los nombres de las personas, nunca sus correos ni teléfonos. Devuelve el mensaje, o null si no lo ve.
-    async recomendar(quien, id, bases) {
+    // `automatica`: nadie la pidió (se mira cada pendiente recién creado, a nombre de quien lo creó): la IA solo habla si
+    // hace falta, no mira lo que ya está en Hecho ni lo que ya tiene una recomendación, y a quien lo creó le llega un aviso.
+    async recomendar(quien, id, bases, { automatica = false } = {}) {
       const yo = quien.perfil_id;
       const item = pendiente(yo, id);
       if (!item) return null;
+      const yaRecomendado = () => Boolean(db.prepare('SELECT 1 FROM comentarios WHERE pendiente_id = ? AND recomendacion IS NOT NULL LIMIT 1').get(id));
+      if (automatica && (item.estado === 'hecho' || yaRecomendado())) return null;
       const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
       if (!proveedor) throw httpError(422, 'ia_no_configurada');
       if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
@@ -3567,7 +3631,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         ...(derivados.length ? derivados.map((d) => `#${d.numero} «${d.texto}» (${nombresDeEstado[d.estado] ?? d.estado})`) : ['(ninguno)']),
         ...(imagenes.length ? ['', `Imágenes: ${imagenes.map((im, i) => `Imagen ${i + 1} es ${im.nombre}`).join('; ')}.`] : []),
       ].join('\n');
-      const { mensaje, acciones } = await pedirRecomendacion({
+      const { hace_falta: haceFalta, mensaje, acciones } = await pedirRecomendacion({
         proveedor,
         modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
         clave: claves[proveedor],
@@ -3578,10 +3642,12 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           memoria: this.memoriaParaIA(),
           extra: instrucciones,
           hoy: new Date().toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+          automatica,
         }),
         texto,
         imagenes: imagenes.map(({ tipo, datos }) => ({ tipo, datos })),
       });
+      if (automatica && !haceFalta) return null;
       // La IA contesta con nombres: se pasan a ids. Un proyecto vale con su etiqueta completa o, si no se repite, solo con su
       // nombre; si no se entiende, el de este pendiente.
       const porNombre = new Map(personas.map((p) => [normalizarNombre(p.nombre), p]));
@@ -3593,6 +3659,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         return exacto?.id ?? (porSuNombre.length === 1 ? porSuNombre[0].id : item.proyecto_id);
       };
       const recomendacion = {
+        ...(automatica && { automatica: true }),
         pedida_por: quien.nombre,
         pedida_por_id: yo,
         acciones: acciones.map(({ responsable, proyecto, ...accion }) => {
@@ -3609,11 +3676,22 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           };
         }),
       };
-      if (!pendiente(yo, id)) return null;
+      const actual = pendiente(yo, id);
+      if (!actual || (automatica && (actual.estado === 'hecho' || yaRecomendado()))) return null;
       const comentarioId = randomUUID();
-      db.prepare(`INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, recomendacion, creado_en)
-        VALUES (?, ?, NULL, 'IA', NULL, ?, NULL, ?, ?)`)
-        .run(comentarioId, id, mensaje.slice(0, MAX_COMENTARIO), JSON.stringify(recomendacion), new Date().toISOString());
+      transaction(db, () => {
+        db.prepare(`INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, recomendacion, creado_en)
+          VALUES (?, ?, NULL, 'IA', NULL, ?, NULL, ?, ?)`)
+          .run(comentarioId, id, mensaje.slice(0, MAX_COMENTARIO), JSON.stringify(recomendacion), new Date().toISOString());
+        // La automática le llega a quien creó el pendiente; la pedida, no (la pidió quien la ve).
+        if (automatica) {
+          registrar({ perfil_id: null, nombre: 'IA' }, actual, 'recomendacion_ia', {
+            comentario_id: comentarioId,
+            extracto: mensaje.slice(0, MAX_EXTRACTO),
+            acciones: recomendacion.acciones.length,
+          }, [yo]);
+        }
+      });
       return { ...comentarioFila(db.prepare(`${SELECT_COMENTARIO} WHERE id = ?`).get(comentarioId)), archivos: [] };
     },
 
@@ -3907,6 +3985,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       // Sin área dicha, la de quien lo va a hacer o, si no tiene responsable (o él no está en ninguna), la de quien lo crea.
       const areaId = 'area_id' in changes ? changes.area_id : areaDePerfil(changes.perfil_id) ?? areaDePerfil(yo);
       verificarTipo(areaId, changes.tipo);
+      verificarPadre(yo, null, changes.padre_id);
       const now = new Date().toISOString();
       const id = randomUUID();
       return transaction(db, () => {
@@ -3917,11 +3996,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
         // checklist_id, fecha y casillas solo los pone un checklist diario (no llegan de parsePendiente).
         db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
-            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en, padre_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
             estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null,
-            changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null);
+            changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null, changes.padre_id ?? null);
         (changes.casillas ?? []).forEach((texto, orden) => db.prepare('INSERT INTO casillas (id, pendiente_id, texto, orden) VALUES (?, ?, ?, ?)')
           .run(randomUUID(), id, texto, orden));
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
@@ -3934,7 +4013,12 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           proyecto: etiquetaDeProyecto(creado.proyecto_id),
           ...(changes.checklist_id && { checklist: true }),
           ...(changes.urgente && { urgente: true }),
+          ...(changes.padre_id && { parte_de: db.prepare('SELECT numero FROM pendientes WHERE id = ?').get(changes.padre_id).numero }),
         }, [creado.perfil_id]);
+        if (changes.padre_id) {
+          anotarParte(quien, changes.padre_id, creado, false);
+          seguirPadre(quien, changes.padre_id, { termino: estado === 'hecho' });
+        }
         if (descripcion && mencionesDeDescripcion(descripcion).size > 0) anotarDescripcion(quien, creado, null, descripcion);
         anotarRevisores(quien, creado);
         if (estado === 'hecho') {
@@ -3947,8 +4031,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     async actualizarPendiente(quien, id, changes) {
       const yo = quien.perfil_id;
-      const filaAntes = db.prepare(`SELECT texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion, urgente_en, recordar_en FROM pendientes
-        WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
+      const filaAntes = db.prepare(`SELECT numero, texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion, urgente_en, recordar_en, padre_id
+        FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
       if (!filaAntes) return null;
       const { etiquetas: etiquetasAntes, revisores: revisoresAntes } = pendiente(yo, id);
       const antes = { ...filaAntes, etiquetas: etiquetasAntes, revisores: revisoresAntes };
@@ -3956,6 +4040,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       verificarProyecto(yo, changes.proyecto_id);
       if (quien.via) verificarProyecto(quien.via.id, changes.proyecto_id);
       verificarArea(changes.area_id);
+      if ('padre_id' in changes && changes.padre_id !== antes.padre_id) verificarPadre(yo, id, changes.padre_id);
       const areaDespues = 'area_id' in changes ? changes.area_id : antes.area_id;
       if ('tipo' in changes) verificarTipo(areaDespues, changes.tipo);
       // Al pasar a otra área, un tipo que ella no tiene se cae.
@@ -3985,6 +4070,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         if (revisores) ponerRevisores(id, revisores);
         const despues = pendiente(yo, id);
         anotarCambios(quien, antes, despues, changes);
+        if (despues.padre_id !== antes.padre_id) {
+          anotarParte(quien, antes.padre_id, despues, true);
+          anotarParte(quien, despues.padre_id, despues, false);
+        }
+        if (despues.padre_id && (despues.padre_id !== antes.padre_id || despues.estado !== antes.estado)) {
+          seguirPadre(quien, despues.padre_id, { termino: despues.estado === 'hecho' });
+        }
         if (despues.estado === 'hecho' && antes.estado !== 'hecho') {
           pedirRevisionAlTerminar(quien, id);
           return pendiente(yo, id);
@@ -4157,7 +4249,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         SET posicion = ?, actualizado_en = CASE WHEN estado <> ? THEN ? ELSE actualizado_en END,
           hecho_en = CASE WHEN estado = ? THEN hecho_en WHEN ? = 'hecho' THEN ? ELSE NULL END, estado = ?
         WHERE id = ? AND ${PENDIENTE_VISIBLE}`);
-      const antes = new Map(db.prepare(`SELECT id, texto, estado, perfil_id, creado_por FROM pendientes WHERE ${PENDIENTE_VISIBLE}`).all(yo)
+      const antes = new Map(db.prepare(`SELECT id, texto, estado, perfil_id, creado_por, padre_id FROM pendientes WHERE ${PENDIENTE_VISIBLE}`).all(yo)
         .map((row) => [row.id, fila(row)]));
       transaction(db, () => {
         // Lo que el tablero no conocía (otro lo creó mientras tanto, o no lo puede ver) queda al final, en su mismo orden.
@@ -4171,6 +4263,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           if (previo && previo.estado !== estado) {
             registrar(quien, previo, 'estado', { de: previo.estado, a: estado }, [previo.creado_por]);
             if (estado === 'hecho') pedirRevisionAlTerminar(quien, id);
+            seguirPadre(quien, previo.padre_id, { termino: estado === 'hecho' });
           }
         }
       });
@@ -4233,7 +4326,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (!esSuyo) throw httpError(403, 'solo_el_autor');
       const contenidos = db.prepare('SELECT sha256 FROM archivos WHERE comentario_id = ?').all(id).map((row) => row.sha256);
       transaction(db, () => {
-        db.prepare("DELETE FROM actividad WHERE tipo IN ('comentario', 'revision', 'aviso_ia') AND json_extract(datos, '$.comentario_id') = ?").run(id);
+        db.prepare("DELETE FROM actividad WHERE tipo IN ('comentario', 'revision', 'aviso_ia', 'recomendacion_ia') AND json_extract(datos, '$.comentario_id') = ?").run(id);
         // El mensaje de un pedido de revisión se lleva los pedidos que hizo (los que no se volvieron a pedir después).
         if (comentario.revision) {
           db.prepare('DELETE FROM revisiones WHERE pendiente_id = ? AND pedido_por IS ? AND pedido_en = ?')
@@ -5165,6 +5258,23 @@ export function createApp(options = {}) {
     porAvisar.set(id, temporizador);
   }
 
+  // Recomendaciones automáticas: un rato después de crear un pendiente, la IA lo mira (a nombre de quien lo creó) y, solo si
+  // hace falta, deja en su chat cómo abordarlo. Vive en memoria: lo que un reinicio corta, ya no se mira.
+  const esperaRecomendacionMs = options.esperaRecomendacionMs ?? ESPERA_RECOMENDACION_MS;
+  function programarRecomendacion(id, quien) {
+    const temporizador = setTimeout(async () => {
+      try {
+        if (!repo.recomendacionesAutomaticas()) return;
+        if (await repo.recomendar(quien, id, basesIA, { automatica: true })) {
+          avisarCambio([{ tipo: 'comentarios', pendiente_id: id }, { tipo: 'pendientes', pendiente_id: id }]);
+        }
+      } catch (error) {
+        console.warn(`La IA no pudo mirar cómo abordar ${id}: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
+      }
+    }, esperaRecomendacionMs);
+    temporizador.unref?.();
+  }
+
   // Qué avisar si la petición sale bien (uno o varios cambios). Lo de un mensaje o archivo que se borra se busca antes de borrarlo.
   function cambioDe(pathname, method) {
     if (method === 'GET') return null;
@@ -5566,6 +5676,8 @@ export function createApp(options = {}) {
         // Sin "tipo" en el pedido (null es "sin tipo" a propósito), la IA lo elige si está configurada.
         const eligiendoTipo = !('tipo' in changes) && repo.tipoAutomatico() && repo.usaTipos(creado.area_id);
         if (eligiendoTipo) elegirTipo(creado.id);
+        // Con perfil (la cuenta del equipo no recibe avisos), la IA lo mirará en un rato por si conviene abordarlo de otra forma.
+        if (usuario.perfil_id && creado.estado !== 'hecho' && repo.recomendacionesAutomaticas()) programarRecomendacion(creado.id, usuario);
         return json(res, 201, { pendiente: creado, eligiendo_tipo: eligiendoTipo });
       }
       if (url.pathname === ORDER_PATH && req.method === 'PUT') {

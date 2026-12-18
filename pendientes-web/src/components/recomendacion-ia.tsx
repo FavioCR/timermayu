@@ -209,10 +209,9 @@ export function RecomendacionIA({
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">IA</span>
           <span>
-            recomendación que pidió{" "}
-            {recomendacion.pedida_por_id === yo
-              ? "tú"
-              : recomendacion.pedida_por}
+            {recomendacion.automatica
+              ? "recomendación automática"
+              : `recomendación que pidió ${recomendacion.pedida_por_id === yo ? "tú" : recomendacion.pedida_por}`}
           </span>
           <time
             dateTime={comentario.creado_en}

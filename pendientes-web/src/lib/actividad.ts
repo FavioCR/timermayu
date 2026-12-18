@@ -30,6 +30,8 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
     case "texto":
       return conTitulo ? `renombró «${datos.de}» a «${datos.a}»` : `cambió el título a «${datos.a}»`
     case "estado":
+      // El padre pasa solo a Haciendo cuando empieza una de sus partes: quien la empezó no lo movió.
+      if (datos.por_partes) return conTitulo ? `empezó una parte de ${titulo}, que pasó a Haciendo` : "empezó una de sus partes: pasó a Haciendo"
       return conTitulo ? `movió ${titulo} a ${nombreDeEstado(datos.a)}` : `lo movió a ${nombreDeEstado(datos.a)}`
     case "asignado":
       if (!datos.a) return conTitulo ? `dejó ${titulo} sin asignar` : "lo dejó sin asignar"
@@ -41,6 +43,17 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
     case "descripcion":
       if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te mencionó en la descripción de ${titulo}` : "te mencionó en la descripción"
       return conTitulo ? `editó la descripción de ${titulo}` : "editó la descripción"
+    case "recomendacion_ia":
+      return conTitulo ? `recomendó cómo abordar ${titulo}` : "recomendó cómo abordarlo"
+    case "parte":
+      if (datos.quitada) return conTitulo ? `sacó #${datos.numero} de las partes de ${titulo}` : `sacó #${datos.numero} de sus partes`
+      return conTitulo ? `agregó #${datos.numero} como parte de ${titulo}` : `agregó #${datos.numero} como parte`
+    case "partes_terminadas": {
+      const listas = datos.total === 1 ? "su parte está hecha" : `sus ${datos.total} partes están hechas`
+      return conTitulo
+        ? `terminó la última parte de ${titulo}: ${listas}, ya se puede cerrar`
+        : `terminó la última parte: ${listas}, ya se puede cerrar`
+    }
     case "aviso_ia": {
       const de = datos.de ?? "alguien"
       if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te avisó de un mensaje de ${de} en ${titulo}` : `te avisó de un mensaje de ${de}`

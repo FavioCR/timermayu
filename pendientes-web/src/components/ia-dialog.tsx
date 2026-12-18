@@ -318,6 +318,7 @@ function Formulario({
   const [tipoAutomatico, setTipoAutomatico] = useState(ajustes.tipo_automatico)
   const [observacionesAutomaticas, setObservacionesAutomaticas] = useState(ajustes.observaciones_automaticas)
   const [avisosAutomaticos, setAvisosAutomaticos] = useState(ajustes.avisos_automaticos)
+  const [recomendacionesAutomaticas, setRecomendacionesAutomaticas] = useState(ajustes.recomendaciones_automaticas)
   // "Escribir con IA" (/ia) puede usar otra IA, por ejemplo un modelo más rápido. Empieza con lo guardado o, si no hay,
   // con el modelo de cada proveedor.
   const [otraRedaccion, setOtraRedaccion] = useState(ajustes.redaccion !== null)
@@ -371,6 +372,7 @@ function Formulario({
       tipo_automatico: tipoAutomatico,
       observaciones_automaticas: observacionesAutomaticas,
       avisos_automaticos: avisosAutomaticos,
+      recomendaciones_automaticas: recomendacionesAutomaticas,
       redaccion: otraRedaccion ? { proveedor: proveedorRedaccion, modelo: modeloRedaccion.trim() } : null,
       modelos: {},
       claves: {},
@@ -454,6 +456,18 @@ function Formulario({
           </FieldContent>
         </Field>
 
+        <Field orientation="horizontal">
+          <Switch id="ia-recomendaciones" checked={recomendacionesAutomaticas} onCheckedChange={setRecomendacionesAutomaticas} />
+          <FieldContent>
+            <FieldLabel htmlFor="ia-recomendaciones">Recomendar cómo abordar los pendientes nuevos</FieldLabel>
+            <FieldDescription>
+              Un rato después de crear un pendiente, la IA lo lee y, solo si conviene otra forma (por ejemplo, un checklist programado para lo
+              que se repite cada día), lo recomienda en su chat y le avisa a quien lo creó. Si está bien planteado, no dice nada. Con /recomendar
+              se pide cuando se quiera.
+            </FieldDescription>
+          </FieldContent>
+        </Field>
+
         <Field>
           <FieldLabel htmlFor="ia-instrucciones">
             Indicaciones para la IA <span className="font-normal text-muted-foreground">(opcional)</span>
@@ -527,7 +541,8 @@ function Formulario({
         El texto y las imágenes que pegues, con los nombres de las personas, proyectos y etiquetas, se envían a {datos.nombre} para proponer los
         pendientes{tipoAutomatico ? "; para elegir el tipo, el título y el proyecto de lo que se cree sin tipo" : ""}
         {observacionesAutomaticas ? "; para anotar observaciones, todo un pendiente en Hecho: su descripción, su chat y las imágenes del chat" : ""}
-        {avisosAutomaticos ? "; para avisar de un mensaje suelto, todo el pendiente en Haciendo, su chat y la memoria del equipo" : ""}. Lo que escribas con /ia, con el
+        {avisosAutomaticos ? "; para avisar de un mensaje suelto, todo el pendiente en Haciendo, su chat y la memoria del equipo" : ""}
+        {recomendacionesAutomaticas ? "; para recomendar cómo abordar uno nuevo, todo el pendiente con sus imágenes, los checklists y la memoria del equipo" : ""}. Lo que escribas con /ia, con el
         título, la descripción y los últimos mensajes del pendiente, va a {redactaCon.nombre}. Las claves quedan en el servidor del tablero y nunca
         se vuelven a mostrar.
       </p>

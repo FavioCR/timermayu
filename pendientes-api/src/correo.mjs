@@ -76,6 +76,12 @@ export function describir(actividad, yo) {
       return `publicó un anuncio${datos.area ? ` para ${datos.area}` : ''}: ${titulo}`;
     case 'casilla':
       return `${datos.hecha ? 'marcó' : 'desmarcó'} «${datos.texto}» en ${titulo}`;
+    case 'recomendacion_ia':
+      return `recomendó cómo abordar ${titulo}`;
+    case 'parte':
+      return `${datos.quitada ? 'sacó' : 'agregó'} #${datos.numero} ${datos.quitada ? 'de las partes de' : 'como parte de'} ${titulo}`;
+    case 'partes_terminadas':
+      return `terminó la última parte de ${titulo}: ${datos.total === 1 ? 'su parte está hecha' : `las ${datos.total} partes están hechas`} y ya se puede cerrar`;
     case 'aviso_ia':
       return `${datos.menciones?.includes(yo) ? 'te avisó' : `avisó a ${unir((datos.avisados ?? []).map((a) => a.nombre))}`} de un mensaje de ${datos.de} en ${titulo}`;
     case 'urgente':

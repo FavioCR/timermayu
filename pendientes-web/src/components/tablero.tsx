@@ -24,6 +24,7 @@ import {
   ChevronsDownUp,
   CircleCheck,
   Clapperboard,
+  CornerDownRight,
   CircleDashed,
   ClipboardList,
   Filter,
@@ -88,6 +89,7 @@ import { AreasDialog } from "@/components/areas-dialog"
 import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
 import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
 import { MarcasDeTarjeta } from "@/components/urgente"
+import { AvanceDeTarjeta, type Avance } from "@/components/partes-pendiente"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
 import { McpDialog } from "@/components/mcp-dialog"
@@ -1334,6 +1336,19 @@ export function Tablero({
     avisarPorWhatsApp(nuevo)
   }
 
+  // Una parte nueva, creada en el detalle de su padre: entra al tablero como cualquier pendiente nuevo y el padre se trae otra
+  // vez (su avance y, si la parte ya empezó, su estado).
+  function alCrearParte(nueva: Pendiente & { eligiendoTipo?: boolean }) {
+    setTarjetas((actuales) => (nueva.perfil_id ? [...actuales, aTarjeta(nueva)] : [aTarjeta(nueva), ...actuales]))
+    if (nueva.eligiendoTipo) {
+      setEligiendoTipo((actuales) => new Set(actuales).add(nueva.id))
+      dejarDeElegir(nueva.id, 65_000)
+    }
+    setError("")
+    recargarPronto()
+    avisarPorWhatsApp(nueva)
+  }
+
   async function derivar({ texto, detalle, perfil_id }: Derivado) {
     if (!derivando) return false
     const original = derivando
@@ -1443,6 +1458,8 @@ export function Tablero({
         const actualizado = await api.actualizar(credenciales, id, cambios)
         setTarjetas((actuales) => actuales.map((t) => (t.id === id ? aTarjeta(actualizado) : t)))
         if (terminado) revisarEvidencia(actualizado)
+        // Al moverse una parte, su padre puede pasar solo a Haciendo: se trae como quedó.
+        if (actualizado.padre_id || "padre_id" in cambios) recargarPronto()
         return actualizado
       } catch (err) {
         fallar(err)
@@ -1450,7 +1467,7 @@ export function Tablero({
         return null
       }
     },
-    [credenciales, fallar, recargar, revisarEvidencia]
+    [credenciales, fallar, recargar, recargarPronto, revisarEvidencia]
   )
 
   // El check de un pendiente hecho: se ve al instante y lo confirma el servidor.
@@ -1519,6 +1536,16 @@ export function Tablero({
     setChatEnfocado(null)
   }, [debajo, volverAlDeDebajo])
   const pendientesPorNumero = useMemo(() => new Map(tarjetas.map((tarjeta) => [tarjeta.numero, tarjeta])), [tarjetas])
+  // El avance de cada padre, contado con sus partes que se ven (así se mueve al instante, sin esperar al servidor).
+  const avanceDePadres = useMemo(() => {
+    const avances = new Map<string, Avance>()
+    for (const tarjeta of tarjetas) {
+      if (!tarjeta.padre_id) continue
+      const avance = avances.get(tarjeta.padre_id) ?? { total: 0, hechas: 0 }
+      avances.set(tarjeta.padre_id, { total: avance.total + 1, hechas: avance.hechas + (tarjeta.estado === "hecho" ? 1 : 0) })
+    }
+    return avances
+  }, [tarjetas])
   const pendienteDebajo = debajo.length > 0 ? (tarjetas.find((tarjeta) => tarjeta.id === debajo.at(-1)) ?? null) : null
 
   async function borrar(tarjeta: Pendiente) {
@@ -1740,7 +1767,8 @@ export function Tablero({
             })
           )
         }
-        if (pendienteDeRecarga) recargar()
+        const movioUnaParte = finales.some((t) => t.padre_id && t.column !== columnasAlEmpezar.current.get(t.id))
+        if (pendienteDeRecarga || movioUnaParte) recargar()
         for (const tarjeta of finales) {
           if (tarjeta.column === "hecho" && columnasAlEmpezar.current.get(tarjeta.id) !== "hecho") revisarEvidencia(tarjeta)
         }
@@ -2603,6 +2631,15 @@ export function Tablero({
                                   {tarjeta.casillas.length > 0 && (
                                     <CasillasDeTarjeta casillas={tarjeta.casillas} incumplido={Boolean(tarjeta.incumplido_en)} />
                                   )}
+                                  {avanceDePadres.has(tarjeta.id) && <AvanceDeTarjeta avance={avanceDePadres.get(tarjeta.id)!} />}
+                                  {tarjeta.padre_numero !== null && (
+                                    <span
+                                      className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums [&_svg]:size-3.5"
+                                      title={`Es parte de #${tarjeta.padre_numero}${pendientesPorNumero.get(tarjeta.padre_numero) ? ` · ${pendientesPorNumero.get(tarjeta.padre_numero)!.texto}` : ""}`}
+                                    >
+                                      <CornerDownRight /> #{tarjeta.padre_numero}
+                                    </span>
+                                  )}
                                   {tarjeta.num_comentarios > 0 && (
                                     <span
                                       className="flex items-center gap-1 text-xs text-muted-foreground"
@@ -2887,13 +2924,17 @@ export function Tablero({
         onCrearEtiqueta={crearEtiqueta}
         onBorrarEtiqueta={borrarEtiqueta}
         onCambiar={cambiarPendiente}
-        onActualizado={(actualizado) => setTarjetas((actuales) => actuales.map((t) => (t.id === actualizado.id ? aTarjeta(actualizado) : t)))}
+        onActualizado={(actualizado) => {
+          setTarjetas((actuales) => actuales.map((t) => (t.id === actualizado.id ? aTarjeta(actualizado) : t)))
+          if (actualizado.padre_id) recargarPronto()
+        }}
         onCantidadComentarios={cambiarCantidadComentarios}
         onCantidadArchivos={cambiarCantidadArchivos}
         onPasar={setPasando}
         onRebotar={setRebotando}
         onDerivar={setDerivando}
         onCreadoDesdeObservacion={alCrearDesdeObservacion}
+        onParteCreada={alCrearParte}
         onPedirRevision={pedirRevision}
         onMarcarRevisado={marcarRevisado}
         onAbrirPendiente={setAbierto}

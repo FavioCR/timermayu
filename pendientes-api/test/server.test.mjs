@@ -3583,3 +3583,111 @@ test('IA: /recomendar deja en el chat cómo abordar el pendiente y cada acción 
   assert.equal((await alberto.call('DELETE', `/comentarios/${otro.id}`)).status, 403);
   assert.equal((await diego.call('DELETE', `/comentarios/${otro.id}`)).status, 200);
 });
+
+test('IA: al crear un pendiente, la IA lo mira una vez y solo recomienda cómo abordarlo si hace falta', async (t) => {
+  const respuestas = [];
+  const proveedor = await startProveedor(t, async (ruta, cuerpo) => {
+    const texto = /sin tipo/.test(cuerpo.system_instruction) ? '{"tipo":null}' : JSON.stringify(respuestas.shift());
+    return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: texto }] }] } };
+  });
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaRecomendacionMs: 50 });
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const espera = (ms) => new Promise((listo) => setTimeout(listo, ms));
+  const recomendaciones = () => proveedor.pedidos.filter((p) => /Checklist programado/.test(p.cuerpo.system_instruction));
+  const esperarPedidos = async (cuantos) => {
+    for (let i = 0; i < 300 && recomendaciones().length < cuantos; i++) await espera(10);
+    assert.equal(recomendaciones().length, cuantos);
+    await espera(60);
+  };
+  const crear = async (quien, texto, extra = {}) => (await quien.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  const chat = async (id) => (await diego.data('GET', `/${id}/comentarios`)).comentarios;
+
+  // Sin IA configurada, nada.
+  await crear(diego, 'Sin IA');
+  await espera(150);
+  assert.equal(proveedor.pedidos.length, 0);
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-auto' } });
+  assert.equal((await data('GET', '/ia')).ia.recomendaciones_automaticas, true);
+
+  // Bien planteado: la IA no dice nada.
+  respuestas.push({ hace_falta: false, mensaje: '', acciones: [] });
+  const simple = await crear(diego, 'Arreglar el botón de pagar');
+  await esperarPedidos(1);
+  assert.match(recomendaciones()[0].cuerpo.system_instruction, /Nadie te lo pidió/);
+  assert.equal((await chat(simple.id)).length, 0);
+
+  // Hace falta: deja la recomendación automática y a quien lo creó le llega un aviso (al responsable, no).
+  respuestas.push({ hace_falta: true, mensaje: 'Es diario: conviene un checklist programado.', acciones: [
+    { tipo: 'programar_checklist', titulo: 'Videos', detalle: null, casillas: ['Video 1'], dias: [], hora: null, responsable: 'Favio', proyecto: null, motivo: '' },
+  ] });
+  const diario = await crear(diego, 'Hacer 5 videos diarios', { perfil_id: favio.perfil.id });
+  await esperarPedidos(2);
+  const [mensaje] = await chat(diario.id);
+  assert.equal(mensaje.recomendacion.automatica, true);
+  assert.equal(mensaje.recomendacion.pedida_por_id, diego.perfil.id);
+  assert.deepEqual(mensaje.recomendacion.acciones[0].dias, [1, 2, 3, 4, 5, 6, 7]);
+  const avisosDe = async (quien) => (await quien.data('GET', '/notificaciones')).notificaciones
+    .filter((n) => n.actividad.pendiente_id === diario.id && n.actividad.tipo === 'recomendacion_ia');
+  assert.equal((await avisosDe(diego)).length, 1);
+  assert.equal((await avisosDe(favio)).length, 0);
+  // Quien lo creó la puede borrar, y con ella se va su aviso.
+  assert.equal((await diego.call('DELETE', `/comentarios/${mensaje.id}`)).status, 200);
+  assert.equal((await avisosDe(diego)).length, 0);
+
+  // Lo que se crea ya en Hecho no se mira; con el interruptor apagado, tampoco.
+  await crear(diego, 'Ya hecho', { estado: 'hecho' });
+  await data('PUT', '/ia', { recomendaciones_automaticas: false });
+  await crear(diego, 'Con el interruptor apagado');
+  await espera(200);
+  assert.equal(recomendaciones().length, 2);
+});
+
+test('partes: un pendiente puede ser parte de otro (un solo nivel); el padre muestra su avance, empieza con la primera y avisa al terminar todas', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const crear = async (quien, texto, extra = {}) => (await quien.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  const ver = async (id) => (await diego.data('GET', `/${id}`)).pendiente;
+
+  const lanzamiento = await crear(diego, 'Lanzamiento', { perfil_id: favio.perfil.id });
+  const formulario = await crear(diego, 'Validar el formulario', { perfil_id: junior.perfil.id, padre_id: lanzamiento.id });
+  assert.equal(formulario.padre_id, lanzamiento.id);
+  assert.equal(formulario.padre_numero, lanzamiento.numero);
+  const suelto = await crear(diego, 'Aprobar las piezas');
+  await diego.data('PATCH', `/${suelto.id}`, { padre_id: lanzamiento.id });
+  let padre = await ver(lanzamiento.id);
+  assert.equal(padre.partes_total, 2);
+  assert.equal(padre.partes_hechas, 0);
+  assert.equal(padre.estado, 'pendiente');
+
+  // Un solo nivel, y nada es parte de sí mismo.
+  assert.equal((await diego.data('POST', '', { texto: 'Nieto', tipo: null, padre_id: formulario.id })).error, 'padre_es_parte');
+  const otro = await crear(diego, 'Otro');
+  assert.equal((await diego.data('PATCH', `/${lanzamiento.id}`, { padre_id: otro.id })).error, 'tiene_partes');
+  assert.equal((await diego.data('PATCH', `/${otro.id}`, { padre_id: otro.id })).error, 'padre_invalido');
+
+  // La primera parte que empieza pasa al padre a Haciendo (arrastrándola también).
+  await diego.data('PUT', '/orden', { items: [{ id: formulario.id, estado: 'haciendo' }] });
+  assert.equal((await ver(lanzamiento.id)).estado, 'haciendo');
+
+  // Al terminar la última, a su responsable y a quien lo creó les llega que ya se puede cerrar; el padre no se cierra solo.
+  await junior.data('PATCH', `/${formulario.id}`, { estado: 'hecho' });
+  await junior.data('PATCH', `/${suelto.id}`, { estado: 'hecho' });
+  padre = await ver(lanzamiento.id);
+  assert.equal(padre.partes_hechas, 2);
+  assert.equal(padre.estado, 'haciendo');
+  const terminadas = async (quien) => (await quien.data('GET', '/notificaciones')).notificaciones
+    .filter((n) => n.actividad.pendiente_id === lanzamiento.id && n.actividad.tipo === 'partes_terminadas');
+  assert.equal((await terminadas(favio)).length, 1);
+  assert.equal((await terminadas(diego)).length, 1);
+  const historial = (await diego.data('GET', `/${lanzamiento.id}/actividad`)).actividad.map((a) => a.tipo);
+  assert.equal(historial.filter((tipo) => tipo === 'parte').length, 2);
+
+  // Soltar una parte la saca del avance; borrar el padre deja sus partes sueltas.
+  await diego.data('PATCH', `/${suelto.id}`, { padre_id: null });
+  assert.equal((await ver(lanzamiento.id)).partes_total, 1);
+  assert.equal((await diego.call('DELETE', `/${lanzamiento.id}`)).status, 200);
+  assert.equal((await ver(formulario.id)).padre_id, null);
+});

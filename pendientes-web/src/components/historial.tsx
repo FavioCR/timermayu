@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import {
   ArrowRightLeft,
+  Lightbulb,
   BadgeCheck,
   AlarmClock,
   BadgeX,
@@ -13,6 +14,8 @@ import {
   Forward,
   GitCommitHorizontal,
   LayoutGrid,
+  ListTree,
+  Flag,
   Megaphone,
   MessageSquare,
   MessageSquareWarning,
@@ -59,6 +62,9 @@ const ICONOS: Record<TipoActividad, typeof Plus> = {
   casilla: SquareCheck,
   incumplido: CalendarX2,
   aviso_ia: Sparkles,
+  recomendacion_ia: Lightbulb,
+  parte: ListTree,
+  partes_terminadas: Flag,
   urgente: Siren,
   urgente_sin_cumplir: BellRing,
   checklist_sin_terminar: BellRing,

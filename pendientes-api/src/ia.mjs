@@ -165,6 +165,7 @@ export const MAX_ACCIONES_RECOMENDADAS = 5;
 export const ESQUEMA_RECOMENDACION = {
   type: 'object',
   properties: {
+    hace_falta: { type: 'boolean', description: 'Si vale la pena dejar la recomendación en el chat: false si el pendiente ya está bien planteado y no hay nada concreto que sume.' },
     mensaje: { type: 'string', description: 'La recomendación para el chat: qué conviene hacer y por qué, breve, en texto plano.' },
     acciones: {
       type: 'array',
@@ -187,7 +188,7 @@ export const ESQUEMA_RECOMENDACION = {
       },
     },
   },
-  required: ['mensaje', 'acciones'],
+  required: ['hace_falta', 'mensaje', 'acciones'],
   additionalProperties: false,
 };
 
@@ -277,7 +278,7 @@ export function instruccionesAvisos({ personas, memoria, extra, hoy }) {
   ].join('\n');
 }
 
-export function instruccionesRecomendacion({ personas, proyectos, memoria, extra, hoy }) {
+export function instruccionesRecomendacion({ personas, proyectos, memoria, extra, hoy, automatica = false }) {
   return [
     'Eres el asistente del tablero de pendientes de un equipo. Alguien te pide, desde el chat de un pendiente, que recomiendes cómo abordarlo de la mejor manera con lo que ofrece el tablero. Te pasan el pendiente entero (datos, descripción, casillas, chat e imágenes), los checklists programados que ya existen y los pendientes creados a partir de este.',
     'Lo que ofrece el tablero:',
@@ -287,6 +288,9 @@ export function instruccionesRecomendacion({ personas, proyectos, memoria, extra
     '- Pendientes nuevos: para partes que hace otra persona, que van a otro proyecto o que conviene terminar y revisar por separado.',
     'Cómo responder:',
     '- mensaje: lo que le dirías al equipo en el chat, en el idioma del pendiente, breve (de 2 a 6 líneas), en texto plano sin Markdown (puedes listar con guiones): qué conviene hacer y por qué, en orden. Si conviene, di qué hacer con este pendiente (por ejemplo, dejarlo como guía o cerrarlo cuando el checklist ya esté programado). Si falta información para decidir, dilo y pregunta lo que falta. Si ya está bien planteado, dilo y no propongas acciones.',
+    ...(automatica
+      ? ['- Nadie te lo pidió: miras cada pendiente recién creado. Sé muy callado: hace_falta es true solo si hay algo concreto que suma de verdad (trabajo que se repite y debería ser un checklist programado, algo que hacen varias personas y conviene partir, pasos que conviene poner como casillas, o falta algo sin lo que no se puede hacer). Si ya está bien planteado, o es una tarea simple y clara, hace_falta es false (no se dirá nada; deja mensaje y acciones vacíos). Ante la duda, false.']
+      : ['- Te lo pidieron: hace_falta es true (si ya está bien planteado, dilo en el mensaje).']),
     '- Nombra a las personas sin @ (una @ les mandaría un aviso).',
     '- acciones: solo las que suman, concretas y listas para hacer. No repitas lo que ya existe: las casillas que ya tiene, los checklists ya programados (aunque tengan otro título, si cubren lo mismo) ni los pendientes ya creados a partir de este.',
     '- programar_checklist: una casilla por cada entrega o paso de cada día (por ejemplo «Video 1», «Video 2»… y «Registrar los enlaces»); los días que dice el texto (todos los días: 1 a 7; días hábiles: 1 a 5); la hora si el texto la dice o se deduce, si no null. Su responsable, normalmente el de este pendiente.',
@@ -551,7 +555,8 @@ export function leerAvisos(texto) {
 const textoLimpio = (valor, maximo) => (typeof valor === 'string' && valor.trim() ? valor.trim().slice(0, maximo) : null);
 
 export function leerRecomendacion(texto) {
-  const { mensaje, acciones } = leerJson(texto) ?? {};
+  const { hace_falta: haceFalta, mensaje, acciones } = leerJson(texto) ?? {};
+  if (haceFalta === false) return { hace_falta: false, mensaje: '', acciones: [] };
   if (typeof mensaje !== 'string' || !mensaje.trim()) throw iaError(502, 'ia_respuesta_invalida');
   const lista = (Array.isArray(acciones) ? acciones : []).flatMap((item) => {
     if (!item || !ACCIONES_RECOMENDADAS.includes(item.tipo)) return [];
@@ -572,7 +577,7 @@ export function leerRecomendacion(texto) {
     if (accion.tipo !== 'crear_pendiente' && !casillas.length) return [];
     return [accion];
   });
-  return { mensaje: mensaje.trim().slice(0, 3000), acciones: lista.slice(0, MAX_ACCIONES_RECOMENDADAS) };
+  return { hace_falta: true, mensaje: mensaje.trim().slice(0, 3000), acciones: lista.slice(0, MAX_ACCIONES_RECOMENDADAS) };
 }
 
 export function leerRedaccion(texto, maximo) {

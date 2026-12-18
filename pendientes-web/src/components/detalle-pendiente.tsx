@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
-import { ArrowLeft, Check, CheckCheck, Forward, History, Link2, ListChecks, Lock, MessageCircle, MessageSquare, ScanEye, Trash2, Users } from "lucide-react"
+import { ArrowLeft, Check, CheckCheck, Forward, History, Link2, ListChecks, ListTree, Lock, MessageCircle, MessageSquare, ScanEye, Trash2, Users } from "lucide-react"
 import { toast } from "sonner"
 
 import { Aprobacion } from "@/components/aprobacion"
@@ -10,6 +10,7 @@ import type { DocumentoDescripcion } from "@/components/editor-descripcion"
 import { EtiquetasSelector } from "@/components/etiquetas-selector"
 import { HistorialPendiente } from "@/components/historial"
 import { Observaciones } from "@/components/observaciones"
+import { ParteDe, PartesPendiente } from "@/components/partes-pendiente"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { AvisoRebote } from "@/components/rebotar-dialog"
@@ -90,6 +91,8 @@ type Props = {
   // Se creó un pendiente con una de sus observaciones (lo que se pidió en el chat después de Hecho).
   // También lo que crea una acción de /recomendar en el chat (desde: "recomendacion").
   onCreadoDesdeObservacion: (nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente, desde?: "observacion" | "recomendacion") => void
+  // Se le agregó una parte desde su sección de Partes.
+  onParteCreada: (nueva: Pendiente & { eligiendoTipo?: boolean }) => void
   // Les pide a compañeros que lo revisen (desde el chat).
   onPedirRevision: (id: string, revisores: string[], nota: string) => Promise<boolean>
   // Quien no puede cerrar su pedido aprobándolo (su responsable, o quien ya lo aprobó) lo da por revisado.
@@ -186,6 +189,7 @@ function Contenido({
   onRebotar,
   onDerivar,
   onCreadoDesdeObservacion,
+  onParteCreada,
   onPedirRevision,
   onMarcarRevisado,
   onBorrar,
@@ -217,6 +221,8 @@ function Contenido({
   const [confirmarBorrado, setConfirmarBorrado] = useState(false)
   // Escribiendo la primera casilla de un pendiente que no tenía checklist.
   const [agregandoCasillas, setAgregandoCasillas] = useState(false)
+  // Escribiendo la primera parte de un pendiente que no tenía.
+  const [agregandoPartes, setAgregandoPartes] = useState(false)
   const porGuardar = useRef<DocumentoDescripcion | null>(null)
   const temporizador = useRef<number | undefined>(undefined)
   // La última descripción que se cargó o se guardó desde aquí, para saber si la del servidor es de otra persona.
@@ -383,6 +389,11 @@ function Contenido({
   const yo = usuario?.perfil_id ?? null
   const revisores = privado ? [] : perfiles.filter((perfil) => perfil.id !== yo)
   // Me pidieron revisarlo y no puedo cerrarlo aprobándolo: lo doy por revisado.
+  // Sus partes (las que se ven) y cuántas más tiene que no; un pendiente suelto puede dividirse o ser parte de otro.
+  const visibles = [...pendientesPorNumero.values()]
+  const partes = visibles.filter((p) => p.padre_id === id)
+  const partesOcultas = Math.max(0, pendiente.partes_total - partes.length)
+  const esPadre = partes.length > 0 || partesOcultas > 0
   const darPorRevisado =
     yo !== null && pendiente.revisiones.some((r) => r.revisor_id === yo) && (pendiente.perfil_id === yo || pendiente.aprobaciones.includes(yo))
 
@@ -609,6 +620,39 @@ function Contenido({
             />
           </dd>
 
+          {pendiente.padre_id ? (
+            <>
+              <dt className="text-muted-foreground">Parte de</dt>
+              <dd className="min-w-0">
+                <ParteDe
+                  pendiente={pendiente}
+                  candidatos={visibles}
+                  onCambiar={(padreId) => onCambiar(id, { padre_id: padreId })}
+                  onAbrir={onAbrirReferencia}
+                />
+              </dd>
+            </>
+          ) : (
+            !esPadre &&
+            !agregandoPartes &&
+            !pendiente.fecha && (
+              <>
+                <dt className="text-muted-foreground">Partes</dt>
+                <dd className="flex flex-wrap items-center gap-x-1">
+                  <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setAgregandoPartes(true)}>
+                    <ListTree /> Dividir en partes
+                  </Button>
+                  <ParteDe
+                    pendiente={pendiente}
+                    candidatos={visibles}
+                    onCambiar={(padreId) => onCambiar(id, { padre_id: padreId })}
+                    onAbrir={onAbrirReferencia}
+                  />
+                </dd>
+              </>
+            )
+          )}
+
           {pendiente.casillas.length === 0 && !agregandoCasillas && (
             <>
               <dt className="text-muted-foreground">Checklist</dt>
@@ -647,6 +691,21 @@ function Contenido({
             />
           </dd>
         </dl>
+
+        <PartesPendiente
+          credenciales={credenciales}
+          padre={pendiente}
+          partes={partes}
+          ocultas={partesOcultas}
+          perfiles={involucrados(perfiles, organizacion)}
+          perfilesPorId={perfilesPorId}
+          agregando={agregandoPartes}
+          onAgregando={setAgregandoPartes}
+          onAbrir={onAbrirReferencia}
+          onCreada={onParteCreada}
+          onCerrarPadre={() => onCambiar(id, { estado: "hecho" })}
+          onSalir={onSalir}
+        />
 
         <ChecklistPendiente
           credenciales={credenciales}

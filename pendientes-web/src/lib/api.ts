@@ -65,6 +65,11 @@ export type Pendiente = {
   // Recordatorio: cuándo le suena a su responsable (una vez) y, si ya sonó, cuándo.
   recordar_en: string | null
   recordado_en: string | null
+  // Partes: de qué pendiente es parte (un solo nivel) y, si es padre, cuántas partes tiene y cuántas están hechas.
+  padre_id: string | null
+  padre_numero: number | null
+  partes_total: number
+  partes_hechas: number
 }
 
 export type Casilla = { id: string; texto: string; hecho_en: string | null; hecho_por: string | null }
@@ -105,7 +110,7 @@ export type CambiosChecklist = Partial<
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
 
 export type CambiosPendiente = Partial<
-  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores" | "recordar_en"> & {
+  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores" | "recordar_en" | "padre_id"> & {
     descripcion: string | null
     urgente: boolean
   }
@@ -126,6 +131,7 @@ export type AjustesIA = {
   observaciones_automaticas: boolean
   // Si la IA avisa a quien debe saber de un mensaje suelto (sin @) en un pendiente en Haciendo.
   avisos_automaticos: boolean
+  recomendaciones_automaticas: boolean
   // Hay proveedor elegido y tiene clave.
   lista: boolean
   // La IA de "Escribir con IA" (/ia) si es otra que la de arriba; `lista` dice si su proveedor tiene clave.
@@ -147,6 +153,7 @@ export type CambiosIA = {
   tipo_automatico?: boolean
   observaciones_automaticas?: boolean
   avisos_automaticos?: boolean
+  recomendaciones_automaticas?: boolean
   redaccion?: { proveedor: ProveedorIA; modelo: string } | null
   modelos?: Partial<Record<ProveedorIA, string | null>>
   claves?: Partial<Record<ProveedorIA, string | null>>
@@ -277,6 +284,9 @@ export type TipoActividad =
   | "casilla"
   | "incumplido"
   | "aviso_ia"
+  | "recomendacion_ia"
+  | "parte"
+  | "partes_terminadas"
   | "urgente"
   | "urgente_sin_cumplir"
   | "checklist_sin_terminar"
@@ -295,6 +305,11 @@ export type DatosActividad = {
   en?: string | null
   // Lo creó un checklist diario.
   checklist?: boolean | string
+  // Partes: el número de la parte que se agregó (o, con quitada, se sacó; va en numero) y, al crear una parte, de cuál es.
+  quitada?: boolean
+  parte_de?: number
+  // El padre pasó a Haciendo porque empezó una de sus partes.
+  por_partes?: boolean
   // Una casilla que se marcó o desmarcó.
   texto?: string
   hecha?: boolean
@@ -397,7 +412,8 @@ export type AccionRecomendada = {
   motivo: string
   hecha: { por: string; en: string; numero?: number; pendiente_id?: string; checklist_id?: string } | null
 }
-export type Recomendacion = { pedida_por: string; pedida_por_id: string; acciones: AccionRecomendada[] }
+// automatica: nadie la pidió; la IA miró el pendiente al crearse (pedida_por es quien lo creó).
+export type Recomendacion = { automatica?: boolean; pedida_por: string; pedida_por_id: string; acciones: AccionRecomendada[] }
 
 export type Comentario = {
   id: string
@@ -497,6 +513,9 @@ const MENSAJES: Record<string, string> = {
   ia_trabajo_perdido: "Se perdió la respuesta de la IA (el servidor se reinició). Vuelve a intentar.",
   texto_invalido: "Escribe el pendiente (máximo 500 caracteres).",
   proyecto_invalido: "Ese proyecto ya no existe o no lo puedes ver. Recarga la página.",
+  padre_invalido: "Ese pendiente ya no existe o no lo puedes ver. Recarga la página.",
+  padre_es_parte: "Ese pendiente ya es parte de otro: las partes son de un solo nivel.",
+  tiene_partes: "Este pendiente tiene sus propias partes: no puede ser parte de otro.",
   not_found: "Eso ya no existe. Recarga la página.",
   perfil_invalido: "Ese perfil ya no existe. Recarga la página.",
   nombre_invalido: "Escribe un nombre (máximo 40 caracteres, o 60 en proyectos).",
@@ -942,6 +961,7 @@ export const api = {
       revisores?: string[]
       descripcion?: string
       urgente?: boolean
+      padre_id?: string | null
     }
   ) =>
     pedir<{ pendiente: Pendiente; eligiendo_tipo: boolean }>(credenciales, "POST", "", datos).then((data) =>

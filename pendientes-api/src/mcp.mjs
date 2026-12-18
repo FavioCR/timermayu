@@ -47,6 +47,9 @@ a Hecho. Si termina el día con casillas sin marcar, queda incumplido y se le av
 pendiente puede tener casillas (editar_casillas las agrega, quita o cambia). mi_bandeja trae los checklists de hoy y los
 incumplidos. ver_checklists muestra los programados y cómo les fue; programar_checklist crea uno y actualizar_checklist lo
 cambia o lo pausa (solo cuando el usuario lo pida).
+Partes: un trabajo grande (un lanzamiento, una campaña) puede ser un pendiente padre con otros pendientes como sus partes
+(parte_de en crear_pendiente o actualizar_pendiente; un solo nivel). Cada parte es un pendiente normal, con su responsable.
+ver_pendiente del padre trae sus partes y el avance: úsalo para responder qué falta, quién tiene qué y qué está trabado.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -380,6 +383,11 @@ export const HERRAMIENTAS = [
         revisores: campos.revisores,
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
+        parte_de: {
+          type: 'string',
+          description: 'De qué pendiente es parte (#12), para agrupar el trabajo y ver su avance: el padre muestra cuántas de sus partes están hechas, '
+            + 'pasa a Haciendo cuando empieza la primera y avisa cuando terminan todas. Un solo nivel: el padre no puede ser parte de otro. "ninguno" lo suelta.',
+        },
       },
       required: ['titulo', 'proyecto'],
     },
@@ -403,6 +411,11 @@ export const HERRAMIENTAS = [
         revisores: campos.revisores,
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
+        parte_de: {
+          type: 'string',
+          description: 'De qué pendiente es parte (#12), para agrupar el trabajo y ver su avance: el padre muestra cuántas de sus partes están hechas, '
+            + 'pasa a Haciendo cuando empieza la primera y avisa cuando terminan todas. Un solo nivel: el padre no puede ser parte de otro. "ninguno" lo suelta.',
+        },
         descripcion: {
           ...descripcionParam,
           description: `Reemplaza TODA la descripción (lo que hay que hacer). Comentarios, avances o respuestas van al chat con comentar_pendiente, no aquí. ${descripcionParam.description} Una cadena vacía la borra.`,
@@ -939,6 +952,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ...(p.incumplido_en && { incumplido: true }),
       ...(p.urgente_en && { urgente: { desde: p.urgente_en, marcado_por: nombreDe(cat, p.urgente_por) } }),
       ...(p.recordar_en && { recordar_en: p.recordar_en, ...(p.recordado_en && { recordado: true }) }),
+      ...(p.padre_id && { parte_de: `#${p.padre_numero}` }),
+      ...(p.partes_total > 0 && { avance: `${p.partes_hechas} de ${p.partes_total} partes hechas` }),
       creado_por: nombreDe(cat, p.creado_por),
       creado_en: p.creado_en,
       actualizado_en: p.actualizado_en,
@@ -999,6 +1014,9 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if ('etiquetas' in args) cambios.etiquetas = (args.etiquetas ?? []).map((e) => etiquetaDe(cat, e));
     if ('revisores' in args) cambios.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r, quienHabla)).filter(Boolean);
     if ('urgente' in args) cambios.urgente = Boolean(args.urgente);
+    if ('parte_de' in args) {
+      cambios.padre_id = args.parte_de === null || ['', 'ninguno', 'nada'].includes(normal(args.parte_de)) ? null : await idDePendiente(args.parte_de);
+    }
     if ('recordar_en' in args) {
       const valor = args.recordar_en;
       if (valor === null || ['', 'ninguno', 'nunca'].includes(normal(valor))) cambios.recordar_en = null;
@@ -1379,8 +1397,24 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ]);
       const descripcion = descripcionATexto(pendiente.descripcion);
       const cuantos = Math.min(Math.max(Number.isInteger(args.mensajes) ? args.mensajes : 30, 0), 200);
+      // Sus partes, las que se ven, en el orden del tablero.
+      const partes = pendiente.partes_total > 0 ? (await api('GET', '')).pendientes.filter((p) => p.padre_id === id) : [];
       return {
         ...resumen(cat, pendiente),
+        ...(pendiente.partes_total > 0 && {
+          partes: partes.map((p) => ({
+            numero: p.numero,
+            titulo: p.texto,
+            estado: p.estado,
+            responsable: nombreDe(cat, p.perfil_id),
+            ...(p.urgente_en && { urgente: true }),
+            ...(p.rebotado_en && p.estado !== 'hecho' && { rebotado: p.rebote_nota }),
+            ...(p.num_observaciones > 0 && { observaciones_abiertas: p.num_observaciones }),
+            ...(p.revisiones.length > 0 && { revision_pedida_a: p.revisiones.map((r) => nombreDe(cat, r.revisor_id)) }),
+            actualizado_en: p.actualizado_en,
+          })),
+          ...(partes.length < pendiente.partes_total && { partes_que_no_ves: pendiente.partes_total - partes.length }),
+        }),
         descripcion: descripcion || null,
         chat: {
           total: comentarios.length,
