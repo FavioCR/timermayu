@@ -80,6 +80,7 @@ export function VistaPreviaAdjuntos({
   if (!actual) return null
   return (
     <div
+      data-vista-previa
       className="absolute inset-0 z-10 flex flex-col bg-background"
       onPaste={(event) => {
         if (event.clipboardData.files.length === 0) return

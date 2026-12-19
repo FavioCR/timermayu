@@ -44,7 +44,8 @@ export default function App() {
         <Tablero credenciales={credenciales} onCredenciales={entrar} onSalir={salir} />
       )}
       {/* Los avisos que se van solos, del tablero y de las notas. */}
-      <Toaster position="bottom-right" />
+      {/* A la izquierda: abajo a la derecha está el buzón (en el celular, arriba de su botón). */}
+      <Toaster position="bottom-left" mobileOffset={{ bottom: 84 }} />
     </>
   )
 }

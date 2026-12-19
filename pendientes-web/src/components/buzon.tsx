@@ -17,6 +17,8 @@ import {
   MessageSquarePlus,
   MoreVertical,
   Paperclip,
+  Maximize2,
+  Minus,
   Pencil,
   LoaderCircle,
   Reply,
@@ -80,7 +82,7 @@ import {
 import { comprimirImagen } from "@/lib/comprimir-imagen"
 import { traeArchivos } from "@/lib/archivos"
 import type { Catalogo } from "@/lib/catalogo"
-import { MAX_ADJUNTOS, abrirDelBuzon, llamaLaAtencion, nombreDeConversacion, nuevoAdjunto, otroDe, soltarAdjuntos, type Adjunto } from "@/lib/buzon"
+import { MAX_ADJUNTOS, abrirDelBuzon, borradores, llamaLaAtencion, nombreDeConversacion, nuevoAdjunto, otroDe, soltarAdjuntos, type Adjunto } from "@/lib/buzon"
 import { avisarEnEstaPestana, useCambios } from "@/lib/cambios"
 import { sinFormato } from "@/lib/formato"
 import { ultimaConexion, useEquipo } from "@/lib/presencia"
@@ -182,7 +184,7 @@ function AvatarIA({ className }: { className?: string }) {
 }
 
 // El ícono de una conversación: la otra persona, o un círculo para un grupo o una sugerencia.
-function IconoConversacion({
+export function IconoConversacion({
   conversacion,
   yo,
   perfilesPorId,
@@ -230,7 +232,7 @@ function IconoConversacion({
 // Qué son los grupos que lleva el tablero.
 const AUTOMATICOS: Record<NonNullable<Conversacion["automatico"]>, string> = { general: "Grupo de la organización", area: "Grupo del área", ia: "Solo tú ves este chat" }
 
-type Props = {
+export type PropsBuzon = {
   abierto: boolean
   onAbiertoChange: (abierto: boolean) => void
   credenciales: string
@@ -250,7 +252,7 @@ type Props = {
 
 // El buzón: a la izquierda las conversaciones (mensajes y sugerencias, cada cosa en su pestaña), a la derecha la elegida o
 // lo que se está escribiendo. En el celular se ve una cosa a la vez.
-export function BuzonDialog(props: Props) {
+export function BuzonDialog(props: PropsBuzon) {
   const { abierto, onAbiertoChange } = props
   return (
     <Dialog open={abierto} onOpenChange={onAbiertoChange}>
@@ -266,7 +268,8 @@ export function BuzonDialog(props: Props) {
   )
 }
 
-function Buzon({
+// enBarra: en la barra de abajo a la derecha (ver barra-buzon.tsx) solo va la lista; cada conversación se abre en su ventana.
+export function Buzon({
   onAbiertoChange,
   credenciales,
   yo,
@@ -280,7 +283,8 @@ function Buzon({
   onRecargar,
   referencias,
   onSalir,
-}: Props) {
+  enBarra,
+}: Omit<PropsBuzon, "abierto"> & { enBarra?: { onVerEnGrande: () => void } }) {
   const [modo, setModo] = useState<Modo>("ver")
   const [pestana, setPestana] = useState<Pestana>(() =>
     conversaciones.find((c) => c.id === elegida)?.tipo === "sugerencia" ? "sugerencias" : "mensajes"
@@ -417,10 +421,26 @@ function Buzon({
 
   return (
     <div className="flex min-h-0 flex-1">
-      <aside className={cn("flex min-h-0 w-full flex-col border-r sm:w-80 sm:shrink-0", enDerecha && "max-sm:hidden")}>
-        <div className="flex items-center gap-2 border-b px-3 py-2.5">
-          <Inbox className="size-4 text-muted-foreground" />
-          <h2 className="font-heading text-base font-semibold">Buzón</h2>
+      <aside
+        className={cn("flex min-h-0 w-full flex-col", enBarra ? enDerecha && "hidden" : cn("border-r sm:w-80 sm:shrink-0", enDerecha && "max-sm:hidden"))}
+      >
+        <div className={cn("flex items-center gap-2 border-b px-3 py-2.5", enBarra && "gap-1 py-1.5")}>
+          {enBarra ? (
+            <button
+              type="button"
+              onClick={() => onAbiertoChange(false)}
+              aria-expanded
+              title="Plegar"
+              className="flex flex-1 items-center gap-2 rounded-md py-1 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <Inbox className="size-4 text-muted-foreground" /> Buzón
+            </button>
+          ) : (
+            <>
+              <Inbox className="size-4 text-muted-foreground" />
+              <h2 className="font-heading text-base font-semibold">Buzón</h2>
+            </>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" className="ml-auto">
@@ -436,9 +456,20 @@ function Buzon({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button variant="ghost" size="icon-sm" onClick={() => onAbiertoChange(false)} aria-label="Cerrar el buzón" className="sm:hidden">
-            <X />
-          </Button>
+          {enBarra ? (
+            <>
+              <Button variant="ghost" size="icon-sm" onClick={enBarra.onVerEnGrande} aria-label="Ver el buzón en grande" title="Ver en grande">
+                <Maximize2 />
+              </Button>
+              <Button variant="ghost" size="icon-sm" onClick={() => onAbiertoChange(false)} aria-label="Plegar el buzón" title="Plegar">
+                <ChevronDown />
+              </Button>
+            </>
+          ) : (
+            <Button variant="ghost" size="icon-sm" onClick={() => onAbiertoChange(false)} aria-label="Cerrar el buzón" className="sm:hidden">
+              <X />
+            </Button>
+          )}
         </div>
         <div className="flex gap-1 px-3 pt-2.5" role="tablist" aria-label="Qué ver">
           {(["mensajes", "sugerencias"] as const).map((tipo) => (
@@ -530,9 +561,9 @@ function Buzon({
           )}
         </div>
       </aside>
-      <section className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !enDerecha && "max-sm:hidden")}>
+      <section className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !enDerecha && (enBarra ? "hidden" : "max-sm:hidden"))}>
         {modo === "mensaje" ? (
-          <NuevoMensaje credenciales={credenciales} personas={personas} onVolver={volver} onCreada={creada} onCerrar={() => onAbiertoChange(false)} />
+          <NuevoMensaje credenciales={credenciales} personas={personas} onVolver={volver} onCreada={creada} onCerrar={enBarra ? volver : () => onAbiertoChange(false)} />
         ) : modo === "sugerencia" ? (
           <NuevaSugerencia
             credenciales={credenciales}
@@ -541,7 +572,7 @@ function Buzon({
             catalogo={referencias.catalogo}
             onVolver={volver}
             onCreada={creada}
-            onCerrar={() => onAbiertoChange(false)}
+            onCerrar={enBarra ? volver : () => onAbiertoChange(false)}
           />
         ) : actual ? (
           <VistaConversacion
@@ -578,15 +609,36 @@ function Buzon({
 }
 
 // La barra de arriba de lo que se ve a la derecha: volver a la lista (en el celular), su título y sus acciones.
-function Encabezado({ onVolver, onCerrar, children, acciones }: { onVolver: () => void; onCerrar: () => void; children: ReactNode; acciones?: ReactNode }) {
+function Encabezado({
+  onVolver,
+  onCerrar,
+  onMinimizar,
+  resaltado = false,
+  children,
+  acciones,
+}: {
+  onVolver: () => void
+  onCerrar: () => void
+  // Solo en las ventanas de la barra de abajo.
+  onMinimizar?: () => void
+  // Hay algo sin leer.
+  resaltado?: boolean
+  children: ReactNode
+  acciones?: ReactNode
+}) {
   return (
-    <div className="flex min-h-14 items-center gap-2 border-b px-3 py-2">
-      <Button variant="ghost" size="icon-sm" onClick={onVolver} aria-label="Volver a la lista" className="sm:hidden">
+    <div className={cn("flex min-h-14 items-center gap-2 border-b px-3 py-2", onMinimizar && "min-h-12 gap-0.5 py-1.5 pr-1.5", resaltado && "bg-primary/15")}>
+      <Button variant="ghost" size="icon-sm" onClick={onVolver} aria-label="Volver a la lista" className={cn("sm:hidden", onMinimizar && "hidden")}>
         <ArrowLeft />
       </Button>
       <div className="flex min-w-0 flex-1 items-center gap-2.5">{children}</div>
       {acciones}
-      <Button variant="ghost" size="icon-sm" onClick={onCerrar} aria-label="Cerrar el buzón">
+      {onMinimizar && (
+        <Button variant="ghost" size="icon-sm" onClick={onMinimizar} aria-label="Minimizar" title="Minimizar">
+          <Minus />
+        </Button>
+      )}
+      <Button variant="ghost" size="icon-sm" onClick={onCerrar} aria-label="Cerrar">
         <X />
       </Button>
     </div>
@@ -906,7 +958,7 @@ type Datos = { conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: bo
 
 const PREGUNTAS_A_LA_IA = ["¿Qué tengo para hoy?", "¿Qué está vencido o trabado y de quién es?", "Resume cómo va cada proyecto esta semana"]
 
-function VistaConversacion({
+export function VistaConversacion({
   credenciales,
   yo,
   resumen,
@@ -920,6 +972,7 @@ function VistaConversacion({
   onMarcarLeida,
   onRecargar,
   onSalir,
+  enBarra,
 }: {
   credenciales: string
   yo: string
@@ -935,13 +988,20 @@ function VistaConversacion({
   onMarcarLeida: (id: string) => void
   onRecargar: () => void
   onSalir: () => void
+  // En una ventana de la barra de abajo. Solo con el cursor en ella (activa) cuenta como que se está leyendo.
+  enBarra?: { activa: boolean; onMinimizar: () => void; onVerEnGrande: () => void }
 }) {
+  const leyendo = !enBarra || enBarra.activa
   const { id } = resumen
   const [datos, setDatos] = useState<Datos | null>(null)
   // Los mensajes más viejos que se fueron cargando al subir (la recarga solo trae los últimos).
   const [anteriores, setAnteriores] = useState<MensajeBuzon[]>([])
   const [hayAnteriores, setHayAnteriores] = useState(false)
-  const [texto, setTexto] = useState("")
+  const [texto, setTexto] = useState(() => borradores.get(resumen.id) ?? "")
+  useEffect(() => {
+    if (texto) borradores.set(id, texto)
+    else borradores.delete(id)
+  }, [id, texto])
   const [respondiendo, setRespondiendo] = useState<MensajeBuzon | null>(null)
   const [enviando, setEnviando] = useState(false)
   const [borrando, setBorrando] = useState<MensajeBuzon | null>(null)
@@ -988,12 +1048,12 @@ function VistaConversacion({
   const conversacion = datos?.conversacion ?? resumen
   const porLeer = conversacion.sin_leer > 0
   useEffect(() => {
-    if (!porLeer) return
+    if (!porLeer || !leyendo) return
     const leer = () => document.visibilityState === "visible" && onMarcarLeida(id)
     leer()
     document.addEventListener("visibilitychange", leer)
     return () => document.removeEventListener("visibilitychange", leer)
-  }, [porLeer, id, onMarcarLeida])
+  }, [porLeer, leyendo, id, onMarcarLeida])
 
   const mensajes = useMemo(() => {
     const ultimos = datos?.mensajes ?? []
@@ -1048,6 +1108,7 @@ function VistaConversacion({
     adjuntarVivo.current = adjuntar
   })
   useEffect(() => {
+    if (!leyendo) return
     const alPegar = (event: ClipboardEvent) => {
       if (event.defaultPrevented || !event.clipboardData || event.clipboardData.files.length === 0) return
       const destino = event.target as HTMLElement | null
@@ -1057,7 +1118,7 @@ function VistaConversacion({
     }
     window.addEventListener("paste", alPegar)
     return () => window.removeEventListener("paste", alPegar)
-  }, [])
+  }, [leyendo])
 
   // Con adjuntos: primero se suben (las fotos, achicadas) y después va el mensaje con el comentario.
   async function enviarConAdjuntos(comentario: string) {
@@ -1206,6 +1267,14 @@ function VistaConversacion({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
+        {enBarra && (
+          <>
+            <DropdownMenuItem onSelect={enBarra.onVerEnGrande}>
+              <Maximize2 /> Ver en grande
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {conversacion.tipo === "sugerencia" && (
           <>
             {puedeVolverPendiente && (
@@ -1260,7 +1329,7 @@ function VistaConversacion({
 
   return (
     <>
-      <Encabezado onVolver={onVolver} onCerrar={onCerrar} acciones={acciones}>
+      <Encabezado onVolver={onVolver} onCerrar={onCerrar} onMinimizar={enBarra?.onMinimizar} resaltado={Boolean(enBarra) && !leyendo && llamaLaAtencion(resumen)} acciones={acciones}>
         <IconoConversacion conversacion={conversacion} yo={yo} perfilesPorId={perfilesPorId} enLinea={presencia?.en_linea} />
         <div className="flex min-w-0 flex-col">
           {renombrando !== null ? (
@@ -1407,7 +1476,7 @@ function VistaConversacion({
                       }}
                       onReaccionar={(emoji) => void reaccionar(mensaje, emoji)}
                       onBorrar={() => setBorrando(mensaje)}
-                      onIrA={(otroId) => document.getElementById(`mensaje-${otroId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                      onIrA={(otroId) => lista.current?.querySelector(`#mensaje-${otroId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
                     />
                   )}
                 </li>
@@ -1498,13 +1567,17 @@ function VistaConversacion({
             rows={1}
             placeholder={
               conversacion.automatico === "ia"
-                ? "Pregúntale o pídele algo a la IA… (# enlaza un pendiente)"
+                ? enBarra
+                  ? "Pregúntale algo a la IA…"
+                  : "Pregúntale o pídele algo a la IA… (# enlaza un pendiente)"
                 : conversacion.mia && conversacion.anonima
                   ? "Escribe (sale como «Anónimo»)…"
-                  : "Escribe un mensaje… (@ menciona, # enlaza un pendiente)"
+                  : enBarra
+                    ? "Escribe un mensaje…"
+                    : "Escribe un mensaje… (@ menciona, # enlaza un pendiente)"
             }
             aria-label="Mensaje"
-            autoFocus
+            autoFocus={!enBarra}
             className="max-h-40 min-h-10 resize-none"
           />
           <Button type="submit" size="icon" disabled={!texto.trim() || enviando} aria-label="Enviar">
@@ -1630,7 +1703,7 @@ function Burbuja({
   const accion =
     "rounded-sm p-1 text-muted-foreground opacity-0 outline-none group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
   return (
-    <div id={`mensaje-${mensaje.id}`} className={cn("group flex items-end gap-2", mio ? "flex-row-reverse" : "flex-row", !seguido && "mt-1.5")}>
+    <div id={`mensaje-${mensaje.id}`} className={cn("group relative flex items-end gap-2", mio ? "flex-row-reverse" : "flex-row", !seguido && "mt-1.5")}>
       {conAvatar &&
         (seguido ? (
           <span className="w-8 shrink-0" />
@@ -1700,7 +1773,16 @@ function Burbuja({
         </div>
         <Reacciones mensaje={mensaje} onReaccionar={onReaccionar} />
       </div>
-      <div className="flex shrink-0 items-center self-center">
+      {/* En las ventanitas de la barra no hay lugar al costado: van encima de la burbuja al pasar el mouse. */}
+      <div
+        className={cn(
+          "flex shrink-0 items-center self-center",
+          "[@media(hover:hover)]:in-data-ventana-buzon:pointer-events-none [@media(hover:hover)]:in-data-ventana-buzon:absolute [@media(hover:hover)]:in-data-ventana-buzon:-top-4 [@media(hover:hover)]:in-data-ventana-buzon:z-1",
+          "[@media(hover:hover)]:in-data-ventana-buzon:rounded-md [@media(hover:hover)]:in-data-ventana-buzon:bg-popover [@media(hover:hover)]:in-data-ventana-buzon:opacity-0 [@media(hover:hover)]:in-data-ventana-buzon:shadow-md",
+          "in-data-ventana-buzon:group-hover:pointer-events-auto in-data-ventana-buzon:group-hover:opacity-100 in-data-ventana-buzon:focus-within:opacity-100 in-data-ventana-buzon:has-data-[state=open]:opacity-100",
+          mio ? "in-data-ventana-buzon:right-1" : "in-data-ventana-buzon:right-6"
+        )}
+      >
         <BotonReaccionar mensaje={mensaje} className={accion} onReaccionar={onReaccionar} />
         <button type="button" onClick={onResponder} className={accion} aria-label="Responder">
           <Reply className="size-3.5" />

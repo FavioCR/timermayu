@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
 import { api, esNoAutorizado, mensajeDeError, type ArchivoBuzon, type Conversacion, type Perfil } from "@/lib/api"
@@ -89,6 +89,8 @@ export function useBuzon(
     (id: string) => {
       setConversaciones((actuales) => actuales.map((c) => (c.id === id && c.sin_leer > 0 ? { ...c, sin_leer: 0 } : c)))
       api.buzon.leida(credenciales, id).catch(() => {})
+      // Su aviso ya no hace falta.
+      toast.dismiss(`buzon-${id}`)
     },
     [credenciales]
   )
@@ -97,6 +99,79 @@ export function useBuzon(
   const sinLeer = conversaciones.filter(llamaLaAtencion).length
   return { conversaciones, setConversaciones, recargar, marcarLeida, sinLeer }
 }
+
+// Lo escrito y sin mandar en cada conversación: se conserva al cerrarla, al cambiar de una a otra o al verla en grande.
+export const borradores = new Map<string, string>()
+
+const alCambiarAncho = (avisar: () => void) => {
+  window.addEventListener("resize", avisar)
+  return () => window.removeEventListener("resize", avisar)
+}
+// Lo que ocupan en la barra de abajo la lista con sus márgenes y las burbujas, y cada ventana con su separación (ver barra-buzon.tsx).
+const ANCHO_FIJO = 412
+const ANCHO_VENTANA = 348
+const MAX_VISIBLES = 3
+const MAX_VENTANAS = 6
+
+type Guardado = { lista: boolean; ventanas: string[]; minimizadas: string[] }
+function barraGuardada(clave: string): Guardado {
+  const vacia = { lista: false, ventanas: [], minimizadas: [] }
+  try {
+    return { ...vacia, ...JSON.parse(localStorage.getItem(clave) ?? "{}") }
+  } catch {
+    return vacia
+  }
+}
+
+// La barra del buzón de abajo a la derecha: si la lista está desplegada y qué conversaciones tienen ventana, la última que se
+// abrió primero (se recuerda en este navegador). Las que no caben se muestran como minimizadas.
+export function useBarraBuzon(yo: string | null) {
+  const clave = `pendientes.buzon.barra.${yo}`
+  const [{ lista, ventanas, minimizadas }, setEstado] = useState(() => barraGuardada(clave))
+  // Quién entró se sabe un instante después de abrir: ahí se lee lo suyo.
+  const [claveLeida, setClaveLeida] = useState(clave)
+  if (clave !== claveLeida) {
+    setClaveLeida(clave)
+    setEstado(barraGuardada(clave))
+  }
+  useEffect(() => localStorage.setItem(clave, JSON.stringify({ lista, ventanas, minimizadas })), [clave, lista, ventanas, minimizadas])
+  // La ventana donde está el cursor: es la que se está leyendo (tener una abierta al costado no cuenta como leerla).
+  const [activa, setActiva] = useState<string | null>(null)
+  const [foco, setFoco] = useState<{ id: string } | null>(null)
+  const ancho = useSyncExternalStore(alCambiarAncho, () => window.innerWidth)
+  const cabe = ancho >= 768
+  const caben = Math.min(MAX_VISIBLES, Math.max(1, Math.floor((ancho - ANCHO_FIJO) / ANCHO_VENTANA)))
+  const visibles = cabe ? ventanas.filter((id) => !minimizadas.includes(id)).slice(0, caben) : []
+
+  return {
+    lista,
+    ventanas,
+    visibles,
+    activa,
+    foco,
+    cabe,
+    activar: setActiva,
+    mostrarLista: (siguiente: boolean) => setEstado((e) => ({ ...e, lista: siguiente })),
+    abrir: (id: string) => {
+      // Si ya se ve, se queda en su lugar.
+      setEstado((e) => ({
+        ...e,
+        ventanas: visibles.includes(id) ? e.ventanas : [id, ...e.ventanas.filter((otra) => otra !== id)].slice(0, MAX_VENTANAS),
+        minimizadas: e.minimizadas.filter((otra) => otra !== id),
+      }))
+      setFoco({ id })
+    },
+    minimizar: (id: string) => {
+      setActiva(null)
+      setEstado((e) => ({ ...e, minimizadas: [...e.minimizadas.filter((otra) => otra !== id), id] }))
+    },
+    cerrar: (id: string) => {
+      setActiva(null)
+      setEstado((e) => ({ ...e, ventanas: e.ventanas.filter((otra) => otra !== id), minimizadas: e.minimizadas.filter((otra) => otra !== id) }))
+    },
+  }
+}
+export type BarraBuzon = ReturnType<typeof useBarraBuzon>
 
 // Lo que se eligió para mandar y todavía no se envió: el archivo y, si es imagen o video, una url para verlo ya.
 export type Adjunto = { clave: string; archivo: File; url: string | null }

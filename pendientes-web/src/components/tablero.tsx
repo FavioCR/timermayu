@@ -88,6 +88,7 @@ import { InstalarDialog } from "@/components/instalar-dialog"
 import { MemoriaDialog } from "@/components/memoria-dialog"
 import { AreasDialog } from "@/components/areas-dialog"
 import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/anuncios"
+import { BarraBuzon } from "@/components/barra-buzon"
 import { BuzonDialog } from "@/components/buzon"
 import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
 import { MarcasDeTarjeta } from "@/components/urgente"
@@ -98,7 +99,7 @@ import { PartesDeTarjeta } from "@/components/partes-tarjeta"
 import { PlazoDeTarjeta } from "@/components/plazos"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
-import { useBuzon } from "@/lib/buzon"
+import { useBarraBuzon, useBuzon } from "@/lib/buzon"
 import { McpDialog } from "@/components/mcp-dialog"
 import { NuevaTarjeta, type DatosNuevaTarjeta } from "@/components/nueva-tarjeta"
 import { IlustracionColumna } from "@/components/ilustraciones"
@@ -1032,6 +1033,11 @@ export function Tablero({
     window.history.replaceState(null, "", url)
   }, [ventana])
 
+  const barraBuzon = useBarraBuzon(usuario?.perfil_id ?? null)
+  const verBuzonEnGrande = (id: string | null) => {
+    setConversacionElegida(id)
+    setVentana("buzon")
+  }
   // Buzón: mensajes privados y sugerencias. Un mensaje nuevo suena y avisa (salvo que se esté leyendo esa conversación).
   const {
     conversaciones,
@@ -1039,10 +1045,11 @@ export function Tablero({
     marcarLeida: marcarConversacionLeida,
     sinLeer: mensajesSinLeer,
   } = useBuzon(credenciales, usuario?.perfil_id ?? null, perfilesPorId, {
-    leyendo: ventana === "buzon" ? conversacionElegida : null,
-    // Con el buzón abierto basta con que suene y suba en la lista (su capa no deja tocar el aviso).
+    leyendo: ventana === "buzon" ? conversacionElegida : barraBuzon.activa,
+    // Con el buzón en grande (su capa no deja tocar el aviso) o la conversación a la vista abajo, basta con que suene.
     onNuevo: ({ conversacion, nombre, autor, texto, mencionado }) =>
       ventana !== "buzon" &&
+      !barraBuzon.visibles.includes(conversacion.id) &&
       toast(conversacion.tipo === "directa" || conversacion.automatico === "ia" ? nombre : mencionado ? `${autor} te mencionó en ${nombre}` : `${autor} · ${nombre}`, {
         id: `buzon-${conversacion.id}`,
         duration: 10_000,
@@ -1050,10 +1057,7 @@ export function Tablero({
         icon: <Inbox className="size-4" />,
         action: {
           label: "Abrir",
-          onClick: () => {
-            setConversacionElegida(conversacion.id)
-            setVentana("buzon")
-          },
+          onClick: () => (barraBuzon.cabe ? barraBuzon.abrir(conversacion.id) : verBuzonEnGrande(conversacion.id)),
         },
       }),
     onSalir,
@@ -1933,6 +1937,30 @@ export function Tablero({
     })
   }
 
+  // Lo que necesitan el buzón en grande y la barra de abajo.
+  const delBuzon = {
+    credenciales,
+    yo: usuario?.perfil_id ?? "",
+    perfiles,
+    perfilesPorId,
+    areas,
+    conversaciones,
+    onMarcarLeida: marcarConversacionLeida,
+    onRecargar: recargarBuzon,
+    referencias: {
+      porNumero: pendientesPorNumero,
+      perfilesPorId,
+      catalogo,
+      onAbrir: (id: string) => {
+        setVentana(null)
+        setAbierto(id)
+        setChatEnfocado(null)
+      },
+    },
+    onSalir,
+  }
+
+
   return (
     <AreasDeTipos.Provider value={areas}>
     <div className="min-h-svh bg-background text-foreground">
@@ -2019,22 +2047,6 @@ export function Tablero({
                 perfilesPorId={perfilesPorId}
                 onAbrir={abrirPendiente}
               />
-            )}
-            {usuario?.perfil_id && (
-              <Button
-                variant="ghost"
-                className="relative px-2.5"
-                onClick={() => setVentana("buzon")}
-                aria-label={mensajesSinLeer ? `Buzón: ${mensajesSinLeer} ${mensajesSinLeer === 1 ? "conversación" : "conversaciones"} sin leer` : "Buzón"}
-                title="Buzón: mensajes privados y sugerencias"
-              >
-                <Inbox /> <span className="hidden 2xl:inline">Buzón</span>
-                {mensajesSinLeer > 0 && (
-                  <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums">
-                    {mensajesSinLeer > 9 ? "9+" : mensajesSinLeer}
-                  </span>
-                )}
-              </Button>
             )}
             <Button
               variant="ghost"
@@ -2155,7 +2167,8 @@ export function Tablero({
         </div>
       </header>
 
-      <main className="mx-auto flex max-w-[100rem] flex-col gap-5 px-4 py-5 md:px-6 md:py-6 lg:px-10">
+      {/* Abajo queda lugar para la barra del buzón. */}
+      <main className="mx-auto flex max-w-[100rem] flex-col gap-5 px-4 pt-5 pb-24 md:px-6 md:pt-6 lg:px-10">
         {!cargando && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div role="group" aria-label="Cómo ver los pendientes" className="flex w-fit gap-1 rounded-lg bg-muted p-1">
@@ -3071,31 +3084,16 @@ export function Tablero({
         />
       )}
       {usuario?.perfil_id && (
-        <BuzonDialog
-          abierto={ventana === "buzon"}
-          onAbiertoChange={(siguiente) => setVentana(siguiente ? "buzon" : null)}
-          credenciales={credenciales}
-          yo={usuario.perfil_id}
-          perfiles={perfiles}
-          perfilesPorId={perfilesPorId}
-          areas={areas}
-          conversaciones={conversaciones}
-          elegida={conversacionElegida}
-          onElegir={setConversacionElegida}
-          onMarcarLeida={marcarConversacionLeida}
-          onRecargar={recargarBuzon}
-          referencias={{
-            porNumero: pendientesPorNumero,
-            perfilesPorId,
-            catalogo,
-            onAbrir: (id) => {
-              setVentana(null)
-              setAbierto(id)
-              setChatEnfocado(null)
-            },
-          }}
-          onSalir={onSalir}
-        />
+        <>
+          <BuzonDialog
+            abierto={ventana === "buzon"}
+            onAbiertoChange={(siguiente) => setVentana(siguiente ? "buzon" : null)}
+            elegida={conversacionElegida}
+            onElegir={setConversacionElegida}
+            {...delBuzon}
+          />
+          <BarraBuzon barra={barraBuzon} sinLeer={mensajesSinLeer} onVerEnGrande={verBuzonEnGrande} {...delBuzon} />
+        </>
       )}
       <AnunciosDialog
         credenciales={credenciales}
