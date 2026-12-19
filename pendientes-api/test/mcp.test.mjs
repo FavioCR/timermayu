@@ -156,7 +156,9 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   for (const nombre of ['ver_contexto', 'mi_bandeja', 'listar_pendientes', 'ver_pendiente', 'crear_pendiente', 'actualizar_pendiente', 'comentar_pendiente']) {
     assert.ok(nombres.includes(nombre), nombre);
   }
-  assert.ok(!nombres.some((n) => n.includes('borrar')));
+  // Lo único que borra son los mensajes propios del chat.
+  assert.deepEqual(nombres.filter((n) => n.includes('borrar')), ['borrar_comentario', 'borrar_mensaje']);
+  assert.deepEqual(tools.filter((h) => h.annotations.destructiveHint).map((h) => h.name), ['borrar_comentario', 'borrar_mensaje']);
   assert.ok(tools.every((h) => h.inputSchema.type === 'object' && typeof h.annotations.readOnlyHint === 'boolean'));
   // Los parámetros de archivo de ChatGPT: declaran las cuatro propiedades y exigen solo download_url y file_id.
   for (const herramientaConArchivos of tools.filter((h) => h._meta?.['openai/fileParams'])) {
@@ -992,9 +994,302 @@ test('con el MCP se lee el buzón, se mandan mensajes (de a dos o en grupo) y se
   // Sugerencia anónima: quien la recibe no sabe quién fue.
   assert.equal((await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Café', texto: 'Más café' })).error, true);
   const dejada = (await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Horario', texto: 'Viernes hasta las 4', area: 'RRHH', anonima: true })).datos;
-  assert.deepEqual([dejada.dejada.tipo, dejada.dejada.la_dejaste_tu, dejada.dejada.para_area], ['sugerencia anónima', true, 'RRHH']);
+  assert.deepEqual([dejada.dejada.tipo, dejada.dejada.la_dejaste_tu, dejada.dejada.para], ['sugerencia anónima', true, 'RRHH']);
   const recibida = (await herramienta(favio.auth, 'ver_buzon', { conversacion: 'horario' })).datos;
   assert.deepEqual(recibida.mensajes.map((m) => m.de), ['Anónimo']);
   assert.equal(recibida.conversacion.la_dejo, undefined);
   assert.ok(!JSON.stringify(recibida).includes('Junior'));
+
+  // También para toda una organización.
+  await api('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true, miembros: [diego.perfil.id, junior.perfil.id] });
+  assert.equal((await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Café', texto: 'Más café', organizacion: 'Otra' })).error, true);
+  const general = (await herramienta(junior.auth, 'dejar_sugerencia', { asunto: 'Café', texto: 'Más café', organizacion: 'mayugo' })).datos;
+  assert.deepEqual([general.dejada.para, general.dejada.miembros.sort()], ['Mayugo', ['Diego', 'Junior']]);
+});
+
+test('con el MCP se ponen esperas y fechas límite, y se lee qué está en espera y qué venció', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const crear = async (titulo, extra = {}) => (await herramienta(diego.auth, 'crear_pendiente', { titulo, proyecto: 'ninguno', ...extra })).datos.creado;
+  const padre = await crear('Integrar Instagram');
+  const una = await crear('Conectar la cuenta', { parte_de: `#${padre.numero}`, fecha_limite: '2020-01-02' });
+  const dos = await crear('Recibir los mensajes', { parte_de: `#${padre.numero}`, espera_a: [`#${una.numero}`], fecha_limite: '2099-12-31' });
+  assert.deepEqual([una.fecha_limite, una.vencido, una.en_espera_de], ['2020-01-02', true, undefined]);
+  assert.deepEqual([dos.vencido, dos.espera_a, dos.en_espera_de], [undefined, [`#${una.numero}`], [`#${una.numero}`]]);
+  const { partes } = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: `#${padre.numero}` })).datos;
+  assert.deepEqual(partes.map((p) => [p.numero, p.vencido ?? false, p.en_espera_de ?? []]).sort((a, b) => a[0] - b[0]),
+    [[una.numero, true, []], [dos.numero, false, [`#${una.numero}`]]]);
+  const circulo = await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${una.numero}`, espera_a: [`#${dos.numero}`] });
+  assert.equal(circulo.error, true);
+  assert.match(circulo.datos, /círculo/);
+  assert.equal((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${una.numero}`, fecha_limite: 'mañana' })).error, true);
+  const hecha = (await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${una.numero}`, estado: 'hecho' })).datos.actualizado;
+  assert.equal(hecha.vencido, undefined);
+  const libre = (await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${dos.numero}`, fecha_limite: 'ninguna' })).datos.actualizado;
+  assert.deepEqual([libre.en_espera_de, libre.fecha_limite, libre.espera_a], [undefined, undefined, [`#${una.numero}`]]);
+  assert.deepEqual((await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: `#${dos.numero}`, espera_a: [] })).datos.actualizado.espera_a, undefined);
+});
+
+test('con el MCP se ordenan las partes, con o sin paso a paso', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const crear = async (titulo, extra = {}) => `#${(await herramienta(diego.auth, 'crear_pendiente', { titulo, proyecto: 'ninguno', ...extra })).datos.creado.numero}`;
+  const padre = await crear('Integrar Instagram');
+  const suelto = await crear('Otra cosa');
+  assert.match((await herramienta(diego.auth, 'ordenar_partes', { pendiente: padre, paso_a_paso: true })).datos, /no tiene partes/);
+  const [a, b, c] = [await crear('A', { parte_de: padre }), await crear('B', { parte_de: padre }), await crear('C', { parte_de: padre })];
+  await herramienta(diego.auth, 'actualizar_pendiente', { pendiente: c, espera_a: [a] });
+  const ordenar = (args) => herramienta(diego.auth, 'ordenar_partes', { pendiente: padre, ...args });
+  const vista = ({ datos }) => datos.partes.map((p) => [`#${p.numero}`, p.espera_a ?? []]);
+
+  // Solo acomodar: las no nombradas van después y nadie cambia a quién espera.
+  assert.deepEqual(vista(await ordenar({ partes: [c] })), [[c, [a]], [a, []], [b, []]]);
+  assert.deepEqual((await herramienta(diego.auth, 'ver_pendiente', { pendiente: padre })).datos.partes.map((p) => `#${p.numero}`), [c, a, b]);
+  // Paso a paso y, desde ahí, las esperas siguen al orden hasta que se quitan.
+  assert.deepEqual(vista(await ordenar({ partes: [a, b, c], paso_a_paso: true })), [[a, []], [b, [a]], [c, [b]]]);
+  assert.deepEqual(vista(await ordenar({ partes: [b, a] })), [[b, []], [a, [b]], [c, [a]]]);
+  assert.deepEqual(vista(await ordenar({ paso_a_paso: false })), [[b, []], [a, []], [c, []]]);
+
+  assert.match((await ordenar({ partes: [suelto, a] })).datos, /no es parte/);
+  assert.match((await ordenar({})).datos, /Indica partes/);
+});
+
+test('con el MCP cada cuenta borra solo sus propios mensajes del chat', async (t) => {
+  const { conContrasena, herramienta } = await startServer(t);
+  const [diego, favio] = [await conContrasena('Diego'), await conContrasena('Favio')];
+  const crear = async (titulo) => (await herramienta(diego.auth, 'crear_pendiente', { titulo, proyecto: 'ninguno' })).datos.creado.numero;
+  const [uno, otro] = [await crear('Uno'), await crear('Otro')];
+  const { mensaje } = (await herramienta(diego.auth, 'comentar_pendiente', { pendiente: uno, texto: 'Me equivoqué' })).datos;
+  const borrar = (quien, pendiente, extra = {}) => herramienta(quien.auth, 'borrar_comentario', { pendiente, mensaje: mensaje.id, ...extra });
+  const textos = async () => (await herramienta(diego.auth, 'ver_pendiente', { pendiente: uno })).datos.chat.mensajes.map((m) => m.texto);
+
+  assert.match((await borrar(favio, uno)).datos, /es de Diego/);
+  assert.match((await borrar(favio, uno, { como: 'Diego' })).datos, /en nombre de otra persona/);
+  assert.match((await borrar(diego, otro)).datos, /no está en el chat/);
+  assert.deepEqual(await textos(), ['Me equivoqué']);
+  assert.equal((await borrar(diego, uno)).datos.borrado.texto, 'Me equivoqué');
+  assert.deepEqual(await textos(), []);
+});
+
+test('con el MCP se escribe en el grupo de una organización o de un área, y se reacciona a los mensajes', async (t) => {
+  const { api, conContrasena, herramienta } = await startServer(t);
+  const [diego, favio] = [await conContrasena('Diego'), await conContrasena('Favio')];
+  const miembros = [diego.perfil.id, favio.perfil.id];
+  assert.equal((await api('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true, miembros }, { Authorization: diego.auth })).status, 201);
+  assert.equal((await api('POST', '/areas', { nombre: 'Ventas', miembros }, { Authorization: diego.auth })).status, 201);
+  const usar = async (quien, nombre, args) => (await herramienta(quien.auth, nombre, args)).datos;
+
+  // «Mayugo» es su General; «Ventas», el del área.
+  assert.equal((await usar(diego, 'enviar_mensaje', { conversacion: 'Mayugo', texto: 'Hola a todos' })).enviado.a, 'Mayugo > General');
+  assert.equal((await usar(diego, 'enviar_mensaje', { conversacion: 'ventas', texto: 'Hola, ventas' })).enviado.a, 'Mayugo > Ventas');
+  const lista = (await usar(favio, 'ver_buzon', {})).conversaciones;
+  assert.deepEqual(lista.map((c) => [c.nombre, c.tipo, c.sin_leer]).sort(), [['Mayugo > General', 'grupo de la organización', 1], ['Mayugo > Ventas', 'grupo del área', 1]]);
+
+  const [mensaje] = (await usar(favio, 'ver_buzon', { conversacion: 'Mayugo > General' })).mensajes;
+  assert.deepEqual((await usar(favio, 'reaccionar_mensaje', { mensaje: mensaje.id, emoji: '👍' })).reacciones, ['👍 Favio (tú)']);
+  assert.deepEqual((await usar(diego, 'ver_buzon', { conversacion: 'Mayugo' })).mensajes[0].reacciones, ['👍 Favio']);
+  assert.match(await usar(favio, 'reaccionar_mensaje', { mensaje: mensaje.id, emoji: 'bien' }), /un solo emoji/);
+  assert.match(await usar(favio, 'reaccionar_mensaje', { mensaje: 'x', emoji: '👍' }), /no está en tu buzón/);
+  assert.deepEqual((await usar(favio, 'reaccionar_mensaje', { mensaje: mensaje.id, emoji: 'ninguna' })).reacciones, []);
+});
+
+test('con el MCP el buzón entero: citar, adjuntos, mensajes anteriores, borrar lo propio, ajustar el grupo y atender sugerencias', async (t) => {
+  const { api, conContrasena, herramienta } = await startServer(t);
+  const [diego, favio, junior] = [await conContrasena('Diego'), await conContrasena('Favio'), await conContrasena('Junior')];
+  const usar = async (quien, nombre, args) => (await herramienta(quien.auth, nombre, args)).datos;
+
+  const { enviado } = await usar(diego, 'enviar_mensaje', { para: ['Favio'], texto: 'Hola' });
+  await usar(favio, 'enviar_mensaje', { para: ['Diego'], texto: 'Qué tal', responde_a: enviado.id });
+  assert.equal((await usar(diego, 'ver_buzon', { conversacion: 'Favio' })).mensajes.at(-1).responde_a, 'Diego: Hola');
+
+  // Un adjunto va en un mensaje y quien lo recibe lo abre.
+  const adjunto = await usar(diego, 'adjuntar_base64', { conversacion: 'Favio', nombre: 'nota.txt', contenido_base64: Buffer.from('lo acordado').toString('base64'), mensaje: 'Mira' });
+  assert.equal(adjunto.en, 'buzón');
+  const conAdjunto = (await usar(favio, 'ver_buzon', { conversacion: 'Diego' })).mensajes.at(-1);
+  assert.deepEqual([conAdjunto.texto, conAdjunto.adjuntos[0].nombre], ['Mira', 'nota.txt']);
+  assert.equal((await usar(favio, 'ver_archivo', { archivo: conAdjunto.adjuntos[0].archivo })).contenido, 'lo acordado');
+  assert.equal((await herramienta(junior.auth, 'ver_archivo', { archivo: conAdjunto.adjuntos[0].archivo })).error, true);
+  assert.match(await usar(diego, 'adjuntar_base64', { nombre: 'a.txt', contenido_base64: 'aG9sYQ==' }), /a qué pendiente/);
+
+  // De 30 en 30 hacia atrás.
+  for (let i = 1; i <= 32; i++) await usar(diego, 'enviar_mensaje', { para: ['Favio'], texto: `n${i}` });
+  const ultimos = await usar(favio, 'ver_buzon', { conversacion: 'Diego' });
+  assert.deepEqual([ultimos.mensajes.length, ultimos.mensajes[0].texto], [30, 'n3']);
+  const anteriores = await usar(favio, 'ver_buzon', { conversacion: 'Diego', antes: ultimos.nota.match(/"(.+)"/)[1] });
+  assert.equal(anteriores.mensajes.at(-1).texto, 'n2');
+
+  // Se borra lo propio, no lo ajeno.
+  assert.match(await usar(favio, 'borrar_mensaje', { mensaje: enviado.id }), /no es tuyo/);
+  assert.deepEqual(await usar(diego, 'borrar_mensaje', { mensaje: enviado.id }), { borrado: enviado.id });
+
+  await usar(diego, 'enviar_mensaje', { para: ['Favio', 'Junior'], grupo: 'Lanzamiento', texto: 'Hola' });
+  const ajustada = (await usar(diego, 'ajustar_conversacion', { conversacion: 'Lanzamiento', nombre: 'Salida', silenciada: true })).conversacion;
+  assert.deepEqual([ajustada.nombre, ajustada.silenciada], ['Salida', true]);
+  assert.deepEqual(await usar(junior, 'ajustar_conversacion', { conversacion: 'Salida', salir: true }), { salio_de: 'Salida' });
+
+  await api('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true, miembros: [diego, favio, junior].map((p) => p.perfil.id) });
+  await api('POST', '/proyectos', { nombre: 'Vendeizi', organizacion_id: (await api('GET', '/organizaciones')).datos.organizaciones[0].id });
+  assert.match(await usar(diego, 'ajustar_conversacion', { conversacion: 'Mayugo', nombre: 'Otro' }), /lo lleva el tablero/);
+  await usar(favio, 'dejar_sugerencia', { asunto: 'Pago con QR', texto: 'Que se pueda', proyecto: 'Vendeizi' });
+  assert.match(await usar(favio, 'atender_sugerencia', { sugerencia: 'Pago con QR', accion: 'volver_pendiente' }), /la vuelve pendiente quien la recibió/);
+  const vuelta = await usar(diego, 'atender_sugerencia', { sugerencia: 'Pago con QR', accion: 'volver_pendiente', responsable: 'Junior' });
+  assert.deepEqual([vuelta.pendiente.responsable, vuelta.sugerencia.estado, vuelta.sugerencia.se_volvio], ['Junior', 'cerrada', `#${vuelta.pendiente.numero}`]);
+  assert.equal((await usar(diego, 'atender_sugerencia', { sugerencia: 'Pago con QR', accion: 'reabrir' })).sugerencia.estado, 'abierta');
+});
+
+// Una IA falsa con el formato de cada proveedor: `guion(pedido)` dice qué contesta a cada pedido, { llama: [nombre, args] } o { dice }.
+async function iaConHerramientas(t, guion) {
+  const pedidos = [];
+  const servidor = http.createServer(async (req, res) => {
+    const partes = [];
+    for await (const parte of req) partes.push(parte);
+    const cuerpo = JSON.parse(Buffer.concat(partes).toString('utf8'));
+    const proveedor = req.url.includes('interactions') ? 'gemini' : req.url.includes('responses') ? 'openai' : 'openrouter';
+    // Lo que no es la charla (elegir el tipo de un pendiente nuevo) se contesta con un error.
+    const sistema = cuerpo.system_instruction ?? cuerpo.instructions ?? cuerpo.messages[0].content;
+    if (!sistema.includes('buzón de mensajes')) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      return res.end('{}');
+    }
+    const historia = cuerpo.input ?? cuerpo.messages.filter((m) => m.role !== 'system');
+    const resultados = historia.filter((m) => m.type === 'function_result' || m.type === 'function_call_output' || m.role === 'tool').map((m) => JSON.stringify(m));
+    const pedido = {
+      proveedor, cuerpo, resultados, sistema, herramientas: (cuerpo.tools ?? []).map((h) => h.name ?? h.function.name),
+      texto: JSON.stringify(historia[0].content),
+    };
+    pedidos.push(pedido);
+    let { llama, dice } = {};
+    try {
+      ({ llama, dice } = await guion(pedido));
+    } catch (error) {
+      dice = `El guion falló: ${error.message}`;
+    }
+    const args = llama && JSON.stringify(llama[1]);
+    const respuesta = {
+      gemini: () => ({ status: llama ? 'requires_action' : 'completed', steps: llama
+        ? [{ type: 'thought', signature: 'firma' }, { type: 'function_call', id: 'l1', name: llama[0], arguments: llama[1] }]
+        : [{ type: 'model_output', content: [{ type: 'text', text: dice }] }] }),
+      openai: () => ({ status: 'completed', output: llama
+        ? [{ type: 'reasoning', id: 'rs_1' }, { type: 'function_call', id: 'fc_1', call_id: 'l1', name: llama[0], arguments: args }]
+        : [{ type: 'message', content: [{ type: 'output_text', text: dice }] }] }),
+      openrouter: () => ({ choices: [{ message: llama
+        ? { role: 'assistant', content: null, tool_calls: [{ id: 'l1', type: 'function', function: { name: llama[0], arguments: args } }] }
+        : { role: 'assistant', content: dice } }] }),
+    }[proveedor]();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(respuesta));
+  });
+  await new Promise((resolve) => servidor.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => servidor.close(resolve)));
+  const url = `http://127.0.0.1:${servidor.address().port}`;
+  return { pedidos, basesIA: { gemini: url, openai: url, openrouter: url } };
+}
+// Espera a que la IA termine de contestar en una conversación y devuelve sus mensajes.
+async function alTerminar(api, auth, id) {
+  for (let i = 0; i < 200; i++) {
+    const { datos } = await api('GET', `/buzon/${id}`, undefined, { Authorization: auth });
+    if (datos.ia === null) return datos.mensajes;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error('La IA no terminó');
+}
+
+for (const proveedor of ['gemini', 'openai', 'openrouter']) {
+  test(`la IA del buzón contesta a solas usando las herramientas del tablero (${proveedor})`, async (t) => {
+    const { pedidos, basesIA } = await iaConHerramientas(t, ({ resultados }) => (resultados.length === 0
+      ? { llama: ['crear_pendiente', { titulo: 'Comprar café', proyecto: 'ninguno', responsable: 'yo' }] }
+      : { dice: `Listo: creé el #${resultados[0].match(/numero[^0-9]+(\d+)/)[1]}.` }));
+    const { api, conContrasena } = await startServer(t, { basesIA });
+    const diego = await conContrasena('Diego');
+    const como = { Authorization: diego.auth };
+    const chat = async () => (await api('GET', '/buzon', undefined, como)).datos.conversaciones.find((c) => c.automatico === 'ia');
+    // Sin IA configurada, su chat no aparece.
+    assert.equal(await chat(), undefined);
+    await api('PUT', '/ia', { proveedor, claves: { [proveedor]: 'clave-falsa-123456' } });
+    const { id } = await chat();
+    await api('POST', `/buzon/${id}/mensajes`, { texto: 'Crea un pendiente para comprar café' }, como);
+    const respuesta = (await alTerminar(api, diego.auth, id)).at(-1);
+    const { datos: { pendientes } } = await api('GET', '', undefined, como);
+    const creado = pendientes.find((p) => p.texto === 'Comprar café');
+    assert.deepEqual([respuesta.autor, respuesta.texto, respuesta.ia.acciones], ['IA', `Listo: creé el #${creado.numero}.`, ['Crear un pendiente']]);
+    assert.equal(creado.creado_por, diego.perfil.id);
+    // Tiene todas las herramientas del MCP, menos las dos que piden una terminal.
+    assert.ok(['ver_buzon', 'rebotar_pendiente', 'atender_sugerencia', 'programar_checklist'].every((h) => pedidos[0].herramientas.includes(h)));
+    assert.ok(!pedidos[0].herramientas.includes('preparar_subida'));
+    assert.ok(!JSON.stringify(pedidos[0].cuerpo.tools).includes('["string","array"]'));
+    // Lo suyo vuelve como lo pide cada proveedor.
+    const segundo = JSON.stringify(pedidos[1].cuerpo);
+    if (proveedor === 'gemini') assert.ok(segundo.includes('"signature":"firma"') && segundo.includes('"call_id":"l1"'));
+    if (proveedor === 'openai') assert.ok(!segundo.includes('rs_1') && !segundo.includes('fc_1') && segundo.includes('"call_id":"l1"'));
+    if (proveedor === 'openrouter') assert.ok(segundo.includes('"tool_call_id":"l1"'));
+    // Quien la llamó puede borrar su respuesta.
+    assert.equal((await api('DELETE', `/buzon/mensajes/${respuesta.id}`, undefined, como)).status, 200);
+  });
+}
+
+test('la IA del buzón contesta en un grupo si la etiquetan, sin mostrar lo que los demás no pueden ver', async (t) => {
+  let guion = () => ({ dice: 'Aquí estoy' });
+  const { pedidos, basesIA } = await iaConHerramientas(t, (pedido) => guion(pedido));
+  const { api, conContrasena } = await startServer(t, { basesIA });
+  const [diego, favio] = [await conContrasena('Diego'), await conContrasena('Favio')];
+  const comoDiego = { Authorization: diego.auth };
+  await api('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-123' } });
+  const { datos: { organizacion } } = await api('POST', '/organizaciones', { nombre: 'Secreta', compartida: false }, comoDiego);
+  const { datos: { proyecto } } = await api('POST', '/proyectos', { nombre: 'Oculto', organizacion_id: organizacion.id }, comoDiego);
+  const { datos: { pendiente: privado } } = await api('POST', '', { texto: 'Plan privado', proyecto_id: proyecto.id }, comoDiego);
+  await api('POST', '', { texto: 'Plan abierto' }, comoDiego);
+  const { datos: { conversacion } } = await api('POST', '/buzon', { tipo: 'grupo', titulo: 'Equipo', miembros: [favio.perfil.id] }, comoDiego);
+  const decir = (quien, cuerpo) => api('POST', `/buzon/${conversacion.id}/mensajes`, cuerpo, { Authorization: quien.auth });
+
+  // Sin etiquetarla no contesta; tampoco por un correo que se le parece.
+  await decir(diego, { texto: 'La IA ayuda mucho, escribe a hola@ia.com' });
+  assert.equal((await alTerminar(api, diego.auth, conversacion.id)).at(-1).autor, 'Diego');
+  assert.equal(pedidos.length, 0);
+
+  guion = ({ resultados }) => [
+    { llama: ['listar_pendientes', {}] },
+    { llama: ['ver_pendiente', { pendiente: String(privado.numero) }] },
+    { llama: ['ver_contexto', {}] },
+    { dice: 'Hay uno: Plan abierto' },
+  ][resultados.length];
+  const { datos: { mensaje } } = await decir(diego, { texto: '@IA ¿qué planes hay?' });
+  const respuesta = (await alTerminar(api, favio.auth, conversacion.id)).at(-1);
+  assert.deepEqual([respuesta.texto, respuesta.ia.pedida_por, respuesta.ia.acciones, respuesta.respuesta.id], ['Hay uno: Plan abierto', 'Diego', [], mensaje.id]);
+  const visto = pedidos.at(-1).resultados.join(' ');
+  assert.ok(visto.includes('Plan abierto'));
+  for (const secreto of ['Plan privado', 'Secreta', 'Oculto']) assert.ok(!visto.includes(secreto), secreto);
+
+  // Una lista larga le llega entera.
+  for (let i = 0; i < 150; i++) await api('POST', '', { texto: `Tarea número ${i} con un título de largo normal para el equipo` }, comoDiego);
+  guion = ({ resultados }) => (resultados.length ? { dice: `Son ${JSON.parse(JSON.parse(resultados[0]).result[0].text).pendientes.length}` } : { llama: ['listar_pendientes', { limite: 200 }] });
+  await decir(diego, { texto: '@IA ¿cuántos hay?' });
+  assert.equal((await alTerminar(api, diego.auth, conversacion.id)).at(-1).texto, 'Son 151');
+
+  // Responder a un mensaje suyo también la llama. Lo que ella manda a nombre de alguien no la vuelve a llamar.
+  const antes = pedidos.length;
+  guion = ({ resultados }) => (resultados.length ? { dice: 'Avisado' } : { llama: ['enviar_mensaje', { conversacion: 'Equipo', texto: 'Ojo @IA' }] });
+  await decir(favio, { texto: 'Avisa al grupo', respuesta_a: respuesta.id });
+  const final = await alTerminar(api, diego.auth, conversacion.id);
+  assert.deepEqual(final.slice(-2).map((m) => [m.autor, m.texto]), [['Favio', 'Ojo @IA'], ['IA', 'Avisado']]);
+  assert.equal(pedidos.length, antes + 2);
+
+  // Si falla, lo dice en la conversación.
+  guion = () => ({ dice: '' });
+  await decir(diego, { texto: '@ia hola' });
+  assert.match((await alTerminar(api, diego.auth, conversacion.id)).at(-1).texto, /No pude contestar/);
+});
+
+test('en una sugerencia anónima, la IA contesta a quien la dejó sin herramientas y sin decir quién es', async (t) => {
+  const { pedidos, basesIA } = await iaConHerramientas(t, () => ({ dice: 'Buena idea' }));
+  const { api, conContrasena } = await startServer(t, { basesIA });
+  const [diego, junior] = [await conContrasena('Diego'), await conContrasena('Junior')];
+  await api('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-123' } });
+  const { datos: { conversacion } } = await api('POST', '/buzon', {
+    tipo: 'sugerencia', titulo: 'Idea', texto: '@IA ¿qué opinas?', anonima: true, personas: [diego.perfil.id],
+  }, { Authorization: junior.auth });
+  const mensajes = await alTerminar(api, diego.auth, conversacion.id);
+  assert.deepEqual([mensajes.at(-1).texto, mensajes.at(-1).ia.pedida_por, mensajes.at(-1).ia.pedida_por_id], ['Buena idea', 'Anónimo', null]);
+  assert.ok(!JSON.stringify(mensajes).includes('Junior') && !JSON.stringify(mensajes).includes(junior.perfil.id));
+  assert.deepEqual(pedidos[0].herramientas, []);
+  assert.ok(!pedidos[0].sistema.includes('Junior') && !pedidos[0].texto.includes('Junior'));
 });

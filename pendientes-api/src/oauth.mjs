@@ -182,7 +182,7 @@ export function crearOAuth({ db, urlPublica, entrar }) {
     enviarHtml(res, status, pagina('Conectar una app', `
       <h1>Conectar a Pendientes</h1>
       <p><span class="app">${escapar(pedido.app.nombre || 'Una app')}</span> (${escapar(destino)}) quiere ver y cambiar tus pendientes como tú:
-        crear, mover, asignar, comentar, aprobar y rebotar. No puede borrar pendientes.</p>
+        crear, mover, asignar, comentar, aprobar y rebotar. Solo puede borrar tus propios mensajes (del chat y del buzón); pendientes, no.</p>
       ${error ? `<p class="error">${escapar(error)}</p>` : ''}
       <form method="post" action="${rutas.autorizar}">
         ${ocultos}

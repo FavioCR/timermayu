@@ -8,6 +8,13 @@ export const unirNombres = (nombres: string[] = []) => new Intl.ListFormat("es",
 // Quién lo hizo: si fue un agente en su nombre, se dice.
 export const autorDe = ({ autor, via }: { autor: string; via: string | null }) => (via ? `${autor} · vía agente` : autor)
 
+const enUTC = (opciones: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("es", { day: "numeric", month: "short", timeZone: "UTC", ...opciones })
+const corta = enUTC({})
+const conAno = enUTC({ year: "numeric" })
+// «16 dic» o «16 dic 2026» de un día AAAA-MM-DD.
+export const diaCorto = (dia: string) => corta.format(new Date(`${dia}T12:00:00Z`))
+export const diaConAno = (dia: string) => conAno.format(new Date(`${dia}T12:00:00Z`))
+
 const nombreDeEstado = (estado: string | null | undefined) => COLUMNAS.find((columna) => columna.id === estado)?.name ?? estado ?? ""
 
 // Lo que hizo el autor, para poner después de su nombre: "Diego" + " movió «Facturación» a Haciendo".
@@ -54,6 +61,22 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
         ? `terminó la última parte de ${titulo}: ${listas}, ya se puede cerrar`
         : `terminó la última parte: ${listas}, ya se puede cerrar`
     }
+    case "ya_te_toca": {
+      const listo = datos.numero ? `terminó #${datos.numero}, lo último que esperaba` : "ya no espera a nadie"
+      if (!datos.numero) return conTitulo ? `${titulo} ${listo}: ya se puede empezar` : `${listo}: ya se puede empezar`
+      return conTitulo ? `${listo} ${titulo}: ya se puede empezar` : `${listo}: ya se puede empezar`
+    }
+    case "espera": {
+      const numeros = (lista: (string | number)[] = []) => unirNombres(lista.map((numero) => `#${numero}`)) || "otro pendiente"
+      const partes = [
+        (datos.agregadas?.length || !datos.quitadas?.length) && `puso que espera a ${numeros(datos.agregadas)}`,
+        datos.quitadas?.length && `quitó que espera a ${numeros(datos.quitadas)}`,
+      ].filter(Boolean)
+      return `${partes.join(" y ")}${conTitulo ? ` en ${titulo}` : ""}`
+    }
+    case "fecha_limite":
+      if (!datos.a) return conTitulo ? `le quitó la fecha límite a ${titulo}` : "le quitó la fecha límite"
+      return conTitulo ? `puso ${titulo} para el ${diaCorto(datos.a)}` : `lo puso para el ${diaCorto(datos.a)}`
     case "aviso_ia": {
       const de = datos.de ?? "alguien"
       if (yo && datos.menciones?.includes(yo)) return conTitulo ? `te avisó de un mensaje de ${de} en ${titulo}` : `te avisó de un mensaje de ${de}`

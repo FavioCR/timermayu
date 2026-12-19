@@ -13,7 +13,7 @@ import {
   type MouseEvent,
   type SyntheticEvent,
 } from "react"
-import type { DragStartEvent } from "@dnd-kit/core"
+import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core"
 import {
   Bell,
   BellRing,
@@ -22,6 +22,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  ListTree,
   CircleCheck,
   Clapperboard,
   CornerDownRight,
@@ -90,7 +91,11 @@ import { AnunciosDialog, AnunciosFijados, AnunciosSinLeer } from "@/components/a
 import { BuzonDialog } from "@/components/buzon"
 import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
 import { MarcasDeTarjeta } from "@/components/urgente"
-import { AvanceDeTarjeta, type Avance } from "@/components/partes-pendiente"
+import { AvanceDeTarjeta } from "@/components/partes-pendiente"
+import { Funcionalidades } from "@/components/funcionalidades"
+import { ZonaHacerParte } from "@/components/hacer-parte"
+import { PartesDeTarjeta } from "@/components/partes-tarjeta"
+import { PlazoDeTarjeta } from "@/components/plazos"
 import { ChecklistsDialog } from "@/components/checklists-dialog"
 import { useAnuncios } from "@/lib/anuncios"
 import { useBuzon } from "@/lib/buzon"
@@ -176,6 +181,8 @@ import { conectarCambios, revisarConexion, useCambios } from "@/lib/cambios"
 import { diaCortoDeChecklist, mananaEnElEquipo, useChecklists } from "@/lib/checklists"
 import { COLUMNAS, NADIE } from "@/lib/estados"
 import { instalar, useInstalacion } from "@/lib/instalar"
+import { colisionConZonas, padreDeZona, puedeSerParte } from "@/lib/hacer-parte"
+import type { Avance } from "@/lib/partes"
 import { usePresencia } from "@/lib/presencia"
 import {
   cambiarVerCursores,
@@ -289,7 +296,13 @@ type Selecciones = {
   compacto: boolean
   // Tipo ("tipo:fix") o etiqueta (su id) por la que se filtra.
   marca: string | null
+  vista: Vista
+  // En las columnas, cada funcionalidad con sus partes dentro de su tarjeta; si no, cada parte con la suya.
+  agrupado: boolean
 }
+
+// Las columnas de siempre o las funcionalidades (los pendientes con partes) con su avance.
+type Vista = "tablero" | "funcionalidades"
 
 function leerSelecciones(): Selecciones {
   let guardadas: Record<string, unknown> = {}
@@ -317,6 +330,8 @@ function leerSelecciones(): Selecciones {
     responsableNuevo: texto(guardadas.responsableNuevo) ?? NADIE,
     compacto: guardadas.compacto === true,
     marca: texto(guardadas.marca),
+    vista: guardadas.vista === "funcionalidades" ? "funcionalidades" : "tablero",
+    agrupado: guardadas.agrupado !== false,
   }
 }
 
@@ -520,6 +535,10 @@ export function Tablero({
   const [filtroProyectos, setFiltroProyectos] = useState(guardadas.proyectos)
   const [filtroPerfiles, setFiltroPerfiles] = useState(guardadas.perfiles)
   const [filtroMarca, setFiltroMarca] = useState(guardadas.marca)
+  // La funcionalidad que se ve (?f=<id>, para compartirla); sin ninguna, la lista.
+  const [funcionalidad, setFuncionalidad] = useState(() => new URLSearchParams(window.location.search).get("f"))
+  const [vista, setVista] = useState<Vista>(funcionalidad ? "funcionalidades" : guardadas.vista)
+  const [agrupado, setAgrupado] = useState(guardadas.agrupado)
   // Ver solo lo urgente sin cumplir.
   const [soloUrgentes, setSoloUrgentes] = useState(false)
   const [texto, setTexto] = useState("")
@@ -568,6 +587,9 @@ export function Tablero({
   const ultimas = useRef<Tarjeta[]>([])
   const ordenAlEmpezar = useRef("")
   const columnasAlEmpezar = useRef(new Map<string, string>())
+  // El tablero como estaba, para dejarlo igual si lo arrastrado se suelta en una funcionalidad.
+  const tarjetasAlEmpezar = useRef<Tarjeta[]>([])
+  const [colision] = useState(colisionConZonas)
   const arrastrando = useRef(false)
   // Llegó un cambio de otra persona mientras se arrastraba: se recarga al soltar.
   const recargarAlSoltar = useRef(false)
@@ -595,21 +617,25 @@ export function Tablero({
       responsableNuevo: responsable,
       compacto,
       marca: filtroMarca,
+      vista,
+      agrupado,
     }
     try {
       localStorage.setItem(SELECCIONES, JSON.stringify(selecciones))
     } catch {
       // Sin almacenamiento las selecciones duran lo que dure la pestaña.
     }
-  }, [filtroAreas, filtroOrganizaciones, filtroProyectos, filtroPerfiles, proyectoId, responsable, compacto, filtroMarca])
+  }, [filtroAreas, filtroOrganizaciones, filtroProyectos, filtroPerfiles, proyectoId, responsable, compacto, filtroMarca, vista, agrupado])
 
   // La dirección lleva el pendiente abierto, para poder compartirla o recargar sin perderlo.
   useEffect(() => {
     const url = new URL(window.location.href)
     if (abierto) url.searchParams.set("p", abierto)
     else url.searchParams.delete("p")
+    if (vista === "funcionalidades" && funcionalidad) url.searchParams.set("f", funcionalidad)
+    else url.searchParams.delete("f")
     window.history.replaceState(null, "", url)
-  }, [abierto])
+  }, [abierto, vista, funcionalidad])
 
   const fallar = useCallback(
     (err: unknown) => {
@@ -865,10 +891,24 @@ export function Tablero({
   )
   const esUrgente = (tarjeta: Tarjeta) => tarjeta.urgente_en !== null && tarjeta.column !== "hecho"
   const urgentesEnAlcance = enAlcance.filter((tarjeta) => esUrgente(tarjeta) && conPersona(tarjeta)).length
-  const visibles = useMemo(
+  const partesPorPadre = useMemo(() => {
+    const partes = new Map<string, Tarjeta[]>()
+    for (const tarjeta of tarjetas) if (tarjeta.padre_id) partes.set(tarjeta.padre_id, [...(partes.get(tarjeta.padre_id) ?? []), tarjeta])
+    return partes
+  }, [tarjetas])
+  const coinciden = useMemo(
     () => enAlcance.filter((tarjeta) => conPersona(tarjeta) && (!soloUrgentes || (tarjeta.urgente_en !== null && tarjeta.column !== "hecho"))),
     [enAlcance, conPersona, soloUrgentes]
   )
+
+  // Agrupado, cada parte va dentro de la tarjeta de su funcionalidad, que sale aunque solo coincida la parte (la de la persona
+  // elegida, por ejemplo). Si su funcionalidad no está a la vista (otro filtro, archivada…), la parte conserva su tarjeta.
+  const visibles = useMemo(() => {
+    if (!agrupado) return coinciden
+    const posibles = new Set(recientes.filter(enOrganizacionYProyecto).map((tarjeta) => tarjeta.id))
+    const ids = new Set(coinciden.map((tarjeta) => (tarjeta.padre_id && posibles.has(tarjeta.padre_id) ? tarjeta.padre_id : tarjeta.id)))
+    return recientes.filter((tarjeta) => ids.has(tarjeta.id))
+  }, [agrupado, coinciden, recientes, enOrganizacionYProyecto])
 
   // El buscador de cada columna mira el número (#73), el título, la descripción, el proyecto, la persona, el tipo y las etiquetas.
   const textoDe = useCallback(
@@ -883,19 +923,26 @@ export function Tablero({
     },
     [proyectosPorId, organizacionesPorId, perfilesPorId, etiquetasPorId]
   )
-  const archivadosEnBusqueda = useMemo(
-    () => archivadosVisibles.filter((tarjeta) => coincide(textoDe(tarjeta), busquedas.hecho ?? "")).sort(porHechoReciente),
-    [archivadosVisibles, busquedas, textoDe]
+  // Agrupado, también se encuentra una funcionalidad por lo que dicen sus partes.
+  const textoParaBuscar = useCallback(
+    (tarjeta: Tarjeta) => (agrupado ? [tarjeta, ...(partesPorPadre.get(tarjeta.id) ?? [])].map(textoDe).join(" ") : textoDe(tarjeta)),
+    [agrupado, partesPorPadre, textoDe]
   )
+  const archivadosEnBusqueda = useMemo(() => {
+    const conTarjeta = new Set(agrupado ? [...visibles, ...archivadosVisibles].map((tarjeta) => tarjeta.id) : [])
+    return archivadosVisibles
+      .filter((tarjeta) => !(tarjeta.padre_id && conTarjeta.has(tarjeta.padre_id)) && coincide(textoParaBuscar(tarjeta), busquedas.hecho ?? ""))
+      .sort(porHechoReciente)
+  }, [agrupado, visibles, archivadosVisibles, busquedas, textoParaBuscar])
   // Los archivados que se pidieron van al final de Hecho, después de lo reciente.
   const archivadosEnColumna = useMemo(() => archivadosEnBusqueda.slice(0, archivadosMostrados), [archivadosEnBusqueda, archivadosMostrados])
   const enColumnas = useMemo(
     () =>
       enSuOrden([
-        ...visibles.filter((tarjeta) => tarjeta.id === arrastrada || coincide(textoDe(tarjeta), busquedas[tarjeta.column] ?? "")),
+        ...visibles.filter((tarjeta) => tarjeta.id === arrastrada || coincide(textoParaBuscar(tarjeta), busquedas[tarjeta.column] ?? "")),
         ...archivadosEnColumna,
       ]),
-    [visibles, arrastrada, busquedas, textoDe, archivadosEnColumna]
+    [visibles, arrastrada, busquedas, textoParaBuscar, archivadosEnColumna]
   )
 
   const porOrganizacion = useMemo(() => contar(recientes, claveOrganizacion), [recientes, claveOrganizacion])
@@ -994,9 +1041,9 @@ export function Tablero({
   } = useBuzon(credenciales, usuario?.perfil_id ?? null, perfilesPorId, {
     leyendo: ventana === "buzon" ? conversacionElegida : null,
     // Con el buzón abierto basta con que suene y suba en la lista (su capa no deja tocar el aviso).
-    onNuevo: ({ conversacion, nombre, autor, texto }) =>
+    onNuevo: ({ conversacion, nombre, autor, texto, mencionado }) =>
       ventana !== "buzon" &&
-      toast(conversacion.tipo === "directa" ? nombre : `${autor} · ${nombre}`, {
+      toast(conversacion.tipo === "directa" || conversacion.automatico === "ia" ? nombre : mencionado ? `${autor} te mencionó en ${nombre}` : `${autor} · ${nombre}`, {
         id: `buzon-${conversacion.id}`,
         duration: 10_000,
         description: texto.length > 140 ? `${texto.slice(0, 140)}…` : texto,
@@ -1180,7 +1227,10 @@ export function Tablero({
 
   const abiertos = tarjetas.filter((tarjeta) => tarjeta.column !== "hecho").length
 
-  const hechosVisibles = visibles.filter((tarjeta) => tarjeta.column === "hecho")
+  // Los que borra «Borrar los hechos»: con tarjeta a la vista y que coinciden ellos mismos con los filtros (no solo una parte).
+  const idsQueCoinciden = new Set(coinciden.map((tarjeta) => tarjeta.id))
+  const hechosVisibles = visibles.filter((tarjeta) => tarjeta.column === "hecho" && idsQueCoinciden.has(tarjeta.id))
+  const hechosConPartes = agrupado && hechosVisibles.some((tarjeta) => partesPorPadre.has(tarjeta.id))
 
   const pendienteAbierto = tarjetas.find((tarjeta) => tarjeta.id === abierto) ?? null
 
@@ -1480,9 +1530,11 @@ export function Tablero({
 
   // El cambio se ve al instante; la respuesta trae además el resumen de la descripción para la tarjeta.
   // Al dárselo a otra persona va al final de la cola de su columna, igual que en el servidor.
+  const loEsperan = (id: string) => ultimas.current.some((t) => t.espera_a.some((espera) => espera.id === id))
   const cambiarPendiente = useCallback(
     async (id: string, cambios: CambiosPendiente) => {
-      const { descripcion: _descripcion, ...enLaTarjeta } = cambios
+      // Lo que espera llega del servidor, con el número de cada uno y si está hecho.
+      const { descripcion: _descripcion, espera_a: _esperas, ...enLaTarjeta } = cambios
       const fecha = (t: Tarjeta) =>
         cambios.estado && cambios.estado !== t.estado
           ? cambios.estado === "hecho"
@@ -1501,16 +1553,18 @@ export function Tablero({
         const actualizado = await api.actualizar(credenciales, id, cambios)
         setTarjetas((actuales) => actuales.map((t) => (t.id === id ? aTarjeta(actualizado) : t)))
         if (terminado) revisarEvidencia(actualizado)
-        // Al moverse una parte, su padre puede pasar solo a Haciendo: se trae como quedó.
-        if (actualizado.padre_id || "padre_id" in cambios) recargarPronto()
+        // Al moverse una parte, su padre puede pasar solo a Haciendo, y lo que otros esperaban puede estar listo: se trae como quedó.
+        if (actualizado.padre_id || "padre_id" in cambios || (cambios.estado && loEsperan(id))) recargarPronto()
         return actualizado
       } catch (err) {
-        fallar(err)
+        // Como aviso: el panel del detalle tapa el tablero, y la recarga borra su error.
+        if (esNoAutorizado(err)) onSalir()
+        else toast.error(mensajeDeError(err))
         recargar()
         return null
       }
     },
-    [credenciales, fallar, recargar, recargarPronto, revisarEvidencia]
+    [credenciales, onSalir, recargar, recargarPronto, revisarEvidencia]
   )
 
   // El check de un pendiente hecho: se ve al instante y lo confirma el servidor.
@@ -1589,6 +1643,24 @@ export function Tablero({
     }
     return avances
   }, [tarjetas])
+  // Las funcionalidades con los filtros del tablero: por persona y urgentes cuentan también sus partes.
+  const funcionalidades = useMemo(() => {
+    const urgente = (t: Tarjeta) => t.urgente_en !== null && t.column !== "hecho"
+    return enAlcance.filter((padre) => {
+      if (padre.partes_total === 0 && !partesPorPadre.has(padre.id)) return false
+      const todas = [padre, ...(partesPorPadre.get(padre.id) ?? [])]
+      return todas.some(conPersona) && (!soloUrgentes || todas.some(urgente))
+    })
+  }, [enAlcance, partesPorPadre, conPersona, soloUrgentes])
+  // Los que no son de ninguna funcionalidad (o es una que no se ve) también salen en esa vista.
+  const sueltos = useMemo(() => {
+    const ids = new Set(tarjetas.map((tarjeta) => tarjeta.id))
+    return coinciden.filter((t) => !(t.padre_id && ids.has(t.padre_id)) && t.partes_total === 0 && !partesPorPadre.has(t.id))
+  }, [tarjetas, coinciden, partesPorPadre])
+  const funcionalidadAbierta = funcionalidad ? (tarjetas.find((tarjeta) => tarjeta.id === funcionalidad) ?? null) : null
+  const enTablero = vista === "tablero"
+  const tarjetaArrastrada = arrastrada ? tarjetas.find((tarjeta) => tarjeta.id === arrastrada) : undefined
+  const arrastradaPuedeSerParte = tarjetaArrastrada !== undefined && puedeSerParte(tarjetaArrastrada, partesPorPadre.has(tarjetaArrastrada.id))
   const pendienteDebajo = debajo.length > 0 ? (tarjetas.find((tarjeta) => tarjeta.id === debajo.at(-1)) ?? null) : null
 
   async function borrar(tarjeta: Pendiente) {
@@ -1778,10 +1850,49 @@ export function Tablero({
     setArrastrada(String(event.active.id))
     arrastrando.current = true
     ordenAlEmpezar.current = firmaDelOrden(ultimas.current)
+    tarjetasAlEmpezar.current = ultimas.current.map((tarjeta) => ({ ...tarjeta }))
     columnasAlEmpezar.current = new Map(ultimas.current.map((tarjeta) => [tarjeta.id, tarjeta.column]))
   }
 
-  function alSoltar() {
+  // Hacerlo parte de una funcionalidad al soltarlo en ella; sigue en su estado.
+  async function hacerParte(id: string, padreId: string) {
+    const antes = ultimas.current.find((tarjeta) => tarjeta.id === id)
+    const padre = ultimas.current.find((tarjeta) => tarjeta.id === padreId)
+    if (!antes || !padre || antes.padre_id === padreId) return
+    const hecho = await cambiarPendiente(id, { padre_id: padreId })
+    if (!hecho) return
+    toast.success(`#${hecho.numero} ahora es parte de «${padre.texto}».`, {
+      action: { label: "Deshacer", onClick: () => cambiarPendiente(id, { padre_id: antes.padre_id }) },
+    })
+  }
+  // Acomodar las partes de una funcionalidad: se ve al instante. Con esperas, además cada una espera a la anterior.
+  async function ordenarPartesDe(padreId: string, ids: string[], esperas: boolean) {
+    setTarjetas((actuales) => actuales.map((tarjeta) => (ids.includes(tarjeta.id) ? { ...tarjeta, orden_parte: ids.indexOf(tarjeta.id) + 1 } : tarjeta)))
+    try {
+      const partes = new Map((await api.ponerEnOrden(credenciales, padreId, ids, esperas)).map((parte) => [parte.id, aTarjeta(parte)]))
+      setTarjetas((actuales) => actuales.map((tarjeta) => partes.get(tarjeta.id) ?? tarjeta))
+    } catch (err) {
+      if (esNoAutorizado(err)) onSalir()
+      else toast.error(mensajeDeError(err))
+      recargar()
+    }
+  }
+
+  function alSoltar(event: DragEndEvent) {
+    const padreId = padreDeZona(event.over?.id)
+    if (padreId) {
+      arrastrando.current = false
+      setArrastrada(null)
+      // Al pasar por otra columna ya se había movido ahí: vuelve a la suya.
+      ultimas.current = tarjetasAlEmpezar.current
+      setTarjetas(tarjetasAlEmpezar.current)
+      const pendienteDeRecarga = recargarAlSoltar.current
+      recargarAlSoltar.current = false
+      hacerParte(String(event.active.id), padreId).then(() => {
+        if (pendienteDeRecarga) recargar()
+      })
+      return
+    }
     // Kibo avisa onDragEnd antes de su último onDataChange: se espera un tick para leer el orden final.
     setTimeout(async () => {
       arrastrando.current = false
@@ -1810,7 +1921,7 @@ export function Tablero({
             })
           )
         }
-        const movioUnaParte = finales.some((t) => t.padre_id && t.column !== columnasAlEmpezar.current.get(t.id))
+        const movioUnaParte = finales.some((t) => (t.padre_id || loEsperan(t.id)) && t.column !== columnasAlEmpezar.current.get(t.id))
         if (pendienteDeRecarga || movioUnaParte) recargar()
         for (const tarjeta of finales) {
           if (tarjeta.column === "hecho" && columnasAlEmpezar.current.get(tarjeta.id) !== "hecho") revisarEvidencia(tarjeta)
@@ -1826,19 +1937,19 @@ export function Tablero({
     <AreasDeTipos.Provider value={areas}>
     <div className="min-h-svh bg-background text-foreground">
       <header className="border-b">
-        <div className="mx-auto flex max-w-[100rem] items-center gap-1.5 px-4 py-4 sm:gap-3 md:px-6 lg:px-10">
+        <div className="mx-auto flex max-w-[100rem] items-center gap-1.5 px-4 py-4 max-[379px]:px-3 sm:gap-3 md:px-6 lg:px-10">
           <span className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary sm:size-10 text-primary-foreground shadow-[0_0_22px_-2px] shadow-primary/60">
             <ClipboardList className="size-5" />
           </span>
           {/* En los celulares más angostos el título queda solo para lectores de pantalla: el logo ya lo dice. */}
-          <h1 className="min-w-0 truncate text-lg font-bold tracking-tight max-[379px]:sr-only sm:text-2xl">Pendientes</h1>
+          <h1 className="min-w-0 truncate text-lg font-bold tracking-tight max-[459px]:sr-only sm:text-2xl">Pendientes</h1>
           {!cargando && (
             <span className="hidden shrink-0 rounded-full bg-muted px-3 py-1 text-sm whitespace-nowrap text-muted-foreground sm:inline">
               {abiertos} {abiertos === 1 ? "abierto" : "abiertos"}
             </span>
           )}
           {/* Cómo conectar Claude o ChatGPT al tablero (el servidor MCP). */}
-          <Button variant="outline" size="sm" className="shrink-0" onClick={() => setVentana("mcp")} title="Conectar Claude o ChatGPT">
+          <Button variant="outline" size="sm" className="hidden shrink-0 sm:inline-flex" onClick={() => setVentana("mcp")} title="Conectar Claude o ChatGPT">
             <Plug /> MCP
           </Button>
           <EstadoConexion />
@@ -1967,6 +2078,9 @@ export function Tablero({
                   {usuario?.perfil_id ? `Entraste como ${usuario.nombre}` : "Entraste con la cuenta del equipo"}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem className="sm:hidden" onSelect={() => setVentana("mcp")}>
+                  <Plug /> Conectar Claude o ChatGPT
+                </DropdownMenuItem>
                 <DropdownMenuItem className="lg:hidden" onSelect={() => setVentana("proyectos")}>
                   <FolderKanban /> Proyectos
                 </DropdownMenuItem>
@@ -2042,7 +2156,51 @@ export function Tablero({
       </header>
 
       <main className="mx-auto flex max-w-[100rem] flex-col gap-5 px-4 py-5 md:px-6 md:py-6 lg:px-10">
+        {!cargando && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="group" aria-label="Cómo ver los pendientes" className="flex w-fit gap-1 rounded-lg bg-muted p-1">
+            <Button size="sm" variant={enTablero ? "secondary" : "ghost"} className={cn(enTablero && "bg-background shadow-xs")} aria-pressed={enTablero} onClick={() => setVista("tablero")}>
+              <LayoutGrid /> Tablero
+            </Button>
+            <Button
+              size="sm"
+              variant={enTablero ? "ghost" : "secondary"}
+              className={cn(!enTablero && "bg-background shadow-xs")}
+              aria-pressed={!enTablero}
+              onClick={() => {
+                // Estando ya en la vista, vuelve a la lista.
+                if (!enTablero) setFuncionalidad(null)
+                setVista("funcionalidades")
+              }}
+            >
+              <ListTree /> Funcionalidades <Contador valor={funcionalidades.length} />
+            </Button>
+          </div>
+          {enTablero && partesPorPadre.size > 0 && (
+            <div role="group" aria-label="Qué tarjetas mostrar" className="flex w-fit gap-1 rounded-lg bg-muted p-1 sm:ml-auto">
+              {[
+                { valor: true, nombre: "Por funcionalidad", ayuda: "Una tarjeta por funcionalidad, con sus partes adentro, y los pendientes sueltos" },
+                { valor: false, nombre: "Ver todo", ayuda: "Cada funcionalidad, cada parte y cada pendiente con su propia tarjeta" },
+              ].map(({ valor, nombre, ayuda }) => (
+                <Button
+                  key={nombre}
+                  size="sm"
+                  variant={agrupado === valor ? "secondary" : "ghost"}
+                  className={cn(agrupado === valor && "bg-background shadow-xs")}
+                  aria-pressed={agrupado === valor}
+                  title={ayuda}
+                  onClick={() => setAgrupado(valor)}
+                >
+                  {nombre}
+                </Button>
+              ))}
+            </div>
+          )}
+          </div>
+        )}
+
         {/* En el celular va uno debajo del otro (proyecto y responsable lado a lado); en tablet la búsqueda ocupa su fila; desde lg, todo en una. */}
+        {enTablero && (
         <form onSubmit={agregar} className="flex flex-col gap-3 sm:flex-row sm:flex-wrap lg:flex-nowrap">
           <InputGroup className="h-11 grow sm:basis-full lg:basis-0">
             <InputGroupAddon className="pl-3">
@@ -2117,6 +2275,7 @@ export function Tablero({
             </Button>
           </div>
         </form>
+        )}
 
         {usuario && usuario.perfil_id === null && !sinAvisoEquipo && (
           <div className="flex items-start gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm">
@@ -2145,7 +2304,7 @@ export function Tablero({
 
         <AnunciosFijados anuncios={anunciosFijados} areasPorId={areasPorId} onAbrir={() => setVentana("anuncios")} />
 
-        {(perfiles.length > 0 || hayCatalogo || etiquetas.length > 0) && (
+        {(enTablero || !funcionalidadAbierta) && (perfiles.length > 0 || hayCatalogo || etiquetas.length > 0) && (
           // Comprimidos, los filtros quedan en una línea con lo elegido: «Desarrollo › Mayugo › Junior, Kenny».
           <Collapsible open={!compacto} onOpenChange={(abierto) => setCompacto(!abierto)} className="flex flex-col gap-2.5">
             {compacto && (
@@ -2341,6 +2500,22 @@ export function Tablero({
 
         {cargando ? (
           <p className="text-sm text-muted-foreground">Cargando…</p>
+        ) : !enTablero ? (
+          <Funcionalidades
+            funcionalidades={funcionalidades}
+            sueltos={sueltos}
+            partesPorPadre={partesPorPadre}
+            abierta={funcionalidadAbierta}
+            filtrando={filtrando || areasFiltradas.length > 0}
+            catalogo={catalogo}
+            perfilesPorId={perfilesPorId}
+            ahora={ahora}
+            onElegir={setFuncionalidad}
+            onAbrir={abrirPendiente}
+            onCerrarPadre={(id) => cambiarPendiente(id, { estado: "hecho" })}
+            onHacerParte={hacerParte}
+            onOrdenar={ordenarPartesDe}
+          />
         ) : (
           // Cada columna mide al menos 20rem: si no caben las tres, el tablero se desliza de lado. En el celular, una
           // columna casi a pantalla completa (asoma la siguiente) que se acomoda al soltar el dedo.
@@ -2352,6 +2527,7 @@ export function Tablero({
               onDataChange={cambiarTablero}
               onDragStart={alEmpezarArrastre}
               onDragEnd={alSoltar}
+              collisionDetection={colision}
             >
               {(columna) => {
                 const cantidad = visibles.filter((tarjeta) => tarjeta.column === columna.id).length
@@ -2415,12 +2591,12 @@ export function Tablero({
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 variant="destructive"
-                                disabled={cantidad === 0}
+                                disabled={hechosVisibles.length === 0}
                                 onSelect={() => {
                                   alCerrarMenu.current = () => setConfirmarLimpieza(true)
                                 }}
                               >
-                                <Trash2 /> {cantidad === 1 ? "Borrar el hecho" : `Borrar los ${cantidad} hechos`}
+                                <Trash2 /> {hechosVisibles.length === 1 ? "Borrar el hecho" : `Borrar los ${hechosVisibles.length} hechos`}
                               </DropdownMenuItem>
                             </>
                           )}
@@ -2534,7 +2710,7 @@ export function Tablero({
                               seguir={`tarjeta:${tarjeta.id}`}
                               cardStyle={colorBorde ? ({ "--borde": colorBorde } as CSSProperties) : undefined}
                               className={cn(
-                                "rounded-none transition-shadow",
+                                "relative rounded-none transition-shadow",
                                 // Urgente o rebotada: el borde de atención en vez del de su tipo.
                                 urgente
                                   ? "bg-destructive/5 ring-2 ring-destructive hover:ring-destructive"
@@ -2545,6 +2721,9 @@ export function Tablero({
                                     : "ring-border hover:ring-primary/50"
                               )}
                             >
+                              {(tarjeta.partes_total > 0 || partesPorPadre.has(tarjeta.id)) && (
+                                <ZonaHacerParte padreId={tarjeta.id} visible={arrastradaPuedeSerParte && tarjetaArrastrada?.padre_id !== tarjeta.id} />
+                              )}
                               <div
                                 className="flex flex-col gap-2"
                                 onClick={(event) => !arrastrando.current && esClicEnLaTarjeta(event) && setAbierto(tarjeta.id)}
@@ -2656,6 +2835,18 @@ export function Tablero({
                                     botonProps={noArrastrar}
                                   />
                                 )}
+                                <PlazoDeTarjeta pendiente={tarjeta} />
+                                {agrupado && partesPorPadre.has(tarjeta.id) && (
+                                  <PartesDeTarjeta
+                                    padre={tarjeta}
+                                    partes={partesPorPadre.get(tarjeta.id)!}
+                                    perfilesPorId={perfilesPorId}
+                                    yo={yoId}
+                                    esDelFiltro={(parte) => perfilesFiltrados.length === 0 || perfilesFiltrados.includes(parte.perfil_id ?? NADIE)}
+                                    onAbrir={abrirPendiente}
+                                    botonProps={noArrastrar}
+                                  />
+                                )}
                                 <div className="flex min-w-0 items-center gap-2">
                                   {suArea && (
                                     <span
@@ -2690,7 +2881,7 @@ export function Tablero({
                                   {tarjeta.casillas.length > 0 && (
                                     <CasillasDeTarjeta casillas={tarjeta.casillas} incumplido={Boolean(tarjeta.incumplido_en)} />
                                   )}
-                                  {avanceDePadres.has(tarjeta.id) && <AvanceDeTarjeta avance={avanceDePadres.get(tarjeta.id)!} />}
+                                  {!agrupado && avanceDePadres.has(tarjeta.id) && <AvanceDeTarjeta avance={avanceDePadres.get(tarjeta.id)!} />}
                                   {tarjeta.padre_numero !== null && (
                                     <span
                                       className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums [&_svg]:size-3.5"
@@ -2789,11 +2980,13 @@ export function Tablero({
           </div>
         )}
 
-        <p className="m-0 flex items-center gap-4 rounded-none border border-dashed px-5 py-4 text-sm text-muted-foreground">
-          <Keyboard className="size-6 shrink-0" />
-          Arrastra las tarjetas entre columnas. Toca una tarjeta para abrir su detalle: descripción e imágenes (también se pegan con Ctrl+V o ⌘V).
-          Empieza con un tipo de su área («fix:», «post:»…) para dárselo; los tipos de cada área se crean en Áreas. Hecho muestra primero lo último terminado; lo de hace más de 2 días se archiva y se ve al final de la columna.
-        </p>
+        {enTablero && (
+          <p className="m-0 flex items-center gap-4 rounded-none border border-dashed px-5 py-4 text-sm text-muted-foreground">
+            <Keyboard className="size-6 shrink-0" />
+            Arrastra las tarjetas entre columnas. Toca una tarjeta para abrir su detalle: descripción e imágenes (también se pegan con Ctrl+V o ⌘V).
+            Empieza con un tipo de su área («fix:», «post:»…) para dárselo; los tipos de cada área se crean en Áreas. Hecho muestra primero lo último terminado; lo de hace más de 2 días se archiva y se ve al final de la columna.
+          </p>
+        )}
       </main>
 
       <AlertDialog open={confirmarLimpieza} onOpenChange={setConfirmarLimpieza}>
@@ -2802,7 +2995,10 @@ export function Tablero({
             <AlertDialogTitle>
               {hechosVisibles.length === 1 ? "¿Borrar el pendiente hecho?" : `¿Borrar los ${hechosVisibles.length} pendientes hechos?`}
             </AlertDialogTitle>
-            <AlertDialogDescription>También se borran sus descripciones e imágenes. No se puede deshacer.</AlertDialogDescription>
+            <AlertDialogDescription>
+              También se borran sus descripciones e imágenes. {hechosConPartes && "Las partes de una funcionalidad no se borran: quedan como pendientes sueltos. "}
+              No se puede deshacer.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
@@ -3021,6 +3217,7 @@ export function Tablero({
         onDerivar={setDerivando}
         onCreadoDesdeObservacion={alCrearDesdeObservacion}
         onParteCreada={alCrearParte}
+        onOrdenarPartes={ordenarPartesDe}
         onPedirRevision={pedirRevision}
         onMarcarRevisado={marcarRevisado}
         onAbrirPendiente={setAbierto}

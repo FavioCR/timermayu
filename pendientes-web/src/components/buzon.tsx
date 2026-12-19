@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
   Bell,
   BellOff,
+  Building2,
   Check,
   CheckCheck,
   ChevronDown,
@@ -17,7 +18,9 @@ import {
   MoreVertical,
   Paperclip,
   Pencil,
+  LoaderCircle,
   Reply,
+  Sparkles,
   Search,
   SendHorizontal,
   Trash2,
@@ -30,7 +33,9 @@ import { cn } from "cn"
 
 import { AdjuntosDeMensaje, VistaPreviaAdjuntos } from "@/components/adjuntos-buzon"
 import { esImagenVisible } from "@/components/archivos"
+import { CampoConEtiquetas } from "@/components/campo-etiquetas"
 import { PerfilAvatar } from "@/components/perfil-avatar"
+import { BotonReaccionar, Reacciones } from "@/components/reacciones"
 import { ReferenciaPendiente, NUMERO_DE_PENDIENTE, type Referencias } from "@/components/referencia-pendiente"
 import { TextoConFormato } from "@/components/texto-con-formato"
 import { VisorImagenes } from "@/components/visor-imagenes"
@@ -57,7 +62,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { fechaCompleta } from "@/lib/actividad"
@@ -74,7 +79,8 @@ import {
 } from "@/lib/api"
 import { comprimirImagen } from "@/lib/comprimir-imagen"
 import { traeArchivos } from "@/lib/archivos"
-import { MAX_ADJUNTOS, abrirDelBuzon, nombreDeConversacion, nuevoAdjunto, otroDe, soltarAdjuntos, type Adjunto } from "@/lib/buzon"
+import type { Catalogo } from "@/lib/catalogo"
+import { MAX_ADJUNTOS, abrirDelBuzon, llamaLaAtencion, nombreDeConversacion, nuevoAdjunto, otroDe, soltarAdjuntos, type Adjunto } from "@/lib/buzon"
 import { avisarEnEstaPestana, useCambios } from "@/lib/cambios"
 import { sinFormato } from "@/lib/formato"
 import { ultimaConexion, useEquipo } from "@/lib/presencia"
@@ -83,6 +89,7 @@ const MAX_MENSAJE = 4000
 const MAX_TITULO = 120
 const NINGUNA = "ninguna"
 const NADIE = "nadie"
+const CLAVE_PLEGADAS = "pendientes.buzon.plegadas"
 
 type Pestana = "mensajes" | "sugerencias"
 type Modo = "ver" | "mensaje" | "sugerencia"
@@ -116,15 +123,18 @@ const ESTADOS: Record<NonNullable<Conversacion["estado"]>, { texto: string; clas
   cerrada: { texto: "Cerrada", clase: "bg-muted text-muted-foreground" },
 }
 
-// Los enlaces y «#12» de un mensaje.
-function formatear(texto: string, mio: boolean, referencias: Referencias) {
-  const patron = new RegExp(`(https?:\\/\\/[^\\s]+)|${NUMERO_DE_PENDIENTE}`, "giu")
+// Los enlaces, «#12» y las @menciones de un mensaje (resaltadas si son para quien lee).
+function formatear(texto: string, mio: boolean, referencias: Referencias, yo: string) {
+  const perfiles = [...referencias.perfilesPorId.values()]
+  const nombres = perfiles.map((perfil) => perfil.nombre.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length)
+  const patron = new RegExp(`(https?:\\/\\/[^\\s]+)|${NUMERO_DE_PENDIENTE}|@(${["IA", ...nombres].join("|")})(?![\\p{L}\\p{N}_])`, "giu")
   const partes: ReactNode[] = []
   let desde = 0
   for (const encontrado of texto.matchAll(patron)) {
     partes.push(texto.slice(desde, encontrado.index))
-    const [completo, enlace, numero] = encontrado
+    const [completo, enlace, numero, nombre] = encontrado
     const referido = numero !== undefined ? referencias.porNumero.get(Number(numero)) : undefined
+    const mencionado = nombre ? perfiles.find((perfil) => perfil.nombre.toLowerCase() === nombre.toLowerCase()) : undefined
     if (enlace) {
       partes.push(
         <a key={encontrado.index} href={enlace} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2">
@@ -133,6 +143,27 @@ function formatear(texto: string, mio: boolean, referencias: Referencias) {
       )
     } else if (referido) {
       partes.push(<ReferenciaPendiente key={encontrado.index} pendiente={referido} texto={completo} mio={mio} referencias={referencias} />)
+    } else if (nombre?.toLowerCase() === "ia" && !mencionado) {
+      partes.push(
+        <span key={encontrado.index} className={cn("rounded-full px-1.5 py-px font-semibold whitespace-nowrap", mio ? "bg-primary-foreground/20" : "bg-primary/10 text-primary")}>
+          <Sparkles className="mr-0.5 inline size-3 align-[-1px]" />
+          {completo}
+        </span>
+      )
+    } else if (mencionado) {
+      partes.push(
+        <span
+          key={encontrado.index}
+          className={cn(
+            "rounded-full py-px pr-1.5 pl-0.5 font-semibold whitespace-nowrap",
+            mio ? "bg-primary-foreground/20" : "bg-primary/10 text-primary",
+            mencionado.id === yo && !mio && "bg-primary/20 ring-1 ring-primary/40"
+          )}
+        >
+          <PerfilAvatar perfil={mencionado} size="xs" className="mr-1" />
+          {completo}
+        </span>
+      )
     } else {
       partes.push(completo)
     }
@@ -142,14 +173,44 @@ function formatear(texto: string, mio: boolean, referencias: Referencias) {
   return partes
 }
 
+function AvatarIA({ className }: { className?: string }) {
+  return (
+    <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground", className)} title="IA del tablero">
+      <Sparkles className="size-4" />
+    </span>
+  )
+}
+
 // El ícono de una conversación: la otra persona, o un círculo para un grupo o una sugerencia.
-function IconoConversacion({ conversacion, yo, perfilesPorId, enLinea }: { conversacion: Conversacion; yo: string; perfilesPorId: Map<string, Perfil>; enLinea?: boolean }) {
+function IconoConversacion({
+  conversacion,
+  yo,
+  perfilesPorId,
+  enLinea,
+}: {
+  conversacion: Conversacion
+  yo: string
+  perfilesPorId: Map<string, Perfil>
+  enLinea?: boolean
+}) {
   if (conversacion.tipo === "directa") {
     const otro = otroDe(conversacion, yo)
     return (
       <span className="relative shrink-0">
         <PerfilAvatar perfil={otro ? perfilesPorId.get(otro) : null} size="default" />
         {enLinea && <span className="absolute right-0 bottom-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-popover" aria-label="En línea" />}
+      </span>
+    )
+  }
+  if (conversacion.automatico === "ia") return <AvatarIA />
+  // Los grupos que lleva el tablero, con el color de su organización o área, se distinguen de los que arma la gente.
+  if (conversacion.automatico) {
+    return (
+      <span
+        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-white"
+        style={conversacion.color ? { backgroundColor: conversacion.color } : undefined}
+      >
+        <UsersRound className="size-4" />
       </span>
     )
   }
@@ -165,6 +226,9 @@ function IconoConversacion({ conversacion, yo, perfilesPorId, enLinea }: { conve
     </span>
   )
 }
+
+// Qué son los grupos que lleva el tablero.
+const AUTOMATICOS: Record<NonNullable<Conversacion["automatico"]>, string> = { general: "Grupo de la organización", area: "Grupo del área", ia: "Solo tú ves este chat" }
 
 type Props = {
   abierto: boolean
@@ -223,6 +287,13 @@ function Buzon({
   )
   const [busqueda, setBusqueda] = useState("")
   const [verArchivadas, setVerArchivadas] = useState(false)
+  // Las organizaciones que esta persona cerró en la lista (se recuerda en este navegador).
+  const [plegadas, setPlegadas] = useState<string[]>(() => JSON.parse(localStorage.getItem(CLAVE_PLEGADAS) ?? "[]"))
+  function plegar(id: string) {
+    const nuevas = plegadas.includes(id) ? plegadas.filter((otra) => otra !== id) : [...plegadas, id]
+    setPlegadas(nuevas)
+    localStorage.setItem(CLAVE_PLEGADAS, JSON.stringify(nuevas))
+  }
   const equipo = useEquipo(credenciales)
   const actual = conversaciones.find((c) => c.id === elegida) ?? null
   // Si la elegida es de la otra pestaña (por un aviso o un enlace), se va a esa pestaña.
@@ -240,10 +311,21 @@ function Buzon({
     !buscada ||
     nombreDeConversacion(c, yo, perfilesPorId).toLocaleLowerCase("es").includes(buscada) ||
     (c.ultimo?.texto.toLocaleLowerCase("es").includes(buscada) ?? false)
-  const visibles = deLaPestana.filter((c) => !c.archivada && coincide(c))
-  const archivadas = deLaPestana.filter((c) => c.archivada && coincide(c))
+  // Los grupos que lleva el tablero van siempre arriba, en el desplegable de su organización: primero el general.
+  const porOrganizacion = new Map<string, { nombre: string; color: string; grupos: Conversacion[] }>()
+  for (const c of deLaPestana) {
+    if (!c.organizacion || !coincide(c)) continue
+    const { id, nombre, color } = c.organizacion
+    porOrganizacion.set(id, { nombre, color, grupos: [...(porOrganizacion.get(id)?.grupos ?? []), c] })
+  }
+  const desplegables = [...porOrganizacion].sort(([, a], [, b]) => a.nombre.localeCompare(b.nombre, "es"))
+  for (const [, { grupos }] of desplegables) {
+    grupos.sort((a, b) => Number(b.automatico === "general") - Number(a.automatico === "general") || (a.titulo ?? "").localeCompare(b.titulo ?? "", "es"))
+  }
+  const visibles = deLaPestana.filter((c) => !c.automatico && !c.archivada && coincide(c))
+  const archivadas = deLaPestana.filter((c) => !c.automatico && c.archivada && coincide(c))
   const sinLeerEn = (tipo: Pestana) =>
-    conversaciones.filter((c) => (tipo === "sugerencias") === (c.tipo === "sugerencia") && c.sin_leer > 0 && !c.silenciada).length
+    conversaciones.filter((c) => (tipo === "sugerencias") === (c.tipo === "sugerencia") && llamaLaAtencion(c)).length
 
   const elegir = (id: string) => {
     setModo("ver")
@@ -261,8 +343,11 @@ function Buzon({
   }
   const enDerecha = modo !== "ver" || Boolean(actual)
 
+  const conLaIA = deLaPestana.find((c) => c.automatico === "ia")
+
   const fila = (c: Conversacion) => {
-    const nombre = nombreDeConversacion(c, yo, perfilesPorId)
+    // Dentro del desplegable de su organización basta con «General» o el nombre del área.
+    const nombre = c.organizacion ? (c.titulo ?? "").slice(c.organizacion.nombre.length + 3) : nombreDeConversacion(c, yo, perfilesPorId)
     const otro = otroDe(c, yo)
     const ultimo = c.ultimo
     const sinLeer = c.sin_leer > 0
@@ -274,6 +359,7 @@ function Buzon({
           aria-current={c.id === elegida ? "true" : undefined}
           className={cn(
             "flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50",
+            c.organizacion && "pl-5",
             c.id === elegida && "bg-accent"
           )}
         >
@@ -284,26 +370,39 @@ function Buzon({
               {c.tipo === "sugerencia" && c.anonima && <EyeOff className="size-3 shrink-0 text-muted-foreground" aria-label="Anónima" />}
               {c.silenciada && <BellOff className="size-3 shrink-0 text-muted-foreground" aria-label="Silenciada" />}
               <span className={cn("ml-auto shrink-0 text-xs", sinLeer ? "font-medium text-primary" : "text-muted-foreground")}>
-                {cuandoCorto(c.ultimo_en)}
+                {(ultimo || !c.automatico) && cuandoCorto(c.ultimo_en)}
               </span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className={cn("truncate text-xs", sinLeer ? "text-foreground" : "text-muted-foreground")}>
                 {ultimo
                   ? `${ultimo.tipo === "aviso" ? `${ultimo.autor} ` : ultimo.mio ? "Tú: " : c.tipo === "directa" ? "" : `${ultimo.autor}: `}${sinFormato(ultimo.texto)}`
-                  : "Sin mensajes todavía"}
+                  : c.automatico === "ia"
+                    ? "Pregúntale o pídele algo del tablero"
+                  : c.automatico
+                    ? `${AUTOMATICOS[c.automatico]} · ${c.miembros.length} personas`
+                    : "Sin mensajes todavía"}
               </span>
               {c.tipo === "sugerencia" && c.estado && (
                 <span className={cn("ml-auto shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium", ESTADOS[c.estado].clase)}>
                   {c.mia ? "Tuya" : ESTADOS[c.estado].texto}
                 </span>
               )}
+              {c.menciones > 0 && c.id !== elegida && (
+                <span
+                  className={cn("shrink-0 text-xs font-bold text-primary", !(c.tipo === "sugerencia" && c.estado) && "ml-auto")}
+                  aria-label="Te mencionan"
+                  title="Te mencionan"
+                >
+                  @
+                </span>
+              )}
               {sinLeer && (
                 <span
                   className={cn(
                     "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums",
-                    c.tipo === "sugerencia" && c.estado ? "" : "ml-auto",
-                    c.silenciada ? "bg-muted-foreground/30 text-foreground" : "bg-primary text-primary-foreground"
+                    (c.tipo === "sugerencia" && c.estado) || c.menciones > 0 ? "" : "ml-auto",
+                    c.silenciada && c.menciones === 0 ? "bg-muted-foreground/30 text-foreground" : "bg-primary text-primary-foreground"
                   )}
                 >
                   {c.sin_leer > 99 ? "99+" : c.sin_leer}
@@ -348,7 +447,11 @@ function Buzon({
               type="button"
               role="tab"
               aria-selected={pestana === tipo}
-              onClick={() => setPestana(tipo)}
+              onClick={() => {
+                setPestana(tipo)
+                // Lo abierto de la otra pestaña no se queda al lado.
+                if (pestanaDeLaElegida && pestanaDeLaElegida !== tipo) volver()
+              }}
               className={cn(
                 "flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
                 pestana === tipo ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-accent"
@@ -368,14 +471,46 @@ function Buzon({
           <Input value={busqueda} onChange={(event) => setBusqueda(event.target.value)} placeholder="Buscar" aria-label="Buscar en el buzón" className="h-8 pl-7" />
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+          {conLaIA && coincide(conLaIA) && <ul className="m-0 mb-1.5 flex list-none flex-col border-b p-0 pb-1.5">{fila(conLaIA)}</ul>}
+          {desplegables.length > 0 && (
+            <div className="mb-1.5 flex flex-col gap-1 border-b pb-1.5">
+              {desplegables.map(([id, { nombre, color, grupos }]) => {
+                // Al buscar se abren todos, para ver lo que coincide.
+                const abierto = Boolean(buscada) || !plegadas.includes(id)
+                const sinLeer = grupos.filter(llamaLaAtencion).length
+                return (
+                  <section key={id} aria-label={nombre}>
+                    <button
+                      type="button"
+                      onClick={() => plegar(id)}
+                      aria-expanded={abierto}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-semibold outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <Building2 className="size-4 shrink-0" style={{ color }} />
+                      <span className="truncate">{nombre}</span>
+                      {!abierto && sinLeer > 0 && (
+                        <span className="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular-nums">
+                          {sinLeer}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !abierto && "-rotate-90", (abierto || sinLeer === 0) && "ml-auto")}
+                      />
+                    </button>
+                    {abierto && <ul className="m-0 flex list-none flex-col p-0">{grupos.map(fila)}</ul>}
+                  </section>
+                )
+              })}
+            </div>
+          )}
           {visibles.length > 0 ? (
             <ul className="m-0 flex list-none flex-col p-0">{visibles.map(fila)}</ul>
           ) : (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <p className={cn("px-3 py-6 text-center text-sm text-muted-foreground", buscada && (desplegables.length > 0 || (conLaIA && coincide(conLaIA))) && "hidden")}>
               {buscada
                 ? "Nada coincide con la búsqueda."
                 : pestana === "mensajes"
-                  ? "Todavía no tienes mensajes. Escríbele a alguien con «Nuevo»."
+                  ? "Todavía no tienes otros mensajes. Escríbele a alguien con «Nuevo»."
                   : "No hay sugerencias. Deja una con «Nuevo»: puede ser anónima."}
             </p>
           )}
@@ -403,6 +538,7 @@ function Buzon({
             credenciales={credenciales}
             personas={personas}
             areas={areas}
+            catalogo={referencias.catalogo}
             onVolver={volver}
             onCreada={creada}
             onCerrar={() => onAbiertoChange(false)}
@@ -415,8 +551,8 @@ function Buzon({
             resumen={actual}
             personas={personas}
             perfilesPorId={perfilesPorId}
-            areas={areas}
             enLinea={equipo}
+            conIA={Boolean(conLaIA) || conversaciones.some((c) => c.automatico === "ia")}
             referencias={referencias}
             onVolver={volver}
             onCerrar={() => onAbiertoChange(false)}
@@ -432,7 +568,7 @@ function Buzon({
             <Inbox className="size-10 opacity-40" />
             <p className="max-w-xs text-sm">
               Elige una conversación, o empieza una con <strong className="text-foreground">Nuevo</strong>: un mensaje privado a alguien, a un grupo,
-              o una sugerencia para un área.
+              o una sugerencia para toda la organización, un proyecto o un área.
             </p>
           </div>
         )}
@@ -599,6 +735,7 @@ function NuevaSugerencia({
   credenciales,
   personas,
   areas,
+  catalogo,
   onVolver,
   onCreada,
   onCerrar,
@@ -606,18 +743,37 @@ function NuevaSugerencia({
   credenciales: string
   personas: Perfil[]
   areas: Area[]
+  catalogo: Catalogo
   onVolver: () => void
   onCreada: (conversacion: Conversacion) => void
   onCerrar: () => void
 }) {
   const [asunto, setAsunto] = useState("")
   const [texto, setTexto] = useState("")
-  const [area, setArea] = useState(NINGUNA)
+  // «organizacion:<id>», «proyecto:<id>», «area:<id>», NINGUNA (solo algunas personas) o nada elegido todavía.
+  const [destino, setDestino] = useState("")
   const [para, setPara] = useState<string[]>([])
   const [anonima, setAnonima] = useState(false)
   const [eligiendo, setEligiendo] = useState(false)
   const [enviando, setEnviando] = useState(false)
-  const listo = asunto.trim() && texto.trim() && (area !== NINGUNA || para.length > 0)
+  const [tipo, destinoId] = destino.split(":")
+  // Las privadas son de una sola persona: no hay a quién dejarle una sugerencia.
+  const organizaciones = catalogo.organizaciones.filter((o) => o.compartida)
+  const proyectos = catalogo.proyectos
+    .filter((p) => !p.organizacion_id || organizaciones.some((o) => o.id === p.organizacion_id))
+    .map((p) => ({ id: p.id, nombre: p.nombre, organizacion: organizaciones.find((o) => o.id === p.organizacion_id) }))
+    .sort((a, b) => (a.organizacion?.nombre ?? "~").localeCompare(b.organizacion?.nombre ?? "~", "es") || a.nombre.localeCompare(b.nombre, "es"))
+  const proyecto = tipo === "proyecto" ? proyectos.find((p) => p.id === destinoId) : undefined
+  const leLlega =
+    tipo === "organizacion"
+      ? `a todas las personas de ${organizaciones.find((o) => o.id === destinoId)?.nombre ?? "la organización"}`
+      : proyecto
+        ? `a todas las personas de ${proyecto.organizacion?.nombre ?? "el equipo"}; si se vuelve pendiente, va a ${proyecto.nombre}`
+        : tipo === "area"
+          ? `a todas las personas de ${areas.find((a) => a.id === destinoId)?.nombre ?? "el área"}`
+          : null
+  const falta = [!asunto.trim() && "el asunto", !texto.trim() && "tu sugerencia", !destinoId && para.length === 0 && "para quién es"].filter(Boolean)
+  const listo = falta.length === 0
 
   async function enviar(event: FormEvent) {
     event.preventDefault()
@@ -629,7 +785,7 @@ function NuevaSugerencia({
         titulo: asunto.trim(),
         texto: texto.trim(),
         anonima,
-        area_id: area === NINGUNA ? null : area,
+        ...(destinoId && { [`${tipo}_id`]: destinoId }),
         personas: para,
       })
       toast.success(anonima ? "Dejaste la sugerencia, sin tu nombre." : "Dejaste la sugerencia.")
@@ -659,17 +815,45 @@ function NuevaSugerencia({
         <div className="flex flex-col gap-2">
           <Label>Para</Label>
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={area} onValueChange={setArea}>
-              <SelectTrigger aria-label="Para qué área" className="w-48">
-                <SelectValue />
+            <Select value={destino} onValueChange={setDestino}>
+              <SelectTrigger aria-label="Para quién" className="w-60 max-w-full">
+                <SelectValue placeholder="Elige para quién es" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NINGUNA}>Ninguna área</SelectItem>
-                {areas.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    <span className="size-2 rounded-full" style={{ backgroundColor: a.color }} /> {a.nombre}
-                  </SelectItem>
-                ))}
+                {organizaciones.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>Toda la organización</SelectLabel>
+                    {organizaciones.map((o) => (
+                      <SelectItem key={o.id} value={`organizacion:${o.id}`}>
+                        <Building2 style={{ color: o.color }} /> {o.nombre}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+                {proyectos.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>Sobre un proyecto</SelectLabel>
+                    {proyectos.map((p) => (
+                      <SelectItem key={p.id} value={`proyecto:${p.id}`}>
+                        <span className="size-2 rounded-full bg-muted-foreground" style={p.organizacion && { backgroundColor: p.organizacion.color }} />
+                        {p.organizacion ? `${p.organizacion.nombre} › ${p.nombre}` : p.nombre}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+                {areas.length > 0 && (
+                  <SelectGroup>
+                    <SelectLabel>Un área</SelectLabel>
+                    {areas.map((a) => (
+                      <SelectItem key={a.id} value={`area:${a.id}`}>
+                        <span className="size-2 rounded-full" style={{ backgroundColor: a.color }} /> {a.nombre}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                )}
+                <SelectGroup>
+                  <SelectItem value={NINGUNA}>Solo algunas personas</SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
             <span className="text-xs text-muted-foreground">y/o</span>
@@ -685,7 +869,11 @@ function NuevaSugerencia({
             </Popover>
           </div>
           <Elegidas ids={para} personas={personas} onQuitar={(id) => setPara(para.filter((otro) => otro !== id))} />
-          <p className="text-xs text-muted-foreground">Le llega a todas las personas del área y a las que elijas.</p>
+          {(leLlega || para.length > 0) && (
+            <p className="text-xs text-muted-foreground">
+              Le llega {[leLlega, para.length > 0 && (leLlega ? "y a quienes elegiste" : "solo a quienes elegiste")].filter(Boolean).join(" ")}.
+            </p>
+          )}
         </div>
         <label className="flex items-start gap-3 rounded-lg border p-3">
           <Switch checked={anonima} onCheckedChange={setAnonima} className="mt-0.5" />
@@ -699,7 +887,9 @@ function NuevaSugerencia({
           </span>
         </label>
       </div>
-      <div className="flex justify-end gap-2 border-t px-4 py-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
+        {/* El botón apagado dice qué falta. */}
+        {!listo && <p className="mr-auto text-xs text-muted-foreground max-sm:w-full">Falta {new Intl.ListFormat("es", { type: "conjunction" }).format(falta as string[])}.</p>}
         <Button type="button" variant="outline" onClick={onVolver}>
           Cancelar
         </Button>
@@ -711,7 +901,10 @@ function NuevaSugerencia({
   )
 }
 
-type Datos = { conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: boolean }
+// ia: la IA está contestando aquí; paso, qué está haciendo en el tablero.
+type Datos = { conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: boolean; ia: { paso: string | null } | null }
+
+const PREGUNTAS_A_LA_IA = ["¿Qué tengo para hoy?", "¿Qué está vencido o trabado y de quién es?", "Resume cómo va cada proyecto esta semana"]
 
 function VistaConversacion({
   credenciales,
@@ -719,8 +912,8 @@ function VistaConversacion({
   resumen,
   personas,
   perfilesPorId,
-  areas,
   enLinea,
+  conIA,
   referencias,
   onVolver,
   onCerrar,
@@ -733,8 +926,9 @@ function VistaConversacion({
   resumen: Conversacion
   personas: Perfil[]
   perfilesPorId: Map<string, Perfil>
-  areas: Area[]
   enLinea: Map<string, { en_linea: boolean; visto_en: string | null }>
+  // La IA del tablero está configurada: se la puede etiquetar.
+  conIA: boolean
   referencias: Referencias
   onVolver: () => void
   onCerrar: () => void
@@ -942,6 +1136,24 @@ function VistaConversacion({
     }
   }
 
+  // Se ve al instante; la respuesta del servidor manda (trae también las de los demás).
+  async function reaccionar(mensaje: MensajeBuzon, emoji: string | null) {
+    const poner = (reacciones: MensajeBuzon["reacciones"]) => {
+      const cambiar = (lista: MensajeBuzon[]) => lista.map((m) => (m.id === mensaje.id ? { ...m, reacciones } : m))
+      setDatos((actuales) => (actuales ? { ...actuales, mensajes: cambiar(actuales.mensajes) } : actuales))
+      setAnteriores(cambiar)
+    }
+    const otras = mensaje.reacciones.filter((r) => !r.mia)
+    poner(emoji ? [...otras, { emoji, perfil_id: yo, autor: perfilesPorId.get(yo)?.nombre ?? "", mia: true }] : otras)
+    try {
+      poner((await api.buzon.reaccionar(credenciales, mensaje.id, emoji)).reacciones)
+    } catch (error) {
+      poner(mensaje.reacciones)
+      if (esNoAutorizado(error)) onSalir()
+      else toast.error(mensajeDeError(error))
+    }
+  }
+
   // Todas las fotos de la conversación, para pasar de una a otra en el visor.
   const imagenes = useMemo(
     () => mensajes.flatMap((mensaje) => (mensaje.archivos ?? []).filter(esImagenVisible).map((archivo) => ({ ...archivo, url: urlDeArchivoDelBuzon(archivo.id) }))),
@@ -952,7 +1164,6 @@ function VistaConversacion({
   const nombre = nombreDeConversacion(conversacion, yo, perfilesPorId)
   const otro = otroDe(conversacion, yo)
   const presencia = otro ? enLinea.get(otro) : undefined
-  const area = conversacion.area_id ? areas.find((a) => a.id === conversacion.area_id) : undefined
   const otrosMiembros = conversacion.miembros.filter((m) => m.perfil_id !== yo)
   const nombreDe = (perfilId: string) => perfilesPorId.get(perfilId)?.nombre ?? "Alguien"
   const subtitulo =
@@ -963,10 +1174,12 @@ function VistaConversacion({
           ? `Última conexión ${ultimaConexion(presencia.visto_en)}`
           : null
       : conversacion.tipo === "grupo"
-        ? ["Tú", ...otrosMiembros.map((m) => nombreDe(m.perfil_id))].join(", ")
+        ? conversacion.automatico === "ia"
+          ? "Solo tú ves este chat. Actúa a tu nombre cuando se lo pides."
+          : `${conversacion.automatico ? `${AUTOMATICOS[conversacion.automatico]} · ` : ""}${["Tú", ...otrosMiembros.map((m) => nombreDe(m.perfil_id))].join(", ")}`
         : [
             conversacion.mia ? (conversacion.anonima ? "La dejaste tú, sin tu nombre" : "La dejaste tú") : conversacion.anonima ? "Anónima" : `De ${nombreDe(conversacion.creado_por ?? "")}`,
-            area ? `para ${area.nombre}` : null,
+            conversacion.para && `para ${conversacion.para}`,
           ]
             .filter(Boolean)
             .join(" · ")
@@ -982,6 +1195,7 @@ function VistaConversacion({
           : `Visto por ${vieron.map((m) => nombreDe(m.perfil_id)).join(", ")}`
       : null
   const puedeVolverPendiente = conversacion.tipo === "sugerencia" && !conversacion.mia && !conversacion.pendiente_id
+  const mencionables = personas.filter((p) => otrosMiembros.some((m) => m.perfil_id === p.id))
   const fuera = personas.filter((p) => !conversacion.miembros.some((m) => m.perfil_id === p.id))
 
   const acciones = (
@@ -1011,7 +1225,7 @@ function VistaConversacion({
             <DropdownMenuSeparator />
           </>
         )}
-        {conversacion.tipo === "grupo" && (
+        {conversacion.tipo === "grupo" && !conversacion.automatico && (
           <>
             <DropdownMenuItem onSelect={() => setRenombrando(conversacion.titulo ?? "")}>
               <Pencil /> Cambiar el nombre
@@ -1022,18 +1236,20 @@ function VistaConversacion({
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuItem onSelect={() => cambiar({ silenciada: !conversacion.silenciada }, conversacion.silenciada ? "Vuelve a sonar." : "Silenciada: no suena ni suma en el buzón.")}>
+        <DropdownMenuItem onSelect={() => cambiar({ silenciada: !conversacion.silenciada }, conversacion.silenciada ? "Vuelve a sonar." : "Silenciada: solo te avisa si te mencionan.")}>
           {conversacion.silenciada ? <Bell /> : <BellOff />} {conversacion.silenciada ? "Activar el sonido" : "Silenciar"}
         </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            void cambiar({ archivada: !conversacion.archivada }, conversacion.archivada ? undefined : "Archivada: vuelve a la lista con el próximo mensaje.")
-            if (!conversacion.archivada) onVolver()
-          }}
-        >
-          {conversacion.archivada ? <ArchiveRestore /> : <Archive />} {conversacion.archivada ? "Sacar del archivo" : "Archivar"}
-        </DropdownMenuItem>
-        {conversacion.tipo === "grupo" && (
+        {!conversacion.automatico && (
+          <DropdownMenuItem
+            onSelect={() => {
+              void cambiar({ archivada: !conversacion.archivada }, conversacion.archivada ? undefined : "Archivada: vuelve a la lista con el próximo mensaje.")
+              if (!conversacion.archivada) onVolver()
+            }}
+          >
+            {conversacion.archivada ? <ArchiveRestore /> : <Archive />} {conversacion.archivada ? "Sacar del archivo" : "Archivar"}
+          </DropdownMenuItem>
+        )}
+        {conversacion.tipo === "grupo" && !conversacion.automatico && (
           <DropdownMenuItem variant="destructive" onSelect={() => setSaliendo(true)}>
             <LogOut /> Salir del grupo
           </DropdownMenuItem>
@@ -1079,7 +1295,7 @@ function VistaConversacion({
           </span>
         )}
       </Encabezado>
-      {conversacion.tipo === "sugerencia" && (conversacion.pendiente_id || conversacion.mia) && (
+      {conversacion.tipo === "sugerencia" && (
         <div className="flex items-center gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
           {conversacion.pendiente_id ? (
             <>
@@ -1094,6 +1310,13 @@ function VistaConversacion({
               ) : (
                 <strong>#{conversacion.pendiente_numero}</strong>
               )}
+            </>
+          ) : !conversacion.mia ? (
+            <>
+              <Lightbulb className="size-3.5 shrink-0" /> Contesta aquí o conviértela en trabajo.
+              <Button size="xs" variant="outline" className="ml-auto" onClick={() => setVolviendoPendiente(true)}>
+                <ListPlus /> Volverla pendiente
+              </Button>
             </>
           ) : (
             <>
@@ -1124,7 +1347,27 @@ function VistaConversacion({
                 </Button>
               </li>
             )}
-            {mensajes.length === 0 && <li className="py-10 text-center text-sm text-muted-foreground">Todavía no hay mensajes. Escribe el primero.</li>}
+            {mensajes.length === 0 && conversacion.automatico !== "ia" && (
+              <li className="py-10 text-center text-sm text-muted-foreground">Todavía no hay mensajes. Escribe el primero.</li>
+            )}
+            {mensajes.length === 0 && conversacion.automatico === "ia" && (
+              <li className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
+                <p className="max-w-sm">Busca, resume y analiza lo del tablero, y hace cambios cuando se lo pides. En los otros chats, etiquétala con @IA.</p>
+                {PREGUNTAS_A_LA_IA.map((pregunta) => (
+                  <Button
+                    key={pregunta}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setTexto(pregunta)
+                      campo.current?.focus()
+                    }}
+                  >
+                    {pregunta}
+                  </Button>
+                ))}
+              </li>
+            )}
             {mensajes.map((mensaje, indice) => {
               const anterior = mensajes[indice - 1]
               const otroDia = !anterior || nombreDelDia(anterior.creado_en) !== nombreDelDia(mensaje.creado_en)
@@ -1155,12 +1398,14 @@ function VistaConversacion({
                       seguido={seguido}
                       perfil={mensaje.perfil_id ? perfilesPorId.get(mensaje.perfil_id) : undefined}
                       referencias={referencias}
+                      yo={yo}
                       credenciales={credenciales}
                       onVerImagen={(archivoId) => setAgrandada(Math.max(0, imagenes.findIndex((imagen) => imagen.id === archivoId)))}
                       onResponder={() => {
                         setRespondiendo(mensaje)
                         campo.current?.focus()
                       }}
+                      onReaccionar={(emoji) => void reaccionar(mensaje, emoji)}
                       onBorrar={() => setBorrando(mensaje)}
                       onIrA={(otroId) => document.getElementById(`mensaje-${otroId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
                     />
@@ -1168,6 +1413,14 @@ function VistaConversacion({
                 </li>
               )
             })}
+            {datos.ia && (
+              <li className="mt-1.5 flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                <AvatarIA />
+                <span className="flex items-center gap-2 rounded-2xl rounded-bl-md bg-muted px-3 py-2">
+                  <LoaderCircle className="size-3.5 animate-spin" /> {datos.ia.paso ? `${datos.ia.paso}…` : "Pensando…"}
+                </span>
+              </li>
+            )}
             {vistoTexto && (
               <li className="flex justify-end pr-1 text-[11px] text-muted-foreground">
                 <CheckCheck className="mr-1 size-3.5 text-primary" /> {vistoTexto}
@@ -1227,25 +1480,29 @@ function VistaConversacion({
               event.target.value = ""
             }}
           />
-          <Textarea
-            ref={campo}
+          <CampoConEtiquetas
+            campo={campo}
             value={texto}
-            onChange={(event) => setTexto(event.target.value)}
+            onTexto={setTexto}
+            onEnviar={() => void enviar()}
+            personas={mencionables}
+            pendientes={referencias.porNumero}
+            conIA={conIA && conversacion.automatico !== "ia"}
             onPaste={(event) => {
               // Una captura o archivos copiados: a la vista previa. El texto se pega como siempre.
               if (event.clipboardData.files.length === 0) return
               event.preventDefault()
               adjuntar(event.clipboardData.files)
             }}
-            onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                void enviar()
-              }
-            }}
             maxLength={MAX_MENSAJE}
             rows={1}
-            placeholder={conversacion.mia && conversacion.anonima ? "Escribe (sale como «Anónimo»)…" : "Escribe un mensaje…"}
+            placeholder={
+              conversacion.automatico === "ia"
+                ? "Pregúntale o pídele algo a la IA… (# enlaza un pendiente)"
+                : conversacion.mia && conversacion.anonima
+                  ? "Escribe (sale como «Anónimo»)…"
+                  : "Escribe un mensaje… (@ menciona, # enlaza un pendiente)"
+            }
             aria-label="Mensaje"
             autoFocus
             className="max-h-40 min-h-10 resize-none"
@@ -1268,6 +1525,9 @@ function VistaConversacion({
           onEnviar={(comentario) => void enviarConAdjuntos(comentario)}
           avance={avanceDeEnvio}
           textoInicial={texto}
+          personas={mencionables}
+          pendientes={referencias.porNumero}
+          conIA={conIA && conversacion.automatico !== "ia"}
           arriba={respondiendo ? `respondiendo a ${respondiendo.mio ? "ti" : respondiendo.autor}` : `para ${nombre}`}
         />
       )}
@@ -1344,7 +1604,9 @@ function Burbuja({
   seguido,
   perfil,
   referencias,
+  yo,
   onResponder,
+  onReaccionar,
   onBorrar,
   onIrA,
   credenciales,
@@ -1356,20 +1618,24 @@ function Burbuja({
   seguido: boolean
   perfil: Perfil | undefined
   referencias: Referencias
+  yo: string
   credenciales: string
   onVerImagen: (archivoId: string) => void
   onResponder: () => void
+  onReaccionar: (emoji: string | null) => void
   onBorrar: () => void
   onIrA: (id: string) => void
 }) {
   const { mio } = mensaje
   const accion =
-    "rounded-sm p-1 text-muted-foreground opacity-0 outline-none group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:opacity-100"
+    "rounded-sm p-1 text-muted-foreground opacity-0 outline-none group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
   return (
     <div id={`mensaje-${mensaje.id}`} className={cn("group flex items-end gap-2", mio ? "flex-row-reverse" : "flex-row", !seguido && "mt-1.5")}>
       {conAvatar &&
         (seguido ? (
           <span className="w-8 shrink-0" />
+        ) : mensaje.ia ? (
+          <AvatarIA />
         ) : mensaje.anonimo ? (
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground" title="Anónimo">
             <EyeOff className="size-4" />
@@ -1413,18 +1679,33 @@ function Burbuja({
           )}
           {mensaje.archivos?.length > 0 && <AdjuntosDeMensaje credenciales={credenciales} archivos={mensaje.archivos} mio={mio} onVerImagen={onVerImagen} />}
           {mensaje.texto && (
-            <TextoConFormato texto={mensaje.texto} mio={mio} hoja={(texto) => formatear(texto, mio, referencias)} className={cn(mensaje.archivos?.length > 0 && "px-1.5")} />
+            <TextoConFormato texto={mensaje.texto} mio={mio} hoja={(texto) => formatear(texto, mio, referencias, yo)} className={cn(mensaje.archivos?.length > 0 && "px-1.5")} />
+          )}
+          {mensaje.ia && mensaje.ia.acciones.length > 0 && (
+            <ul className="m-0 flex list-none flex-col gap-0.5 border-t p-0 pt-1.5 text-xs text-muted-foreground" aria-label={`Lo que hizo a nombre de ${mensaje.ia.pedida_por}`}>
+              {[...new Set(mensaje.ia.acciones)].map((accionDeIA) => {
+                const veces = mensaje.ia!.acciones.filter((otra) => otra === accionDeIA).length
+                return (
+                  <li key={accionDeIA} className="flex items-center gap-1">
+                    <Check className="size-3 shrink-0 text-emerald-600" /> {accionDeIA}
+                    {veces > 1 && ` (${veces})`}
+                  </li>
+                )
+              })}
+            </ul>
           )}
           <span className={cn("self-end text-[10px] leading-none", mensaje.archivos?.length > 0 && "px-1.5", mio ? "text-primary-foreground/70" : "text-muted-foreground")}>
             {hora.format(new Date(mensaje.creado_en))}
           </span>
         </div>
+        <Reacciones mensaje={mensaje} onReaccionar={onReaccionar} />
       </div>
       <div className="flex shrink-0 items-center self-center">
+        <BotonReaccionar mensaje={mensaje} className={accion} onReaccionar={onReaccionar} />
         <button type="button" onClick={onResponder} className={accion} aria-label="Responder">
           <Reply className="size-3.5" />
         </button>
-        {mio && (
+        {(mio || mensaje.ia?.pedida_por_id === yo) && (
           <button type="button" onClick={onBorrar} className={accion} aria-label="Borrar el mensaje">
             <Trash2 className="size-3.5" />
           </button>
@@ -1528,7 +1809,7 @@ function VolverPendiente({
           <DialogHeader>
             <DialogTitle>Volver pendiente la sugerencia</DialogTitle>
             <DialogDescription>
-              Se crea en el área de la sugerencia, con lo que se habló en su descripción
+              Se crea en el proyecto o el área de la sugerencia, con lo que se habló en su descripción
               {conversacion.anonima ? " (sin el nombre de quien la dejó)" : ""}. La sugerencia queda cerrada.
             </DialogDescription>
           </DialogHeader>

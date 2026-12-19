@@ -32,10 +32,11 @@ import {
   pedirTipo,
   PROVEEDORES_IA,
   TIPOS_CONVENCIONALES,
+  conversar, instruccionesCharla,
 } from './ia.mjs';
 import { armarResumen, crearCorreo } from './correo.mjs';
 import { crearSubidas, SUBIDA_PATH } from './adjuntos.mjs';
-import { atenderMensaje, descripcionATexto } from './mcp.mjs';
+import { HERRAMIENTAS, INSTRUCCIONES, atenderMensaje, descripcionATexto } from './mcp.mjs';
 import { crearOAuth } from './oauth.mjs';
 
 // Alcanza para el orden completo del tablero (hasta 5000 pendientes de ~60 bytes cada uno).
@@ -291,6 +292,8 @@ const APROBACION_PATH = new RegExp(`^/api/pendientes/${UUID}/aprobacion$`);
 const REBOTE_PATH = new RegExp(`^/api/pendientes/${UUID}/rebote$`);
 const REVISION_PATH = new RegExp(`^/api/pendientes/${UUID}/revision$`);
 const REVISADO_PATH = new RegExp(`^/api/pendientes/${UUID}/revisado$`);
+// Las partes de un pendiente, una detrás de otra (cada una espera a la anterior).
+const EN_ORDEN_PATH = new RegExp(`^/api/pendientes/${UUID}/en-orden$`);
 const ETIQUETA_PATH = new RegExp(`^/api/pendientes/etiquetas/${UUID}$`);
 // La memoria del equipo: un documento de notas que escriben personas e IAs (quién sabe más de qué, cómo se trabaja…).
 const MEMORIA_PATH = '/api/pendientes/memoria';
@@ -328,6 +331,7 @@ const MENSAJES_PATH = new RegExp(`^/api/pendientes/buzon/${UUID}/mensajes$`);
 const LEIDA_PATH = new RegExp(`^/api/pendientes/buzon/${UUID}/leida$`);
 const PENDIENTE_DE_SUGERENCIA_PATH = new RegExp(`^/api/pendientes/buzon/${UUID}/pendiente$`);
 const MENSAJE_PATH = new RegExp(`^/api/pendientes/buzon/mensajes/${UUID}$`);
+const REACCION_PATH = new RegExp(`^/api/pendientes/buzon/mensajes/${UUID}/reaccion$`);
 const ARCHIVOS_DEL_BUZON_PATH = new RegExp(`^/api/pendientes/buzon/${UUID}/archivos$`);
 const ARCHIVO_DEL_BUZON_PATH = new RegExp(`^/api/pendientes/buzon/archivos/${UUID}$`);
 const PARTES_DEL_BUZON_PATH = new RegExp(`^/api/pendientes/buzon/archivos/${UUID}/partes$`);
@@ -346,19 +350,28 @@ const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
   TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH, BUZON_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
-  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, RECOMENDACION_PATH, ACCION_RECOMENDADA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, ETIQUETA_PATH,
+  ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, RECOMENDACION_PATH, ACCION_RECOMENDADA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, EN_ORDEN_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
   PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, TIPOS_DE_AREA_PATH, TIPO_DE_AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH,
-  CONVERSACION_PATH, MENSAJES_PATH, LEIDA_PATH, PENDIENTE_DE_SUGERENCIA_PATH, MENSAJE_PATH, ARCHIVOS_DEL_BUZON_PATH, ARCHIVO_DEL_BUZON_PATH,
+  CONVERSACION_PATH, MENSAJES_PATH, LEIDA_PATH, PENDIENTE_DE_SUGERENCIA_PATH, MENSAJE_PATH, REACCION_PATH, ARCHIVOS_DEL_BUZON_PATH, ARCHIVO_DEL_BUZON_PATH,
   PARTES_DEL_BUZON_PATH, ENLACE_DEL_BUZON_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 // Las que llegaron después (ya con sha256): aparte, porque la migración de arriba recorre TABLAS_CON_BLOB.
 const TABLAS_CON_BLOB_NUEVAS = ['mensaje_archivos'];
 const SHA256 = /^[0-9a-f]{64}$/;
+// A cuántos pendientes puede esperar uno, y cuántas partes de un trabajo se le cuentan a la IA.
+const MAX_ESPERAS = 20;
+const MAX_PARTES_PARA_IA = 40;
+// La organización de un pendiente, si no la ve todo el equipo.
+const organizacionCerrada = (tabla) => `(SELECT o.id FROM proyectos pr JOIN organizaciones o ON o.id = pr.organizacion_id
+      WHERE pr.id = ${tabla}.proyecto_id AND (o.compartida = 0 OR o.solo_involucrados = 1))`;
 const COLUMNAS_PENDIENTE = `id, numero, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, resumen, num_imagenes, creado_en, actualizado_en, hecho_en,
-  checklist_id, fecha, incumplido_en, urgente_en, urgente_por, urgente_avisado_en, recordar_en, recordado_en, padre_id,
+  checklist_id, fecha, incumplido_en, urgente_en, urgente_por, urgente_avisado_en, recordar_en, recordado_en, fecha_limite, padre_id, orden_parte,
+  (SELECT json_group_array(json_object('id', w.id,
+      'numero', CASE WHEN ${organizacionCerrada('w')} IS NULL OR ${organizacionCerrada('w')} = ${organizacionCerrada('pendientes')} THEN w.numero END, 'hecha', json(CASE WHEN w.estado = 'hecho' THEN 'true' ELSE 'false' END)) ORDER BY w.numero)
+    FROM esperas e JOIN pendientes w ON w.id = e.espera_a_id WHERE e.pendiente_id = pendientes.id) AS espera_a,
   (SELECT pa.numero FROM pendientes pa WHERE pa.id = pendientes.padre_id) AS padre_numero,
   (SELECT COUNT(*) FROM pendientes h WHERE h.padre_id = pendientes.id) AS partes_total,
   (SELECT COUNT(*) FROM pendientes h WHERE h.padre_id = pendientes.id AND h.estado = 'hecho') AS partes_hechas,
@@ -387,6 +400,23 @@ const MAX_MENSAJE = 4000;
 const MAX_TITULO_CONVERSACION = 120;
 const MAX_MIEMBROS_CONVERSACION = 50;
 const MENSAJES_POR_VEZ = 100;
+// La IA en el buzón: cuántos mensajes lee de la conversación, cuántas imágenes mira y qué herramientas del MCP no le sirven ahí
+// (son para una terminal o un entorno de código).
+const MENSAJES_PARA_CHARLA = 30;
+const MAX_MENSAJE_DE_IA = 8000;
+// «@IA» suelto (no «correo@ia.com»).
+const ETIQUETA_IA = /(?<![\p{L}\p{N}_.@/-])@IA(?![\p{L}\p{N}_]|\.\p{L})/iu;
+const MAX_IMAGENES_CHARLA = 6;
+const SIN_USO_EN_CHARLA = ['preparar_subida', 'adjuntar_base64'];
+const ERRORES_DE_CHARLA = {
+  ia_no_configurada: 'La IA del tablero todavía no está configurada.',
+  ia_sin_clave: 'La IA del tablero todavía no tiene su clave.',
+  ia_clave_invalida: 'La clave de la IA del tablero ya no sirve: hay que cambiarla en su configuración.',
+  ia_sin_saldo: 'La cuenta de la IA del tablero se quedó sin saldo.',
+  ia_limite: 'La IA llegó a su límite de uso. Prueba en un rato.',
+  ia_modelo_invalido: 'El modelo de IA elegido no está disponible: hay que cambiarlo en su configuración.',
+  ia_tardo: 'Tardé demasiado y no alcancé a contestar. Prueba otra vez, o con algo más concreto.',
+};
 const MAX_ADJUNTOS_MENSAJE = 30;
 const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en
   FROM checklists`;
@@ -1052,6 +1082,45 @@ const MIGRACIONES = [
       CREATE INDEX mensaje_archivos_sha256 ON mensaje_archivos (sha256);
     `);
   },
+  // Un pendiente puede esperar a otros (en espera hasta que estén todos hechos; avisa, no impide empezarlo) y tener una
+  // fecha límite (un día, AAAA-MM-DD).
+  (db) => {
+    db.exec(`
+      CREATE TABLE esperas (
+        pendiente_id TEXT NOT NULL REFERENCES pendientes(id) ON DELETE CASCADE,
+        espera_a_id TEXT NOT NULL REFERENCES pendientes(id) ON DELETE CASCADE,
+        PRIMARY KEY (pendiente_id, espera_a_id),
+        CHECK (pendiente_id <> espera_a_id)
+      );
+      CREATE INDEX esperas_a ON esperas (espera_a_id);
+      ALTER TABLE pendientes ADD COLUMN fecha_limite TEXT;
+    `);
+  },
+  // El lugar de una parte entre las de su padre (null: todavía no se acomodó; va al final).
+  (db) => {
+    db.exec('ALTER TABLE pendientes ADD COLUMN orden_parte INTEGER');
+  },
+  // Reacciones a los mensajes del buzón: una por persona en cada mensaje.
+  (db) => {
+    db.exec(`
+      CREATE TABLE mensaje_reacciones (
+        mensaje_id TEXT NOT NULL REFERENCES mensajes(id) ON DELETE CASCADE,
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        emoji TEXT NOT NULL,
+        creado_en TEXT NOT NULL,
+        PRIMARY KEY (mensaje_id, perfil_id)
+      );
+    `);
+  },
+  // Sugerencias para toda una organización o sobre un proyecto (les llega a las personas de su organización).
+  (db) => {
+    db.exec(`
+      ALTER TABLE conversaciones ADD COLUMN organizacion_id TEXT REFERENCES organizaciones(id) ON DELETE SET NULL;
+      ALTER TABLE conversaciones ADD COLUMN proyecto_id TEXT REFERENCES proyectos(id) ON DELETE SET NULL;
+    `);
+  },
+  // Los mensajes de la IA en el buzón guardan quién la llamó y qué hizo en el tablero.
+  (db) => db.exec('ALTER TABLE mensajes ADD COLUMN ia TEXT'),
 ];
 
 function json(res, status, body) {
@@ -1369,6 +1438,32 @@ function colorValido(color) {
   return color;
 }
 
+// Un día (AAAA-MM-DD) que existe, o null.
+function diaValido(valor) {
+  if (valor === null) return null;
+  if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) throw httpError(422, 'fecha_limite_invalida');
+  const fecha = new Date(`${valor}T00:00:00Z`);
+  if (Number.isNaN(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== valor) throw httpError(422, 'fecha_limite_invalida');
+  return valor;
+}
+
+function idsDePendientes(valor, maximo) {
+  if (!Array.isArray(valor) || valor.length > maximo || valor.some((id) => typeof id !== 'string' || !id || id.length > 64)) {
+    throw httpError(422, 'espera_invalida');
+  }
+  return [...new Set(valor)];
+}
+
+// Un solo emoji; null quita la reacción.
+export const parseReaccion = ({ emoji }) => {
+  if (emoji !== null && !(typeof emoji === 'string' && /^\p{RGI_Emoji}$/v.test(emoji))) throw httpError(422, 'emoji_invalido');
+  return { emoji };
+};
+
+// Las partes en el orden en que se hacen; vacío les quita el orden.
+// esperas (true si no viene): cada parte espera a la anterior. En false solo se acomodan, sin tocar a quién espera cada una.
+export const parseEnOrden = (input) => ({ partes: idsDePendientes(input.partes, 200), esperas: input.esperas !== false });
+
 export function parsePendiente(input, { partial = false } = {}) {
   const changes = {};
   if (!partial || 'texto' in input) changes.texto = nombreValido(input.texto, MAX_TEXTO, 'texto_invalido');
@@ -1408,6 +1503,10 @@ export function parsePendiente(input, { partial = false } = {}) {
   }
   // Cuándo recordárselo (una vez); null lo quita.
   if ('recordar_en' in input) changes.recordar_en = instanteValido(input.recordar_en);
+  // Para qué día tiene que estar; null la quita.
+  if ('fecha_limite' in input) changes.fecha_limite = diaValido(input.fecha_limite);
+  // Los pendientes que tienen que estar hechos antes (la lista completa; vacía, no espera a nadie).
+  if ('espera_a' in input) changes.espera_a = idsDePendientes(input.espera_a, MAX_ESPERAS);
   if ('descripcion' in input) {
     if (input.descripcion !== null) {
       if (typeof input.descripcion !== 'string' || input.descripcion.length > MAX_DESCRIPCION) throw httpError(422, 'descripcion_invalida');
@@ -1780,8 +1879,8 @@ const idsDePerfiles = (valor, error) => {
 };
 
 // Una conversación nueva: de a dos (`con`: la otra persona), un grupo (con nombre y sus miembros) o una sugerencia (asunto,
-// texto, si es anónima y para quién: un área, algunas personas o las dos cosas). Las dos primeras pueden llevar ya el
-// primer mensaje.
+// texto, si es anónima y para quién: una organización, un proyecto, un área, algunas personas o varias de esas cosas). Las
+// dos primeras pueden llevar ya el primer mensaje.
 export function parseConversacion(input) {
   const { tipo } = input;
   if (!['directa', 'grupo', 'sugerencia'].includes(tipo)) throw httpError(422, 'tipo_invalido');
@@ -1797,9 +1896,11 @@ export function parseConversacion(input) {
     datos.texto = textoDeMensaje(input.texto);
     if ('anonima' in input && typeof input.anonima !== 'boolean') throw httpError(422, 'anonima_invalida');
     datos.anonima = input.anonima === true;
+    datos.organizacion_id = 'organizacion_id' in input ? idOpcional(input, 'organizacion_id', 'organizacion_invalida') : null;
+    datos.proyecto_id = 'proyecto_id' in input ? idOpcional(input, 'proyecto_id', 'proyecto_invalido') : null;
     datos.area_id = 'area_id' in input ? idOpcional(input, 'area_id', 'area_invalida') : null;
     datos.personas = 'personas' in input ? idsDePerfiles(input.personas, 'personas_invalidas') : [];
-    if (!datos.area_id && datos.personas.length === 0) throw httpError(422, 'sin_destinatarios');
+    if (!datos.organizacion_id && !datos.proyecto_id && !datos.area_id && datos.personas.length === 0) throw httpError(422, 'sin_destinatarios');
   } else if ('texto' in input && input.texto !== null && input.texto !== '') {
     datos.texto = textoDeMensaje(input.texto);
   }
@@ -2067,8 +2168,12 @@ const organizacionFila = (row) => (row
 const actividadFila = (row) => (row ? { ...row, datos: row.datos ? JSON.parse(row.datos) : null } : null);
 const pendienteFila = (row) => (row
   ? { ...row, etiquetas: JSON.parse(row.etiquetas).sort(), aprobaciones: JSON.parse(row.aprobaciones), revisiones: JSON.parse(row.revisiones),
-    revisores: JSON.parse(row.revisores), casillas: JSON.parse(row.casillas) }
+    revisores: JSON.parse(row.revisores), casillas: JSON.parse(row.casillas), espera_a: JSON.parse(row.espera_a) }
   : null);
+// espera_a: a quiénes espera ({ id, numero, hecha }); el número solo va si lo puede saber cualquiera que vea este pendiente.
+// Espera a otro que todavía no está hecho. Se calcula siempre de los estados: si a uno ya hecho lo rebotan, quien lo
+// esperaba vuelve a estar en espera.
+const enEspera = (item) => item.estado !== 'hecho' && item.espera_a.some((e) => !e.hecha);
 // dias: los de la semana que le toca, 1 (lunes) a 7 (domingo).
 const checklistFila = (row) => (row
   ? { ...row, casillas: JSON.parse(row.casillas), revisores: JSON.parse(row.revisores), dias: [...row.dias].map(Number), activo: Boolean(row.activo) }
@@ -2299,9 +2404,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   }
 
   // "@Diego" (sin importar mayúsculas) menciona a Diego; "@Diegoxx" no menciona a nadie.
-  const mencionadosEn = (texto) => db.prepare('SELECT id, nombre FROM perfiles').all()
-    .filter((p) => new RegExp(`@${p.nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(texto))
-    .map((p) => p.id);
+  const menciona = (texto, nombre) => new RegExp(`@${nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(texto);
+  const mencionadosEn = (texto) => db.prepare('SELECT id, nombre FROM perfiles').all().filter((p) => menciona(texto, p.nombre)).map((p) => p.id);
   // Quienes están en la conversación de un pendiente: escribieron en su chat, los mencionaron en él (@) o la IA les avisó
   // de un mensaje (y no se deshizo). Les llegan los mensajes siguientes aunque no los vuelvan a etiquetar.
   const participantesDe = (pendienteId) => {
@@ -2390,6 +2494,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       registrar(quien, despues, 'urgente', { urgente: Boolean(despues.urgente_en) }, despues.urgente_en ? [despues.perfil_id] : []);
     }
     if ('recordar_en' in antes && (despues.recordar_en ?? null) !== (antes.recordar_en ?? null)) registrar(quien, despues, 'recordar', { en: despues.recordar_en });
+    if ('fecha_limite' in antes && (despues.fecha_limite ?? null) !== (antes.fecha_limite ?? null)) {
+      registrar(quien, despues, 'fecha_limite', { de: antes.fecha_limite ?? null, a: despues.fecha_limite ?? null }, [despues.perfil_id]);
+    }
     const agregadas = despues.etiquetas.filter((id) => !antes.etiquetas.includes(id));
     const quitadas = antes.etiquetas.filter((id) => !despues.etiquetas.includes(id));
     if (agregadas.length || quitadas.length) {
@@ -2468,6 +2575,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     if (!padre) throw httpError(422, 'padre_invalido');
     if (padre.padre_id) throw httpError(422, 'padre_es_parte');
     if (id && db.prepare('SELECT 1 FROM pendientes WHERE padre_id = ? LIMIT 1').get(id)) throw httpError(422, 'tiene_partes');
+    if (id && db.prepare('SELECT 1 FROM esperas WHERE (pendiente_id = :id AND espera_a_id = :padreId) OR (pendiente_id = :padreId AND espera_a_id = :id)')
+      .get({ id, padreId })) throw httpError(422, 'espera_a_su_padre');
   }
 
   // Lo que pasa con el padre cuando una parte se mueve: la primera que empieza lo pasa a Haciendo y, cuando terminan
@@ -2490,6 +2599,92 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   function anotarParte(quien, padreId, parte, quitada) {
     const padre = padreId && pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(padreId));
     if (padre) registrar(quien, padre, 'parte', { numero: parte.numero, texto: parte.texto, ...(quitada && { quitada: true }) });
+  }
+
+  // A quiénes espera uno: la lista completa. Tienen que verse (los que ya estaban y no se ven se quedan como estaban), no
+  // ser él mismo, ni su padre ni sus partes (el padre ya termina después de ellas), ni cerrar un círculo.
+  function ponerEsperas(yo, id, ids) {
+    const antes = db.prepare('SELECT espera_a_id AS id FROM esperas WHERE pendiente_id = ?').all(id).map((row) => row.id);
+    const escondidas = antes.filter((otro) => !pendiente(yo, otro));
+    const despues = [...new Set([...ids, ...escondidas])];
+    const item = db.prepare('SELECT padre_id FROM pendientes WHERE id = ?').get(id);
+    for (const otro of ids) {
+      if (antes.includes(otro)) continue;
+      const esperado = pendiente(yo, otro);
+      if (!esperado || otro === id) throw httpError(422, 'espera_invalida');
+      if (otro === item.padre_id || esperado.padre_id === id) throw httpError(422, 'espera_a_su_padre');
+    }
+    db.prepare('DELETE FROM esperas WHERE pendiente_id = ?').run(id);
+    const insertar = db.prepare('INSERT INTO esperas (pendiente_id, espera_a_id) VALUES (?, ?)');
+    for (const otro of despues) insertar.run(id, otro);
+    verificarSinCirculo(id);
+    return { agregadas: despues.filter((otro) => !antes.includes(otro)), quitadas: antes.filter((otro) => !despues.includes(otro)) };
+  }
+  function verificarSinCirculo(id) {
+    const circulo = db.prepare(`WITH RECURSIVE cadena(id) AS (
+        SELECT espera_a_id FROM esperas WHERE pendiente_id = :id
+        UNION SELECT e.espera_a_id FROM esperas e JOIN cadena c ON e.pendiente_id = c.id)
+      SELECT 1 FROM cadena WHERE id = :id LIMIT 1`).get({ id });
+    if (circulo) throw httpError(422, 'espera_circular');
+  }
+  // Nombres para el historial: de lo que es de una organización que no ve todo el equipo, solo si el pendiente es de la misma.
+  const seCuentaEn = (otroId, id) => [null, privadoDe(id)].includes(privadoDe(otroId));
+  function anotarEsperas(quien, item, { agregadas, quitadas }) {
+    if (!agregadas.length && !quitadas.length) return;
+    const numeros = (ids) => ids.filter((otro) => seCuentaEn(otro, item.id))
+      .map((otro) => db.prepare('SELECT numero FROM pendientes WHERE id = ?').get(otro)?.numero).filter(Boolean);
+    registrar(quien, item, 'espera', { agregadas: numeros(agregadas), quitadas: numeros(quitadas) });
+  }
+
+  // Quiénes están en espera de alguno de estos, para avisarles si al terminar (o borrarse) ya no esperan a nadie.
+  function enEsperaDe(ids) {
+    const esperan = db.prepare('SELECT pendiente_id AS id FROM esperas WHERE espera_a_id = ?');
+    return new Set(ids.flatMap((id) => esperan.all(id).map((row) => row.id)));
+  }
+  // A los que ya no esperan a nadie les toca: se le avisa a su responsable. `terminado`: lo último que esperaban, que solo
+  // se nombra en el historial de quien lo puede saber.
+  function avisarQueLesToca(quien, candidatos, terminado) {
+    for (const id of candidatos) {
+      const item = pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id));
+      if (!item || item.estado === 'hecho' || enEspera(item)) continue;
+      const datos = terminado && seCuentaEn(terminado.id, id) ? { numero: terminado.numero, texto: terminado.texto } : {};
+      registrar(quien, item, 'ya_te_toca', datos, [item.perfil_id]);
+    }
+  }
+
+  // Lo que la IA tiene que saber de las partes de un pendiente: de qué funcionalidad es parte y las otras, o las suyas, con
+  // su estado, responsable, fecha límite y a quién esperan. Solo lo que puede ver cualquiera que vea este pendiente (lo que
+  // la IA escribe queda en su chat).
+  function partesParaIA(item) {
+    const nombresDeEstado = { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' };
+    const espera = (p) => p.espera_a.filter((e) => !e.hecha).map((e) => (e.numero ? `#${e.numero}` : 'otro pendiente')).join(', ');
+    const datosDe = (p) => [
+      nombresDeEstado[p.estado],
+      nombreDePerfil(p.perfil_id) ?? 'sin responsable',
+      p.fecha_limite && `para el ${p.fecha_limite}`,
+      enEspera(p) && `en espera de ${espera(p)}`,
+    ].filter(Boolean).join('; ');
+    const partesDe = (padreId) => db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE padre_id = ? ORDER BY orden_parte IS NULL, orden_parte, numero`).all(padreId)
+      .map(pendienteFila).filter((p) => p.id !== item.id && seCuentaEn(p.id, item.id))
+      .slice(0, MAX_PARTES_PARA_IA).map((p) => `- #${p.numero} «${p.texto}» (${datosDe(p)})`);
+    const suyo = [
+      ...(item.fecha_limite ? [`Fecha límite: ${item.fecha_limite}`] : []),
+      ...(enEspera(item) ? [`En espera de: ${espera(item)}`] : []),
+    ];
+    if (item.padre_id && seCuentaEn(item.padre_id, item.id)) {
+      const padre = db.prepare('SELECT numero, texto, estado FROM pendientes WHERE id = ?').get(item.padre_id);
+      const otras = partesDe(item.padre_id);
+      return [...suyo, `Es una parte de #${padre.numero} «${padre.texto}» (${nombresDeEstado[padre.estado]}).`,
+        ...(otras.length ? ['Las otras partes de ese trabajo:', ...otras] : [])];
+    }
+    const partes = item.partes_total > 0 ? partesDe(item.id) : [];
+    return [...suyo, ...(partes.length ? [`Ya está dividido en partes (${item.partes_hechas} de ${item.partes_total} hechas):`, ...partes] : [])];
+  }
+  const conTitulo = (lineas) => (lineas.length ? ['', 'Su lugar en el trabajo:', ...lineas] : []);
+  // Lo que sale de un pendiente dividido, o de una de sus partes, es otra parte del mismo trabajo (si quien lo crea lo ve).
+  function padreParaDerivado(yo, original) {
+    const padreId = original.padre_id ?? (original.partes_total > 0 ? original.id : null);
+    return padreId && pendiente(yo, padreId) ? { padre_id: padreId } : {};
   }
 
   const area = (id) => areaFila(db.prepare(`${SELECT_AREA} WHERE id = ?`).get(id));
@@ -2589,9 +2784,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   const tituloDeAnuncio = (texto) => (texto.split('\n').map((linea) => linea.replace(/^[\s#>*\-]+/, '').trim()).find(Boolean) ?? texto).slice(0, 120);
 
   // Buzón. De una sugerencia anónima, quién la dejó no se muestra a nadie más que a esa persona.
-  const SELECT_CONVERSACION = `SELECT id, tipo, titulo, creado_por, anonima, area_id, estado, pendiente_id, creado_en, ultimo_en,
+  const SELECT_CONVERSACION = `SELECT id, tipo, titulo, clave, creado_por, anonima, area_id, organizacion_id, proyecto_id, estado, pendiente_id, creado_en, ultimo_en,
     (SELECT numero FROM pendientes p WHERE p.id = conversaciones.pendiente_id) AS pendiente_numero FROM conversaciones`;
-  const SELECT_MENSAJE = `SELECT m.id, m.conversacion_id, m.tipo, m.perfil_id, m.autor, m.via, m.texto, m.respuesta_a, m.creado_en,
+  const SELECT_MENSAJE = `SELECT m.id, m.conversacion_id, m.tipo, m.perfil_id, m.autor, m.via, m.texto, m.respuesta_a, m.ia, m.creado_en,
     r.perfil_id AS respuesta_perfil_id, r.autor AS respuesta_autor, r.texto AS respuesta_texto
     FROM mensajes m LEFT JOIN mensajes r ON r.id = m.respuesta_a`;
   const ocultoDe = (conversacion) => (conversacion.anonima ? conversacion.creado_por : null);
@@ -2609,6 +2804,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     const oculto = ocultoDe(conversacion);
     const anonimo = (perfilId) => Boolean(oculto) && perfilId === oculto;
     const verPerfil = (perfilId) => (anonimo(perfilId) && perfilId !== yo ? null : perfilId);
+    const iaDeMensaje = (ia) => ({ ...ia, pedida_por_id: verPerfil(ia.pedida_por_id), pedida_por: anonimo(ia.pedida_por_id) ? 'Anónimo' : ia.pedida_por });
     return {
       id: row.id,
       conversacion_id: row.conversacion_id,
@@ -2617,9 +2813,15 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       autor: anonimo(row.perfil_id) ? 'Anónimo' : row.autor,
       via: anonimo(row.perfil_id) ? null : row.via,
       anonimo: anonimo(row.perfil_id),
+      // Solo en los de la IA: quién la llamó y qué hizo.
+      ia: row.ia ? iaDeMensaje(JSON.parse(row.ia)) : null,
       mio: Boolean(yo) && row.perfil_id === yo,
       texto: row.texto,
       archivos: db.prepare('SELECT id, nombre, tipo, tamano FROM mensaje_archivos WHERE mensaje_id = ? ORDER BY orden, rowid').all(row.id).map(fila),
+      reacciones: db.prepare(`SELECT r.emoji, r.perfil_id, p.nombre FROM mensaje_reacciones r JOIN perfiles p ON p.id = r.perfil_id
+        WHERE r.mensaje_id = ? ORDER BY r.creado_en, r.rowid`).all(row.id).map(({ emoji, perfil_id: perfilId, nombre }) => ({
+        emoji, perfil_id: verPerfil(perfilId), autor: anonimo(perfilId) ? 'Anónimo' : nombre, mia: Boolean(yo) && perfilId === yo,
+      })),
       creado_en: row.creado_en,
       respuesta: row.respuesta_a
         ? row.respuesta_autor === null
@@ -2633,31 +2835,64 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         : null,
     };
   }
+  // Los grupos que lleva el tablero, dentro de cada organización: el general y el de cada área. Sus miembros y su nombre no
+  // se tocan a mano. Su clave dice de quién es: organizacion:<id> u organizacion:<id>:area:<id>; el chat de cada quien con la
+  // IA es ia:<perfil>.
+  function grupoAutomatico({ tipo, clave }) {
+    if (tipo !== 'grupo' || !clave) return { automatico: null, organizacion: null, color: null };
+    if (clave.startsWith('ia:')) return { automatico: 'ia', organizacion: null, color: null };
+    const [, organizacionId, , areaId] = clave.split(':');
+    const organizacion = fila(db.prepare('SELECT id, nombre, color FROM organizaciones WHERE id = ?').get(organizacionId));
+    const color = areaId ? db.prepare('SELECT color FROM areas WHERE id = ?').get(areaId)?.color : organizacion?.color;
+    return { automatico: areaId ? 'area' : 'general', organizacion, color: color ?? null };
+  }
+  // Las personas de una organización. Una privada solo la ve su dueño: los demás involucrados no entran. Una que todavía no
+  // tiene a nadie es de todos.
+  function personasDeOrganizacion(o) {
+    const todos = destinatariosDe([]);
+    const miembros = JSON.parse(o.miembros);
+    if (!o.compartida) return todos.filter((id) => id === o.duenio_id);
+    return miembros.length === 0 && !o.solo_involucrados ? todos : todos.filter((id) => miembros.includes(id));
+  }
+  // Para quién es una sugerencia: «Mayugo», «Mayugo › Vendeizi», «Desarrollo» o, si es solo para algunas personas, cuántas.
+  function paraQuien(row) {
+    if (row.tipo !== 'sugerencia') return null;
+    const nombre = (tabla, id) => (id ? db.prepare(`SELECT nombre FROM ${tabla} WHERE id = ?`).get(id)?.nombre : null);
+    const destinos = [nombre('organizaciones', row.organizacion_id), etiquetaDeProyecto(row.proyecto_id), nombre('areas', row.area_id)].filter(Boolean);
+    const personas = idsDeMiembros(row.id).filter((id) => id !== row.creado_por).length;
+    return destinos.join(', ') || `${personas} ${personas === 1 ? 'persona' : 'personas'}`;
+  }
   // Una conversación como la ve `yo`, que es su miembro: con quiénes es, el último mensaje y cuántos no leyó.
   function conversacionFila(row, yo) {
     if (!row) return null;
     const mia = membresia(yo, row.id);
     if (!mia) return null;
     const oculto = ocultoDe(row);
+    // De una anónima, quien la recibe no ve la lista: por descarte se sabría quién la dejó.
     const miembros = db.prepare('SELECT perfil_id, leido_en FROM conversacion_miembros WHERE conversacion_id = ? ORDER BY rowid').all(row.id)
-      .map(fila).filter((miembro) => miembro.perfil_id !== oculto || miembro.perfil_id === yo);
+      .map(fila).filter((miembro) => !row.anonima || row.creado_por === yo || miembro.perfil_id === yo);
     const ultimo = db.prepare(`${SELECT_MENSAJE} WHERE m.conversacion_id = ? ORDER BY m.creado_en DESC, m.rowid DESC LIMIT 1`).get(row.id);
-    const { total } = db.prepare(`SELECT COUNT(*) AS total FROM mensajes WHERE conversacion_id = ? AND tipo = 'mensaje'
-      AND (perfil_id IS NULL OR perfil_id != ?) AND creado_en > ?`).get(row.id, yo, mia.leido_en ?? '');
+    const sinLeer = db.prepare(`SELECT texto FROM mensajes WHERE conversacion_id = ? AND tipo = 'mensaje'
+      AND (perfil_id IS NULL OR perfil_id != ?) AND creado_en > ?`).all(row.id, yo, mia.leido_en ?? '');
+    const miNombre = sinLeer.length ? db.prepare('SELECT nombre FROM perfiles WHERE id = ?').get(yo).nombre : null;
     return {
       id: row.id,
       tipo: row.tipo,
       titulo: row.titulo,
+      ...grupoAutomatico(row),
       anonima: Boolean(row.anonima),
       creado_por: oculto && oculto !== yo ? null : row.creado_por,
       mia: row.creado_por === yo,
       area_id: row.area_id,
+      para: paraQuien(row),
       estado: row.estado,
       pendiente_id: row.pendiente_id,
       pendiente_numero: row.pendiente_numero,
       miembros,
       ultimo: ultimo ? { ...mensajeFila(ultimo, row, yo), texto: (ultimo.texto || resumenDeAdjuntos(ultimo.id)).slice(0, 200), respuesta: null } : null,
-      sin_leer: total,
+      sin_leer: sinLeer.length,
+      // En cuántos de esos lo mencionan (@Nombre): avisan aunque la tenga silenciada.
+      menciones: sinLeer.filter(({ texto }) => menciona(texto, miNombre)).length,
       silenciada: Boolean(mia.silenciada),
       archivada: Boolean(mia.archivada),
       creado_en: row.creado_en,
@@ -2667,11 +2902,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   const conversacion = (yo, id) => conversacionFila(db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(id), yo);
   // Quién firma en una conversación: «Anónimo» si es quien dejó la sugerencia anónima.
   const firmaEn = (row, quien) => (ocultoDe(row) && ocultoDe(row) === quien.perfil_id ? { autor: 'Anónimo', via: null } : { autor: quien.nombre, via: quien.via?.nombre ?? null });
-  function escribirMensaje(row, quien, { texto, respuesta_a: respuestaA = null, tipo = 'mensaje' }, ahora = new Date().toISOString()) {
+  function escribirMensaje(row, quien, { texto, respuesta_a: respuestaA = null, tipo = 'mensaje', ia = null }, ahora = new Date().toISOString()) {
     const id = randomUUID();
     const { autor, via } = firmaEn(row, quien);
-    db.prepare(`INSERT INTO mensajes (id, conversacion_id, tipo, perfil_id, autor, via, texto, respuesta_a, creado_en)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, row.id, tipo, quien.perfil_id, autor, via, texto, respuestaA, ahora);
+    db.prepare(`INSERT INTO mensajes (id, conversacion_id, tipo, perfil_id, autor, via, texto, respuesta_a, ia, creado_en)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, row.id, tipo, quien.perfil_id, autor, via, texto, respuestaA, ia && JSON.stringify(ia), ahora);
     db.prepare('UPDATE conversaciones SET ultimo_en = ? WHERE id = ?').run(ahora, row.id);
     // Un mensaje nuevo saca la conversación del archivo de todos; quien escribe ya leyó hasta ahí.
     db.prepare('UPDATE conversacion_miembros SET archivada = 0 WHERE conversacion_id = ?').run(row.id);
@@ -3347,11 +3582,75 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       });
     },
 
-    // Las conversaciones de `yo`, la más reciente primero (las archivadas también: la lista las separa).
+    // Pone al día los grupos del tablero: uno por organización compartida («Mayugo > General»), con sus involucrados, y uno por cada área dentro
+    // de ella («Mayugo > Desarrollo»), con quienes están en las dos; desde dos personas. Quien entra ve lo anterior, ya
+    // leído; a quien sale le desaparece. Si la organización o el área se borra, su grupo queda como uno común (sin mensajes,
+    // se va). También el chat de cada persona con la IA, que se va con ella. Devuelve si cambió algo.
+    sincronizarGrupos() {
+      const ahora = new Date().toISOString();
+      const areas = db.prepare('SELECT id, nombre FROM areas').all().map((a) => ({ ...a, personas: destinatariosDe([a.id]) }));
+      const grupos = db.prepare(SELECT_ORGANIZACION).all().flatMap((o) => {
+        const personas = personasDeOrganizacion(o);
+        return [
+          { clave: `organizacion:${o.id}`, titulo: `${o.nombre} > General`, area_id: null, personas },
+          ...areas.map((a) => ({
+            clave: `organizacion:${o.id}:area:${a.id}`, titulo: `${o.nombre} > ${a.nombre}`, area_id: a.id, personas: a.personas.filter((id) => personas.includes(id)),
+          })),
+        ];
+      });
+      for (const id of destinatariosDe([])) grupos.push({ clave: `ia:${id}`, titulo: 'IA', area_id: null, personas: [id], minimo: 1 });
+      return transaction(db, () => {
+        let cambio = false;
+        for (const { clave, titulo, area_id: areaId, personas, minimo = 2 } of grupos) {
+          let grupo = db.prepare('SELECT id, titulo FROM conversaciones WHERE clave = ?').get(clave);
+          if (!grupo) {
+            if (personas.length < minimo) continue;
+            grupo = { id: randomUUID(), titulo };
+            db.prepare("INSERT INTO conversaciones (id, tipo, titulo, clave, area_id, creado_en, ultimo_en) VALUES (?, 'grupo', ?, ?, ?, ?, ?)")
+              .run(grupo.id, titulo, clave, areaId, ahora, ahora);
+            cambio = true;
+          }
+          if (grupo.titulo !== titulo) {
+            db.prepare('UPDATE conversaciones SET titulo = ? WHERE id = ?').run(titulo, grupo.id);
+            cambio = true;
+          }
+          const miembros = idsDeMiembros(grupo.id);
+          for (const perfilId of personas.filter((id) => !miembros.includes(id))) {
+            db.prepare('INSERT INTO conversacion_miembros (conversacion_id, perfil_id, leido_en) VALUES (?, ?, ?)').run(grupo.id, perfilId, ahora);
+            cambio = true;
+          }
+          for (const perfilId of miembros.filter((id) => !personas.includes(id))) {
+            db.prepare('DELETE FROM conversacion_miembros WHERE conversacion_id = ? AND perfil_id = ?').run(grupo.id, perfilId);
+            cambio = true;
+          }
+        }
+        const claves = new Set(grupos.map((grupo) => grupo.clave));
+        for (const { id, clave } of db.prepare("SELECT id, clave FROM conversaciones WHERE tipo = 'grupo' AND clave IS NOT NULL").all()) {
+          if (claves.has(clave)) continue;
+          if (clave.startsWith('ia:')) {
+            const adjuntos = db.prepare('SELECT id, sha256 FROM mensaje_archivos WHERE conversacion_id = ?').all(id);
+            db.prepare('DELETE FROM conversaciones WHERE id = ?').run(id);
+            setImmediate(() => soltarArchivos(adjuntos).catch((error) => console.error(error)));
+            cambio = true;
+            continue;
+          }
+          const usado = db.prepare(`SELECT 1 FROM mensajes WHERE conversacion_id = ? UNION ALL SELECT 1 FROM mensaje_archivos WHERE conversacion_id = ? LIMIT 1`).get(id, id);
+          db.prepare(usado ? 'UPDATE conversaciones SET clave = NULL WHERE id = ?' : 'DELETE FROM conversaciones WHERE id = ?').run(id);
+          cambio = true;
+        }
+        return cambio;
+      });
+    },
+
+    // Las conversaciones de `yo`, la más reciente primero (las archivadas también: la lista las separa) y, al final, los
+    // grupos del tablero donde todavía nadie escribió. El chat con la IA, solo si está configurada o ya se usó.
     listarConversaciones(yo) {
       if (!yo) return [];
+      const { proveedor, claves } = this.ajustesIA();
       return db.prepare(`${SELECT_CONVERSACION} WHERE id IN (SELECT conversacion_id FROM conversacion_miembros WHERE perfil_id = ?)
-        ORDER BY ultimo_en DESC`).all(yo).map((row) => conversacionFila(row, yo));
+        ORDER BY tipo = 'grupo' AND clave IS NOT NULL AND NOT EXISTS (SELECT 1 FROM mensajes m WHERE m.conversacion_id = conversaciones.id),
+          ultimo_en DESC, titulo`).all(yo).map((row) => conversacionFila(row, yo))
+        .filter((c) => c.automatico !== 'ia' || c.ultimo || (proveedor && claves[proveedor]));
     },
 
     // Una conversación con sus mensajes: los últimos MENSAJES_POR_VEZ, o los anteriores a `antes` (para ir subiendo).
@@ -3394,14 +3693,21 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       } else {
         if (datos.area_id) verificarArea(datos.area_id);
         verificarPersonas(datos.personas, 'personas_invalidas');
+        verificarOrganizacion(yo, datos.organizacion_id);
+        verificarProyecto(yo, datos.proyecto_id);
         const delArea = datos.area_id ? destinatariosDe([datos.area_id]) : [];
-        otros = [...new Set([...delArea, ...datos.personas])].filter((id) => id !== yo);
+        const deLaOrganizacion = (id) => (id ? personasDeOrganizacion(db.prepare(`${SELECT_ORGANIZACION} WHERE id = ?`).get(id)) : []);
+        // Un proyecto suelto, sin organización, es de todos.
+        const proyectoElegido = datos.proyecto_id ? proyecto(yo, datos.proyecto_id) : null;
+        const delProyecto = !proyectoElegido ? [] : proyectoElegido.organizacion_id ? deLaOrganizacion(proyectoElegido.organizacion_id) : destinatariosDe([]);
+        otros = [...new Set([...deLaOrganizacion(datos.organizacion_id), ...delProyecto, ...delArea, ...datos.personas])].filter((id) => id !== yo);
         if (otros.length === 0) throw httpError(422, 'sin_destinatarios');
       }
       const id = randomUUID();
       return transaction(db, () => {
-        db.prepare(`INSERT INTO conversaciones (id, tipo, titulo, creado_por, anonima, area_id, estado, creado_en, ultimo_en)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, datos.tipo, datos.titulo, yo, datos.anonima ? 1 : 0, datos.area_id ?? null,
+        db.prepare(`INSERT INTO conversaciones (id, tipo, titulo, creado_por, anonima, area_id, organizacion_id, proyecto_id, estado, creado_en, ultimo_en)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, datos.tipo, datos.titulo, yo, datos.anonima ? 1 : 0, datos.area_id ?? null,
+          datos.organizacion_id ?? null, datos.proyecto_id ?? null,
           datos.tipo === 'sugerencia' ? 'abierta' : null, ahora, ahora);
         const entrar = db.prepare('INSERT INTO conversacion_miembros (conversacion_id, perfil_id, leido_en) VALUES (?, ?, ?)');
         entrar.run(id, yo, ahora);
@@ -3439,13 +3745,138 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     // Cada uno borra solo sus mensajes (no los avisos del tablero). Devuelve de qué conversación era.
     async borrarMensaje(quien, id) {
       const yo = conPerfil(quien);
-      const mensaje = db.prepare('SELECT conversacion_id, perfil_id, tipo FROM mensajes WHERE id = ?').get(id);
+      const mensaje = db.prepare('SELECT conversacion_id, perfil_id, tipo, ia FROM mensajes WHERE id = ?').get(id);
       if (!mensaje || !membresia(yo, mensaje.conversacion_id)) return null;
-      if (mensaje.tipo !== 'mensaje' || mensaje.perfil_id !== yo) throw httpError(403, 'solo_el_autor');
+      // El de la IA lo borra quien la llamó.
+      const autor = mensaje.ia ? JSON.parse(mensaje.ia).pedida_por_id : mensaje.perfil_id;
+      if (mensaje.tipo !== 'mensaje' || autor !== yo) throw httpError(403, 'solo_el_autor');
       const adjuntos = db.prepare('SELECT id, sha256 FROM mensaje_archivos WHERE mensaje_id = ?').all(id);
       db.prepare('DELETE FROM mensajes WHERE id = ?').run(id);
       await soltarArchivos(adjuntos);
       return mensaje.conversacion_id;
+    },
+
+    // Si un mensaje es para la IA: se escribió en el chat a solas con ella, la etiqueta (@IA) o responde a uno suyo.
+    esParaLaIA(id) {
+      const m = db.prepare(`SELECT m.texto, m.perfil_id, m.tipo, c.clave, r.ia AS respuesta_ia FROM mensajes m JOIN conversaciones c ON c.id = m.conversacion_id
+        LEFT JOIN mensajes r ON r.id = m.respuesta_a WHERE m.id = ?`).get(id);
+      if (!m || m.tipo !== 'mensaje' || !m.perfil_id) return false;
+      return Boolean(m.clave?.startsWith('ia:') || m.respuesta_ia || ETIQUETA_IA.test(m.texto));
+    },
+
+    // Lo que no puede salir en una conversación con otras personas: lo que `yo` ve y alguna de ellas no (organizaciones,
+    // proyectos, sus pendientes y su historial) y sus otras conversaciones. A solas, nada.
+    privadoEnConversacion(yo, conversacionId) {
+      const otros = idsDeMiembros(conversacionId).filter((id) => id !== yo);
+      if (otros.length === 0) return new Set();
+      const ids = (filas) => filas.map((row) => row.id);
+      const ocultos = new Set(ids(db.prepare('SELECT conversacion_id AS id FROM conversacion_miembros WHERE perfil_id = ? AND conversacion_id != ?').all(yo, conversacionId)));
+      for (const otro of otros) {
+        for (const id of ids(db.prepare(`SELECT id FROM organizaciones WHERE id NOT IN (${ORGANIZACIONES_VISIBLES})`).all(otro))) ocultos.add(id);
+        for (const id of ids(db.prepare(`SELECT id FROM proyectos WHERE id NOT IN (${PROYECTOS_VISIBLES})`).all(otro))) ocultos.add(id);
+        for (const id of ids(db.prepare(`SELECT id FROM pendientes WHERE NOT ${PENDIENTE_VISIBLE}`).all(otro))) ocultos.add(id);
+      }
+      // El historial de lo privado que ya se borró.
+      for (const id of ids(db.prepare('SELECT id FROM actividad WHERE privado_de IS NOT NULL').all())) ocultos.add(id);
+      return ocultos;
+    },
+
+    // La IA contesta en el buzón a `mensajeId`, con las herramientas del MCP (`herramientas`, que hace `usar`). Lee los últimos
+    // mensajes de la conversación con sus imágenes. Si quien la llama dejó la sugerencia y es anónima, contesta sin herramientas:
+    // usarlas mostraría quién es. Devuelve lo que contestó.
+    async contestarConIA(quien, mensajeId, bases, { herramientas, usar, guia }) {
+      const yo = quien.perfil_id;
+      const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
+      if (!proveedor) throw httpError(422, 'ia_no_configurada');
+      if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
+      const pedido = db.prepare(`${SELECT_MENSAJE} WHERE m.id = ?`).get(mensajeId);
+      const row = pedido && db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(pedido.conversacion_id);
+      const vista = conversacionFila(row, yo);
+      if (!vista) return null;
+      const anonimo = ocultoDe(row) === yo;
+      const nombre = anonimo ? 'quien dejó la sugerencia' : quien.nombre;
+      const filas = db.prepare(`${SELECT_MENSAJE} WHERE m.conversacion_id = ? AND (m.creado_en < ? OR m.id = ?) ORDER BY m.creado_en DESC, m.rowid DESC LIMIT ?`)
+        .all(row.id, pedido.creado_en, mensajeId, MENSAJES_PARA_CHARLA).reverse();
+      const citado = pedido.respuesta_a && !filas.some((m) => m.id === pedido.respuesta_a) ? db.prepare(`${SELECT_MENSAJE} WHERE m.id = ?`).get(pedido.respuesta_a) : null;
+      // `null`: como lo ve cualquiera (quien dejó una anónima sale como Anónimo).
+      const mensajes = [...(citado ? [citado] : []), ...filas].map((m) => mensajeFila(m, row, null));
+      const fecha = (iso) => new Date(iso).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' });
+      const imagenes = [];
+      // Primero las del mensaje que la llama y el que cita; después, las más nuevas.
+      const conFotos = [...mensajes].reverse().sort((a, b) => Number([mensajeId, pedido.respuesta_a].includes(b.id)) - Number([mensajeId, pedido.respuesta_a].includes(a.id)));
+      for (const m of conFotos) {
+        for (const archivo of m.archivos) {
+          if (imagenes.length >= MAX_IMAGENES_CHARLA || !IMAGENES_PARA_IA.includes(archivo.tipo) || archivo.tamano > MAX_IMAGEN_OBSERVACIONES_BYTES) continue;
+          const contenido = await leerContenido(db.prepare('SELECT sha256 FROM mensaje_archivos WHERE id = ?').get(archivo.id).sha256);
+          if (contenido) imagenes.push({ tipo: archivo.tipo, datos: contenido.toString('base64'), nombre: `«${archivo.nombre}» de ${m.autor}` });
+        }
+      }
+      const linea = (m) => {
+        if (m.tipo === 'aviso') return `${fecha(m.creado_en)} · (${m.autor} ${m.texto})`;
+        const archivos = m.archivos.map((a) => `${a.nombre} (${a.tipo}): buzon/archivos/${a.id}`);
+        return `${fecha(m.creado_en)} · ${m.ia ? 'IA (tú)' : m.autor}${m.respuesta && !m.respuesta.borrado ? ` [responde a ${m.respuesta.autor}: «${m.respuesta.extracto}»]` : ''}: ${m.texto || '(sin texto)'}`
+          + (archivos.length ? ` [adjuntos: ${archivos.join('; ')}]` : '');
+      };
+      const sola = vista.automatico === 'ia';
+      const texto = [
+        sola ? `Tu chat a solas con ${nombre}.`
+          : `Conversación del buzón: «${nombreDeConversacion(vista, yo)}» (id ${row.id}).${row.anonima ? ' Es una sugerencia anónima: no intentes averiguar quién la dejó.' : ` Están: ${nombresDe(idsDeMiembros(row.id))}.`}`,
+        ...(vista.para ? [`Es para: ${vista.para}. Estado: ${vista.estado}.`] : []),
+        '',
+        'Últimos mensajes, en orden:',
+        ...mensajes.slice(0, -1).map(linea),
+        '',
+        `Contesta a este mensaje de ${nombre}:`,
+        linea(mensajes.at(-1)),
+        ...(imagenes.length ? ['', `Imágenes: ${imagenes.map((im, i) => `Imagen ${i + 1} es ${im.nombre}`).join('; ')}.`] : []),
+      ].join('\n');
+      return conversar({
+        proveedor,
+        modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
+        clave: claves[proveedor],
+        base: bases[proveedor],
+        sistema: instruccionesCharla({
+          guia,
+          quien: nombre,
+          sola,
+          conHerramientas: !anonimo,
+          memoria: this.memoriaParaIA(),
+          extra: instrucciones,
+          hoy: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        }),
+        texto,
+        imagenes: imagenes.map(({ tipo, datos }) => ({ tipo, datos })),
+        herramientas: anonimo ? [] : herramientas,
+        usar,
+      });
+    },
+
+    // Deja en la conversación lo que contestó la IA, si quien la llamó sigue ahí y su mensaje no se borró.
+    escribirComoIA(quien, mensajeId, { texto, acciones }) {
+      const pedido = db.prepare('SELECT conversacion_id FROM mensajes WHERE id = ?').get(mensajeId);
+      const row = pedido && db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(pedido.conversacion_id);
+      if (!row || !membresia(quien.perfil_id, row.id)) return false;
+      transaction(db, () => escribirMensaje(row, { perfil_id: null, nombre: 'IA' }, {
+        texto: texto.slice(0, MAX_MENSAJE_DE_IA),
+        // A solas no hace falta citar.
+        respuesta_a: row.clave?.startsWith('ia:') ? null : mensajeId,
+        ia: { pedida_por: quien.nombre, pedida_por_id: quien.perfil_id, acciones },
+      }));
+      return true;
+    },
+
+    // La reacción de cada quien a un mensaje: otra reemplaza la que tenía y null la quita. No cuenta como mensaje sin leer.
+    reaccionar(quien, id, { emoji }) {
+      const yo = conPerfil(quien);
+      const mensaje = db.prepare(`${SELECT_MENSAJE} WHERE m.id = ?`).get(id);
+      if (!mensaje || !membresia(yo, mensaje.conversacion_id)) return null;
+      if (mensaje.tipo !== 'mensaje') throw httpError(422, 'no_se_reacciona');
+      if (emoji === null) db.prepare('DELETE FROM mensaje_reacciones WHERE mensaje_id = ? AND perfil_id = ?').run(id, yo);
+      else {
+        db.prepare(`INSERT INTO mensaje_reacciones (mensaje_id, perfil_id, emoji, creado_en) VALUES (?, ?, ?, ?)
+          ON CONFLICT (mensaje_id, perfil_id) DO UPDATE SET emoji = excluded.emoji`).run(id, yo, emoji, new Date().toISOString());
+      }
+      return mensajeFila(mensaje, db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(mensaje.conversacion_id), yo);
     },
 
     // Un adjunto del buzón se sube antes de enviar el mensaje (queda como borrador de quien lo sube). Lo grande llega por
@@ -3540,6 +3971,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       if (!row || !membresia(yo, id)) return null;
       const deGrupo = ['titulo', 'agregar', 'salir'].some((campo) => campo in cambios);
       if (deGrupo && row.tipo !== 'grupo') throw httpError(422, 'solo_en_grupos');
+      if (deGrupo && row.clave) throw httpError(422, 'grupo_automatico');
       if ('estado' in cambios && row.tipo !== 'sugerencia') throw httpError(422, 'solo_en_sugerencias');
       const agregar = (cambios.agregar ?? []).filter((perfilId) => !membresia(perfilId, id));
       verificarPersonas(agregar, 'miembros_invalidos');
@@ -3579,7 +4011,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     // Una sugerencia se vuelve pendiente (lo hace quien la recibió, no quien la dejó): en su descripción va lo que se habló,
     // sin el nombre de quien la dejó si fue anónima. La sugerencia queda cerrada y con un aviso que enlaza al pendiente.
-    pendienteDeSugerencia(quien, id, { texto, perfil_id: perfilId = null, proyecto_id: proyectoId = null }) {
+    pendienteDeSugerencia(quien, id, { texto, perfil_id: perfilId = null, proyecto_id: proyectoId }) {
       const yo = conPerfil(quien);
       const row = db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(id);
       if (!row || !membresia(yo, id)) return null;
@@ -3597,7 +4029,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const creado = this.crearPendiente(quien, {
         texto: (texto ?? row.titulo).slice(0, MAX_TEXTO),
         perfil_id: perfilId,
-        proyecto_id: proyectoId,
+        // Si no se dice, el proyecto sobre el que era la sugerencia.
+        proyecto_id: proyectoId === undefined && row.proyecto_id && proyecto(yo, row.proyecto_id) ? row.proyecto_id : proyectoId ?? null,
         ...(row.area_id && { area_id: row.area_id }),
         descripcion: JSON.stringify(descripcion),
       });
@@ -4008,6 +4441,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         '',
         'Descripción:',
         descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        ...conTitulo(partesParaIA(pendienteVisto)),
         ...(pendienteVisto.casillas.length
           ? ['', 'Casillas:', ...pendienteVisto.casillas.map((c) => `- [${c.hecho_en ? 'x' : ' '}] ${c.texto}`)]
           : []),
@@ -4107,7 +4541,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const item = pendiente(yo, id);
       if (!item) return null;
       const yaRecomendado = () => Boolean(db.prepare('SELECT 1 FROM comentarios WHERE pendiente_id = ? AND recomendacion IS NOT NULL LIMIT 1').get(id));
-      if (automatica && (item.estado === 'hecho' || yaRecomendado())) return null;
+      // Una parte no se mira sola: quien la creó ya decidió cómo dividir el trabajo, y serían tantas consultas como partes.
+      if (automatica && (item.estado === 'hecho' || item.padre_id || yaRecomendado())) return null;
       const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
       if (!proveedor) throw httpError(422, 'ia_no_configurada');
       if (!claves[proveedor]) throw httpError(422, 'ia_sin_clave');
@@ -4155,6 +4590,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         '',
         'Descripción:',
         descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        ...conTitulo(partesParaIA(item)),
         '',
         'Casillas:',
         ...(item.casillas.length ? item.casillas.map((c) => `- [${c.hecho_en ? 'x' : ' '}] ${c.texto}`) : ['(ninguna)']),
@@ -4288,6 +4724,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
             perfil_id: perfilId,
             revisores: original.revisores,
             descripcion: JSON.stringify(descripcion),
+            ...padreParaDerivado(yo, original),
           });
         } else {
           const libres = MAX_CASILLAS - original.casillas.length;
@@ -4389,6 +4826,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         etiquetas: original.etiquetas,
         revisores: original.revisores,
         descripcion: JSON.stringify(descripcion),
+        ...padreParaDerivado(quien.perfil_id, original),
       });
       const ahora = new Date().toISOString();
       transaction(db, () => {
@@ -4468,6 +4906,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         '',
         'Descripción:',
         descripcion ? descripcion.slice(0, MAX_DESCRIPCION_OBSERVACIONES) : '(sin descripción)',
+        ...conTitulo(partesParaIA(pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id)))),
         '',
         `Chat, en orden${comentarios.length === MAX_MENSAJES_OBSERVACIONES ? ` (los últimos ${MAX_MENSAJES_OBSERVACIONES})` : ''}:`,
         ...comentarios.map((c) => {
@@ -4544,15 +4983,17 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
         // checklist_id, fecha y casillas solo los pone un checklist diario (no llegan de parsePendiente).
         db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
-            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en, padre_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en, padre_id, fecha_limite)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
             estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null,
-            changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null, changes.padre_id ?? null);
+            changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null, changes.padre_id ?? null,
+            changes.fecha_limite ?? null);
         (changes.casillas ?? []).forEach((texto, orden) => db.prepare('INSERT INTO casillas (id, pendiente_id, texto, orden) VALUES (?, ?, ?, ?)')
           .run(randomUUID(), id, texto, orden));
         if (changes.etiquetas) ponerEtiquetas(id, changes.etiquetas);
         if (changes.revisores) ponerRevisores(id, changes.revisores);
+        if (changes.espera_a) ponerEsperas(yo, id, changes.espera_a);
         const creado = pendiente(yo, id);
         registrar(quien, creado, 'creado', {
           estado: creado.estado,
@@ -4579,7 +5020,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
 
     async actualizarPendiente(quien, id, changes) {
       const yo = quien.perfil_id;
-      const filaAntes = db.prepare(`SELECT numero, texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion, urgente_en, recordar_en, padre_id
+      const filaAntes = db.prepare(`SELECT numero, texto, estado, tipo, perfil_id, proyecto_id, area_id, creado_por, descripcion, urgente_en, recordar_en, padre_id, fecha_limite
         FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo);
       if (!filaAntes) return null;
       const { etiquetas: etiquetasAntes, revisores: revisoresAntes } = pendiente(yo, id);
@@ -4594,12 +5035,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       // Al pasar a otra área, un tipo que ella no tiene se cae.
       else if (areaDespues !== antes.area_id && !tipoDeArea(areaDespues, antes.tipo)) changes = { ...changes, tipo: null };
       const now = new Date().toISOString();
-      const { etiquetas, revisores, urgente, ...columnas } = changes;
+      const { etiquetas, revisores, urgente, espera_a: esperas, ...columnas } = changes;
       if ('estado' in changes && changes.estado !== antes.estado) columnas.hecho_en = changes.estado === 'hecho' ? now : null;
       // Marcarlo urgente empieza a contar la hora desde ahora; quitarlo lo calla.
       if (urgente !== undefined && urgente !== Boolean(antes.urgente_en)) {
         Object.assign(columnas, { urgente_en: urgente ? now : null, urgente_por: urgente ? yo : null, urgente_avisado_en: null });
       }
+      // Su lugar era entre las partes del otro padre.
+      if ('padre_id' in changes && changes.padre_id !== antes.padre_id) columnas.orden_parte = null;
       // Un recordatorio nuevo vuelve a sonar.
       if ('recordar_en' in changes && changes.recordar_en !== antes.recordar_en) columnas.recordado_en = null;
       if ('descripcion' in changes) {
@@ -4610,14 +5053,17 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const actualizado = transaction(db, () => {
         // Al dárselo a alguien (otra persona que la de antes) va al final de la cola de su columna.
         if (changes.perfil_id && changes.perfil_id !== antes.perfil_id) columnas.posicion = alFinal();
-        // Las columnas salen de parsePendiente, resumirDescripcion, hecho_en y posicion: solo campos conocidos.
+        // Las columnas salen de parsePendiente, resumirDescripcion, hecho_en, posicion y orden_parte: solo campos conocidos.
         const campos = Object.keys(columnas);
         db.prepare(`UPDATE pendientes SET ${[...campos.map((campo) => `${campo} = ?`), 'actualizado_en = ?'].join(', ')} WHERE id = ?`)
           .run(...campos.map((campo) => columnas[campo]), now, id);
         if (etiquetas) ponerEtiquetas(id, etiquetas);
         if (revisores) ponerRevisores(id, revisores);
+        const cambioDeEsperas = esperas && ponerEsperas(yo, id, esperas);
         const despues = pendiente(yo, id);
         anotarCambios(quien, antes, despues, changes);
+        if (cambioDeEsperas) anotarEsperas(quien, despues, cambioDeEsperas);
+        if (despues.estado === 'hecho' && antes.estado !== 'hecho') avisarQueLesToca(quien, enEsperaDe([id]), despues);
         if (despues.padre_id !== antes.padre_id) {
           anotarParte(quien, antes.padre_id, despues, true);
           anotarParte(quien, despues.padre_id, despues, false);
@@ -4635,6 +5081,35 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return actualizado;
     },
 
+    // Acomoda las partes de un pendiente y, con esperas, las pone una detrás de otra: cada una espera a la anterior (y a lo
+    // que esperaba fuera de esas partes). Sin partes, ninguna espera a otra. Devuelve todas las partes que se ven.
+    ponerEnOrden(quien, id, { partes, esperas }) {
+      const yo = quien.perfil_id;
+      const padre = pendiente(yo, id);
+      if (!padre) return null;
+      const visibles = db.prepare(`SELECT id FROM pendientes WHERE padre_id = ? AND ${PENDIENTE_VISIBLE}`).all(id, yo).map((row) => row.id);
+      if (partes.some((parte) => !visibles.includes(parte))) throw httpError(422, 'espera_invalida');
+      const lista = partes.length ? partes : visibles;
+      return transaction(db, () => {
+        const acomodar = db.prepare('UPDATE pendientes SET orden_parte = ? WHERE id = ?');
+        partes.forEach((parte, i) => acomodar.run(i + 1, parte));
+        if (!esperas) return visibles.map((parte) => pendiente(yo, parte));
+        const deAntes = new Map(visibles.map((parte) => [parte, pendiente(yo, parte).espera_a.map((e) => e.id)]));
+        const borrar = db.prepare('DELETE FROM esperas WHERE pendiente_id = ? AND espera_a_id = ?');
+        for (const parte of lista) for (const otra of lista) borrar.run(parte, otra);
+        const insertar = db.prepare('INSERT INTO esperas (pendiente_id, espera_a_id) VALUES (?, ?)');
+        partes.slice(1).forEach((parte, i) => insertar.run(parte, partes[i]));
+        partes.forEach(verificarSinCirculo);
+        for (const parte of lista) {
+          const item = pendiente(yo, parte);
+          const ahora = item.espera_a.map((e) => e.id);
+          const antes = deAntes.get(parte);
+          anotarEsperas(quien, item, { agregadas: ahora.filter((otro) => !antes.includes(otro)), quitadas: antes.filter((otro) => !ahora.includes(otro)) });
+        }
+        return visibles.map((parte) => pendiente(yo, parte));
+      });
+    },
+
     async borrarPendiente(quien, id) {
       const actual = pendiente(quien.perfil_id, id);
       if (!actual) return false;
@@ -4645,8 +5120,10 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         // Su historial queda con la privacidad que tenía al borrarse (ON DELETE SET NULL suelta el pendiente_id).
         db.prepare('UPDATE actividad SET privado_de = ? WHERE pendiente_id = ?').run(privadoDe(id), id);
         registrar(quien, actual, 'borrado', null, [actual.creado_por]);
+        const esperaban = actual.estado === 'hecho' ? [] : enEsperaDe([id]);
         // ON DELETE CASCADE quita sus filas de imagenes, archivos y comentarios; lo guardado en disco se borra aparte.
         db.prepare('DELETE FROM pendientes WHERE id = ?').run(id);
+        avisarQueLesToca(quien, esperaban, null);
       });
       await soltar(contenidos);
       await Promise.all(aMedias.map((row) => borrarSiEsta(parcialDeArchivo(row.id))));
@@ -4805,6 +5282,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         orden.forEach(({ id, estado }, i) => update.run(i, estado, now, estado, estado, now, estado, id, yo));
         db.exec(`WITH r AS (SELECT id, ROW_NUMBER() OVER (ORDER BY posicion) - 1 AS n FROM pendientes)
           UPDATE pendientes SET posicion = (SELECT n FROM r WHERE r.id = pendientes.id)`);
+        const terminados = [];
         // Arrastrar a otra columna también es un cambio de estado.
         for (const [id, estado] of new Map(orden.map((item) => [item.id, item.estado]))) {
           const previo = antes.get(id);
@@ -4812,7 +5290,15 @@ function createRepo(db, dataDir, graciaImagenesMs) {
             registrar(quien, previo, 'estado', { de: previo.estado, a: estado }, [previo.creado_por]);
             if (estado === 'hecho') pedirRevisionAlTerminar(quien, id);
             seguirPadre(quien, previo.padre_id, { termino: estado === 'hecho' });
+            if (estado === 'hecho') terminados.push(id);
           }
+        }
+        // De a uno, y a cada quien una sola vez aunque esperara a varios de los que se movieron.
+        const avisados = new Set();
+        for (const id of terminados) {
+          const esperaban = [...enEsperaDe([id])].filter((otro) => !avisados.has(otro));
+          avisarQueLesToca(quien, esperaban, db.prepare('SELECT id, numero, texto FROM pendientes WHERE id = ?').get(id));
+          esperaban.forEach((otro) => avisados.add(otro));
         }
       });
       return this.listarPendientes(yo);
@@ -5530,6 +6016,7 @@ export function createApp(options = {}) {
   const authPassword = options.authPassword ?? process.env.AUTH_PASSWORD ?? '';
   const db = openDb(dataDir);
   const repo = createRepo(db, dataDir, options.graciaImagenesMs ?? GRACIA_IMAGENES_MS);
+  repo.sincronizarGrupos();
   // Las pruebas sirven las imágenes "de otra página" desde la propia máquina; en producción nunca se piden ahí.
   const imagenesDeRedesInternas = options.imagenesDeRedesInternas ?? process.env.IMAGENES_DE_REDES_INTERNAS === '1';
   // Las pruebas apuntan cada proveedor de IA a un servidor falso (IA_URL_GEMINI, IA_URL_OPENAI, IA_URL_OPENROUTER).
@@ -5833,7 +6320,7 @@ export function createApp(options = {}) {
     // Pedir una revisión o aprobar cambia el pendiente y deja (o quita) un mensaje en su chat.
     const conMensaje = deRuta(REVISION_PATH) ?? deRuta(APROBACION_PATH);
     if (conMensaje) return [{ tipo: 'pendientes', pendiente_id: conMensaje }, { tipo: 'comentarios', pendiente_id: conMensaje }];
-    const pendienteId = deRuta(ITEM_PATH) ?? deRuta(TRASPASO_PATH) ?? deRuta(REBOTE_PATH) ?? deRuta(REVISADO_PATH);
+    const pendienteId = deRuta(ITEM_PATH) ?? deRuta(TRASPASO_PATH) ?? deRuta(REBOTE_PATH) ?? deRuta(REVISADO_PATH) ?? deRuta(EN_ORDEN_PATH);
     if (pendienteId) return { tipo: 'pendientes', pendiente_id: pendienteId };
     if (deRuta(COMENTARIOS_PATH)) return { tipo: 'comentarios', pendiente_id: deRuta(COMENTARIOS_PATH) };
     // Decidir sobre una observación cambia el pendiente (cuántas tiene abiertas); crear el pendiente de una, además, agrega uno.
@@ -5949,7 +6436,8 @@ export function createApp(options = {}) {
   // es ninguna de ellas), deja historial y valida igual que si lo hiciera desde el tablero.
   // Un Buffer va tal cual (archivos e imágenes); otra cosa, como JSON. Con `respuesta` devuelve la respuesta sin leerla (para
   // mirar el tipo y el tamaño de un archivo antes de traerlo).
-  const apiComo = (usuario) => async (method, ruta, body, { headers = {}, respuesta: sinLeer = false } = {}) => {
+  // `cliente` 'ia': lo hace la IA del buzón (lo que ella escribe no la vuelve a llamar).
+  const apiComo = (usuario, cliente = 'mcp') => async (method, ruta, body, { headers = {}, respuesta: sinLeer = false } = {}) => {
     const binario = Buffer.isBuffer(body);
     const respuesta = await fetch(`http://127.0.0.1:${server.address().port}${API_PATH}${ruta}`, {
       method,
@@ -5957,7 +6445,7 @@ export function createApp(options = {}) {
         'X-Interno': secretoInterno,
         'X-Interno-Perfil': usuario.perfil_id ?? '',
         ...(usuario.como && { 'X-Interno-Como': usuario.como }),
-        'X-Cliente': 'mcp',
+        'X-Cliente': cliente,
         ...(body && { 'Content-Type': binario ? 'application/octet-stream' : 'application/json' }),
         ...headers,
       },
@@ -5973,6 +6461,102 @@ export function createApp(options = {}) {
   const traerExterno = (direccion, { maximo }) => traerImagenExterna(direccion, {
     redesInternas: imagenesDeRedesInternas, cualquiera: true, maximo, tiempoMs: 60_000,
   });
+
+  // ---------- La IA en el buzón ----------
+
+  // El API de quien llama a la IA, sin lo que las otras personas de la conversación no pueden ver (`ocultos`, por id).
+  function apiSinLoPrivado(api, ocultos) {
+    if (ocultos.size === 0) return api;
+    const esOculto = (valor) => (typeof valor === 'string' ? ocultos.has(valor)
+      : Boolean(valor) && ['id', 'pendiente_id', 'proyecto_id', 'organizacion_id', 'conversacion_id'].some((campo) => ocultos.has(valor[campo])));
+    const limpio = (valor) => {
+      if (Array.isArray(valor)) return valor.filter((uno) => !esOculto(uno)).map(limpio);
+      if (!valor || typeof valor !== 'object') return valor;
+      return Object.fromEntries(Object.entries(valor).map(([campo, dato]) => [campo, esOculto(dato) ? null : limpio(dato)]));
+    };
+    const noEsta = () => Object.assign(new Error('not_found'), { status: 404, codigo: 'not_found' });
+    return async (method, ruta, body, opciones) => {
+      if ((ruta.match(/[0-9a-f]{8}-[0-9a-f-]{27}/g) ?? []).some((id) => ocultos.has(id))) throw noEsta();
+      const datos = await api(method, ruta, body, opciones);
+      if (opciones?.respuesta) return datos;
+      // Lo que se pidió por su id y es privado: como si no existiera.
+      if (Object.values(datos).some((valor) => valor && !Array.isArray(valor) && typeof valor === 'object' && esOculto(valor))) throw noEsta();
+      return limpio(datos);
+    };
+  }
+
+  // Las conversaciones donde la IA está contestando, con lo que está haciendo ahora. Vive en memoria, como la cola: en cada
+  // conversación contesta de a un mensaje. Lo que un reinicio corta hay que volver a pedirlo.
+  const charlas = new Map(); // conversacion_id → { paso, cola, pendientes }
+  const herramientasDeCharla = HERRAMIENTAS.filter((h) => !SIN_USO_EN_CHARLA.includes(h.name))
+    .map((h) => ({ nombre: h.name, descripcion: h.description, parametros: h.inputSchema }));
+
+  // Lo que devuelve una herramienta, en lo justo: sin espacios, campos vacíos ni enlaces, y sin el id de lo que tiene número
+  // (con él se lo nombra). Una lista larga de pendientes ocupa la mitad.
+  function compacto(texto) {
+    const corto = (valor) => {
+      if (Array.isArray(valor)) return valor.map(corto);
+      if (!valor || typeof valor !== 'object') return valor;
+      return Object.fromEntries(Object.entries(valor)
+        .filter(([campo, dato]) => dato !== null && !(Array.isArray(dato) && dato.length === 0) && campo !== 'enlace' && !(campo === 'id' && valor.numero))
+        .map(([campo, dato]) => [campo, corto(dato)]));
+    };
+    try {
+      return JSON.stringify(corto(JSON.parse(texto)));
+    } catch {
+      return texto;
+    }
+  }
+
+  function contestarEnBuzon(usuario, { id: mensajeId, conversacion_id: conversacionId }) {
+    const charla = charlas.get(conversacionId) ?? { paso: null, cola: Promise.resolve(), pendientes: 0 };
+    charlas.set(conversacionId, charla);
+    charla.pendientes += 1;
+    const avisar = () => avisarCambio({ tipo: 'buzon', conversacion_id: conversacionId }, null, repo.miembrosDeConversacion(conversacionId));
+    const contestar = async () => {
+      const acciones = [];
+      let texto;
+      try {
+        const ocultos = repo.privadoEnConversacion(usuario.perfil_id, conversacionId);
+        const contexto = { api: apiSinLoPrivado(apiComo(usuario, 'ia'), ocultos), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo,
+          esAgente: false, apiEnNombreDe: () => { throw new Error('La IA del buzón no actúa en nombre de otros'); } };
+        texto = await repo.contestarConIA(usuario, mensajeId, basesIA, {
+          guia: INSTRUCCIONES,
+          herramientas: herramientasDeCharla,
+          usar: async (nombre, args) => {
+            const herramienta = HERRAMIENTAS.find((h) => h.name === nombre && !SIN_USO_EN_CHARLA.includes(nombre));
+            if (!herramienta) return { texto: `No hay una herramienta ${nombre}.`, imagenes: [], error: true };
+            charla.paso = herramienta.title;
+            avisar();
+            const { result, error } = await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nombre, arguments: args } }, contexto);
+            if (!result) return { texto: error.message, imagenes: [], error: true };
+            if (!result.isError && !herramienta.annotations.readOnlyHint) acciones.push(herramienta.title);
+            return {
+              texto: result.content.filter((parte) => parte.type === 'text').map((parte) => compacto(parte.text)).join('\n'),
+              imagenes: result.content.filter((parte) => parte.type === 'image').map((parte) => ({ tipo: parte.mimeType, datos: parte.data })),
+              error: result.isError,
+            };
+          },
+        });
+      } catch (error) {
+        console.warn(`La IA no pudo contestar en el buzón: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
+        texto = ERRORES_DE_CHARLA[error.message] ?? 'No pude contestar ahora. Prueba otra vez en un momento.';
+        if (acciones.length) texto += ' Ojo: alcancé a hacer lo que se ve abajo.';
+      }
+      charla.paso = null;
+      charla.pendientes -= 1;
+      if (charla.pendientes === 0) charlas.delete(conversacionId);
+      if (texto) repo.escribirComoIA(usuario, mensajeId, { texto, acciones });
+      avisar();
+    };
+    charla.cola = charla.cola.then(contestar).catch((error) => console.error('La IA en el buzón:', error));
+  }
+  // Cada quien puede tener pocas preguntas esperando a la vez: cada una es una consulta que cuesta.
+  const llamarALaIA = (usuario, mensaje, cliente) => {
+    if (cliente === 'ia' || !mensaje || !usuario.perfil_id || repo.esAgente(usuario.perfil_id) || !repo.esParaLaIA(mensaje.id)) return;
+    if ((charlas.get(mensaje.conversacion_id)?.pendientes ?? 0) >= 5) return;
+    contestarEnBuzon(usuario, mensaje);
+  };
 
   async function atenderMcp(req, res) {
     // Para los clientes MCP que corren en un navegador (el Inspector): la respuesta se puede leer desde cualquier origen.
@@ -6169,6 +6753,11 @@ export function createApp(options = {}) {
       }
       const enviar = (status, clave, valor) => (valor ? json(res, status, { [clave]: valor }) : json(res, 404, { error: 'not_found' }));
       const listo = (hecho) => (hecho ? json(res, 200, { ok: true }) : json(res, 404, { error: 'not_found' }));
+      // Si cambiaron las personas, las organizaciones o las áreas, los grupos del buzón se ponen al día (y lo ven todos, también quien lo hizo).
+      const conGrupos = (valor) => {
+        if (valor && repo.sincronizarGrupos()) avisarCambio({ tipo: 'buzon' });
+        return valor;
+      };
 
       if (url.pathname === YO_PATH && req.method === 'GET') {
         // avisos_por_correo: null si no se mandan (están apagados en el servidor, o es la cuenta del equipo).
@@ -6286,10 +6875,10 @@ export function createApp(options = {}) {
       if (etiquetaId && req.method === 'DELETE') return listo(repo.borrarEtiqueta(etiquetaId));
 
       if (url.pathname === AREAS_PATH && req.method === 'GET') return json(res, 200, { areas: repo.listarAreas(), plantillas: repo.plantillasDeTipos() });
-      if (url.pathname === AREAS_PATH && req.method === 'POST') return json(res, 201, { area: repo.crearArea(parseArea(await readJson(req))) });
+      if (url.pathname === AREAS_PATH && req.method === 'POST') return json(res, 201, { area: conGrupos(repo.crearArea(parseArea(await readJson(req)))) });
       const areaId = url.pathname.match(AREA_PATH)?.[1];
-      if (areaId && req.method === 'PATCH') return enviar(200, 'area', repo.actualizarArea(areaId, parseArea(await readJson(req), { partial: true })));
-      if (areaId && req.method === 'DELETE') return listo(repo.borrarArea(areaId));
+      if (areaId && req.method === 'PATCH') return enviar(200, 'area', conGrupos(repo.actualizarArea(areaId, parseArea(await readJson(req), { partial: true }))));
+      if (areaId && req.method === 'DELETE') return listo(conGrupos(repo.borrarArea(areaId)));
       const areaDeTipos = url.pathname.match(TIPOS_DE_AREA_PATH)?.[1];
       if (areaDeTipos && req.method === 'POST') return enviar(201, 'area', repo.crearTipoDeArea(areaDeTipos, parseTipoDeArea(await readJson(req))));
       const [, areaDelTipo, tipoId] = url.pathname.match(TIPO_DE_AREA_PATH) ?? [];
@@ -6325,6 +6914,7 @@ export function createApp(options = {}) {
       if (url.pathname === BUZON_PATH && req.method === 'POST') {
         const creada = repo.crearConversacion(usuario, parseConversacion(await readJson(req)));
         avisarBuzon(creada.id);
+        if (creada.ultimo?.mio) llamarALaIA(usuario, creada.ultimo, req.headers['x-cliente']);
         return json(res, 201, { conversacion: creada });
       }
       const conversacionId = url.pathname.match(CONVERSACION_PATH)?.[1];
@@ -6332,7 +6922,9 @@ export function createApp(options = {}) {
         const antes = url.searchParams.get('antes');
         if (antes !== null && Number.isNaN(Date.parse(antes))) throw httpError(422, 'antes_invalido');
         const leida = repo.leerConversacion(yo, conversacionId, { antes });
-        return leida ? json(res, 200, leida) : json(res, 404, { error: 'not_found' });
+        // ia: si está contestando aquí, y qué está haciendo.
+        const charla = charlas.get(conversacionId);
+        return leida ? json(res, 200, { ...leida, ia: charla ? { paso: charla.paso } : null }) : json(res, 404, { error: 'not_found' });
       }
       if (conversacionId && req.method === 'PATCH') {
         const antes = repo.miembrosDeConversacion(conversacionId);
@@ -6345,6 +6937,7 @@ export function createApp(options = {}) {
       if (conversacionDeMensajes && req.method === 'POST') {
         const mensaje = repo.enviarMensaje(usuario, conversacionDeMensajes, parseMensaje(await readJson(req)));
         if (mensaje) avisarBuzon(conversacionDeMensajes);
+        llamarALaIA(usuario, mensaje, req.headers['x-cliente']);
         return enviar(201, 'mensaje', mensaje);
       }
       const conversacionLeida = url.pathname.match(LEIDA_PATH)?.[1];
@@ -6406,6 +6999,12 @@ export function createApp(options = {}) {
         const deConversacion = await repo.borrarMensaje(usuario, mensajeId);
         if (deConversacion) avisarBuzon(deConversacion);
         return listo(Boolean(deConversacion));
+      }
+      const mensajeConReaccion = url.pathname.match(REACCION_PATH)?.[1];
+      if (mensajeConReaccion && req.method === 'PUT') {
+        const mensaje = repo.reaccionar(usuario, mensajeConReaccion, parseReaccion(await readJson(req)));
+        if (mensaje) avisarBuzon(mensaje.conversacion_id);
+        return enviar(200, 'mensaje', mensaje);
       }
 
       if (url.pathname === CHECKLISTS_PATH && req.method === 'GET') return json(res, 200, { checklists: repo.listarChecklists(yo) });
@@ -6610,6 +7209,8 @@ export function createApp(options = {}) {
       if (pendienteDeRevision && req.method === 'POST') {
         return enviar(200, 'pendiente', repo.pedirRevision(usuario, pendienteDeRevision, parseRevision(await readJson(req))));
       }
+      const padreEnOrden = url.pathname.match(EN_ORDEN_PATH)?.[1];
+      if (padreEnOrden && req.method === 'PUT') return enviar(200, 'partes', repo.ponerEnOrden(usuario, padreEnOrden, parseEnOrden(await readJson(req))));
       const pendienteRevisado = url.pathname.match(REVISADO_PATH)?.[1];
       if (pendienteRevisado && req.method === 'POST') return enviar(200, 'pendiente', repo.marcarRevisado(usuario, pendienteRevisado));
       const pendienteDeRebote = url.pathname.match(REBOTE_PATH)?.[1];
@@ -6624,11 +7225,11 @@ export function createApp(options = {}) {
         return datos;
       };
       if (url.pathname === PERFILES_PATH && req.method === 'POST') {
-        return json(res, 201, { perfil: repo.crearPerfil(nombreLibre(parsePerfil(await readJson(req)))) });
+        return json(res, 201, { perfil: conGrupos(repo.crearPerfil(nombreLibre(parsePerfil(await readJson(req))))) });
       }
       const perfilId = url.pathname.match(PERFIL_PATH)?.[1];
       if (perfilId && req.method === 'PATCH') {
-        return enviar(200, 'perfil', repo.actualizarPerfil(yo, perfilId, nombreLibre(parsePerfil(await readJson(req), { partial: true }))));
+        return enviar(200, 'perfil', conGrupos(repo.actualizarPerfil(yo, perfilId, nombreLibre(parsePerfil(await readJson(req), { partial: true })))));
       }
       if (perfilId && req.method === 'DELETE') return listo(await repo.borrarPerfil(yo, perfilId));
       if (url.pathname === DELEGACIONES_PATH && req.method === 'GET') return json(res, 200, repo.listarDelegaciones(yo));
@@ -6644,13 +7245,13 @@ export function createApp(options = {}) {
 
       if (url.pathname === ORGANIZACIONES_PATH && req.method === 'GET') return json(res, 200, { organizaciones: repo.listarOrganizaciones(yo) });
       if (url.pathname === ORGANIZACIONES_PATH && req.method === 'POST') {
-        return json(res, 201, { organizacion: repo.crearOrganizacion(yo, parseOrganizacion(await readJson(req))) });
+        return json(res, 201, { organizacion: conGrupos(repo.crearOrganizacion(yo, parseOrganizacion(await readJson(req)))) });
       }
       const organizacionId = url.pathname.match(ORGANIZACION_PATH)?.[1];
       if (organizacionId && req.method === 'PATCH') {
-        return enviar(200, 'organizacion', repo.actualizarOrganizacion(yo, organizacionId, parseOrganizacion(await readJson(req), { partial: true })));
+        return enviar(200, 'organizacion', conGrupos(repo.actualizarOrganizacion(yo, organizacionId, parseOrganizacion(await readJson(req), { partial: true }))));
       }
-      if (organizacionId && req.method === 'DELETE') return listo(repo.borrarOrganizacion(yo, organizacionId));
+      if (organizacionId && req.method === 'DELETE') return listo(conGrupos(repo.borrarOrganizacion(yo, organizacionId)));
 
       if (url.pathname === PROYECTOS_PATH && req.method === 'GET') return json(res, 200, { proyectos: repo.listarProyectos(yo) });
       if (url.pathname === PROYECTOS_PATH && req.method === 'POST') {

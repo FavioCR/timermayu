@@ -4,7 +4,7 @@
 //
 // Las herramientas no tocan la base: llaman al mismo API que usa el tablero (`api`), así que validan, avisan en tiempo
 // real a las pestañas abiertas, dejan historial y piden revisiones igual que si lo hiciera la persona desde la página.
-// Borrar no está a propósito: eso se hace desde el tablero.
+// Borrar no está a propósito (eso se hace desde el tablero), salvo los mensajes propios del chat de un pendiente.
 
 import { randomUUID } from 'node:crypto';
 
@@ -15,7 +15,7 @@ const ESTADOS = ['pendiente', 'haciendo', 'hecho'];
 const ES_UUID = /^[0-9a-f-]{36}$/;
 const MAX_LISTA = 200;
 
-const INSTRUCCIONES = `Pendientes es el tablero de tareas del equipo. Cada pendiente tiene un número corto (#12), un título, una descripción, un
+export const INSTRUCCIONES = `Pendientes es el tablero de tareas del equipo. Cada pendiente tiene un número corto (#12), un título, una descripción, un
 estado (pendiente = "Por hacer", haciendo, hecho), un responsable, un proyecto (dentro de una organización), un tipo
 (feat, fix, refactor…), etiquetas y un chat. Al llegar a Hecho se les pide revisión a sus revisores, que lo aprueban o lo
 rebotan (vuelve a Haciendo con una nota de lo que falta).
@@ -50,10 +50,18 @@ cambia o lo pausa (solo cuando el usuario lo pida).
 Partes: un trabajo grande (un lanzamiento, una campaña) puede ser un pendiente padre con otros pendientes como sus partes
 (parte_de en crear_pendiente o actualizar_pendiente; un solo nivel). Cada parte es un pendiente normal, con su responsable.
 ver_pendiente del padre trae sus partes y el avance: úsalo para responder qué falta, quién tiene qué y qué está trabado.
-Buzón: mensajes privados entre personas (de a dos o en grupo) y sugerencias para un área o para algunas personas, que
-pueden ser anónimas (nadie ve quién la dejó). ver_buzon muestra las conversaciones y lee una; enviar_mensaje escribe y
+ordenar_partes las acomoda y, con paso_a_paso, hace que cada una espere a la anterior.
+Esperas y fechas: espera_a dice qué tiene que estar hecho antes (mientras falte, en_espera_de; solo avisa, no impide
+empezarlo) y fecha_limite, para qué día. Vencido y en espera son cosas distintas: no llames bloqueado a lo que solo está
+vencido, y si a algo le falta la fecha o el responsable, dilo en vez de suponerlo.
+Buzón: mensajes privados entre personas (de a dos o en grupo), un grupo por organización
+(«Mayugo > General») y, dentro, uno por área («Mayugo > Desarrollo»), con sus personas siempre al día, y sugerencias para toda una organización,
+sobre un proyecto, para un área o para algunas personas, que
+pueden ser anónimas (nadie ve quién la dejó). ver_buzon muestra las conversaciones y lee una; enviar_mensaje escribe, reaccionar_mensaje pone un emoji,
+borrar_mensaje borra uno propio, ajustar_conversacion la silencia, archiva o cambia el grupo, atender_sugerencia la vuelve pendiente o la cierra y
 dejar_sugerencia deja una: solo cuando el usuario lo pida, con el texto que aprobó. Un mensaje del buzón no es un mensaje
 en el chat de un pendiente: lo que es sobre un pendiente va en su chat (comentar_pendiente). mi_bandeja trae los mensajes sin leer.
+En el buzón también contesta la IA del tablero, si la etiquetan con @IA o en el chat de cada quien con ella.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -305,6 +313,16 @@ const campos = {
     type: 'boolean',
     description: 'Urgente: le suena a su responsable enseguida y cada hora (de 8:00 a 20:00, hora de Lima) hasta que pase a Hecho. false lo quita.',
   },
+  fecha_limite: {
+    type: ['string', 'null'],
+    description: 'Para qué día tiene que estar: AAAA-MM-DD. Si pasa y no está hecho, queda vencido. "ninguna" la quita. Solo cuando el usuario la diga.',
+  },
+  espera_a: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'Los pendientes que tienen que estar hechos antes (["#12", "#15"]): la lista completa, reemplaza la que tenía; vacía, no espera a nadie. '
+      + 'Mientras falte alguno queda en espera (avisa, no impide empezarlo) y, al terminar el último, se le avisa a su responsable que ya le toca.',
+  },
   recordar_en: {
     type: ['string', 'null'],
     description: 'Cuándo recordárselo a su responsable (suena una vez): fecha y hora ISO 8601 con zona, p. ej. 2026-12-16T15:00:00-05:00 (Lima es -05:00). null lo quita.',
@@ -317,6 +335,7 @@ const descripcionParam = {
 
 const LECTURA = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const ESCRITURA = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+const BORRADO = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 export const HERRAMIENTAS = [
   {
@@ -387,6 +406,8 @@ export const HERRAMIENTAS = [
         revisores: campos.revisores,
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
+        fecha_limite: campos.fecha_limite,
+        espera_a: campos.espera_a,
         parte_de: {
           type: 'string',
           description: 'De qué pendiente es parte (#12), para agrupar el trabajo y ver su avance: el padre muestra cuántas de sus partes están hechas, '
@@ -415,6 +436,8 @@ export const HERRAMIENTAS = [
         revisores: campos.revisores,
         urgente: campos.urgente,
         recordar_en: campos.recordar_en,
+        fecha_limite: campos.fecha_limite,
+        espera_a: campos.espera_a,
         parte_de: {
           type: 'string',
           description: 'De qué pendiente es parte (#12), para agrupar el trabajo y ver su avance: el padre muestra cuántas de sus partes están hechas, '
@@ -447,6 +470,43 @@ export const HERRAMIENTAS = [
         responde_a: { type: 'string', description: 'Id de un mensaje del chat (de ver_pendiente) al que responde (opcional).' },
       },
       required: ['pendiente', 'texto'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'borrar_comentario',
+    title: 'Borrar un mensaje propio del chat',
+    description: 'Borra un mensaje del chat de un pendiente, con sus archivos y sus avisos. No se puede deshacer. Solo los de la cuenta con la que se '
+      + 'conectó esta app, no los de otros. Si el mensaje es el de una aprobación o un pedido de revisión, también se quita esa aprobación o ese '
+      + 'pedido. Solo cuando el usuario pida borrar ese mensaje en concreto; si no está claro cuál, muéstraselo y pregunta antes.',
+    inputSchema: {
+      type: 'object',
+      properties: { pendiente: pendienteParam, mensaje: { type: 'string', description: 'Id del mensaje (de ver_pendiente).' } },
+      required: ['pendiente', 'mensaje'],
+    },
+    annotations: BORRADO,
+  },
+  {
+    name: 'ordenar_partes',
+    title: 'Ordenar las partes de un pendiente',
+    description: 'Acomoda las partes de un pendiente, como al arrastrarlas en el tablero; el orden es el mismo para todo el equipo. Por sí solo no cambia '
+      + 'quién espera a quién, salvo que ya vayan paso a paso: ahí las esperas siguen el nuevo orden.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: { type: 'string', description: 'El pendiente grande (el padre): su número (#12 o 12) o su id.' },
+        partes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Sus partes (#12) en el orden que se quiere. Las que no nombres quedan después, como estaban. Si lo omites, se quedan en el orden que tienen.',
+        },
+        paso_a_paso: {
+          type: 'boolean',
+          description: 'true: cada parte espera a la anterior (reemplaza las esperas que ya hay entre ellas). false: ninguna espera a otra de ellas. '
+            + 'Indícalo solo si el usuario lo pide.',
+        },
+      },
+      required: ['pendiente'],
     },
     annotations: ESCRITURA,
   },
@@ -527,13 +587,13 @@ export const HERRAMIENTAS = [
       type: 'object',
       properties: {
         pendiente: pendienteParam,
+        conversacion: { type: 'string', description: 'En vez de pendiente: una conversación del buzón (como en ver_buzon); el archivo va en un mensaje tuyo.' },
         url: { type: 'string', description: 'Dirección http(s) pública del archivo.' },
         archivo: ARCHIVO_DE_CHATGPT,
         nombre: { type: 'string', description: 'Nombre con que se guarda (si no, el de la dirección).' },
         donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes, hasta 8 MB).' },
-        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+        mensaje: { type: 'string', description: 'Con donde "chat" o con conversacion, el texto del mensaje que lleva el archivo (opcional).' },
       },
-      required: ['pendiente'],
     },
     annotations: { ...ESCRITURA, openWorldHint: true },
     _meta: { 'openai/fileParams': ['archivo'] },
@@ -550,11 +610,12 @@ export const HERRAMIENTAS = [
       type: 'object',
       properties: {
         pendiente: pendienteParam,
+        conversacion: { type: 'string', description: 'En vez de pendiente: una conversación del buzón (como en ver_buzon); el archivo va en un mensaje tuyo.' },
         nombre: { type: 'string', description: 'Nombre del archivo con su extensión (informe.pdf).' },
         donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes).' },
-        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+        mensaje: { type: 'string', description: 'Con donde "chat" o con conversacion, el texto del mensaje que lleva el archivo (opcional).' },
       },
-      required: ['pendiente', 'nombre'],
+      required: ['nombre'],
     },
     annotations: ESCRITURA,
   },
@@ -568,12 +629,13 @@ export const HERRAMIENTAS = [
       type: 'object',
       properties: {
         pendiente: pendienteParam,
+        conversacion: { type: 'string', description: 'En vez de pendiente: una conversación del buzón (como en ver_buzon); el archivo va en un mensaje tuyo.' },
         nombre: { type: 'string', description: 'Nombre del archivo con su extensión (captura.png).' },
         contenido_base64: { type: 'string', description: 'El archivo en base64 (también vale una dirección data:…;base64,…).' },
         donde: { type: 'string', enum: DONDE, description: 'pendiente (por defecto): a sus archivos. chat: en un mensaje. descripcion: al final de la descripción (solo imágenes).' },
-        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje que lleva el archivo (opcional).' },
+        mensaje: { type: 'string', description: 'Con donde "chat" o con conversacion, el texto del mensaje que lleva el archivo (opcional).' },
       },
-      required: ['pendiente', 'nombre', 'contenido_base64'],
+      required: ['nombre', 'contenido_base64'],
     },
     annotations: ESCRITURA,
   },
@@ -668,12 +730,14 @@ export const HERRAMIENTAS = [
     name: 'ver_buzon',
     title: 'Ver el buzón',
     description: 'Tus conversaciones del buzón (mensajes privados de a dos o en grupo, y sugerencias), la más reciente primero, con cuántos '
-      + 'mensajes no leíste. Con conversacion, trae sus mensajes (los últimos 30) y la deja leída.',
+      + 'mensajes no leíste. Con conversacion, trae sus mensajes (los últimos 30; los de antes, con antes) y la deja leída. Un adjunto se abre '
+      + 'con ver_archivo.',
     inputSchema: {
       type: 'object',
       properties: {
         conversacion: { type: 'string', description: 'Cuál leer: el nombre de la persona, el del grupo, el asunto de la sugerencia o su id.' },
         solo_sin_leer: { type: 'boolean', description: 'En la lista, solo las que tienen mensajes sin leer.' },
+        antes: { type: 'string', description: 'Con conversacion: los 30 anteriores a este momento (el que da la nota cuando hay más).' },
       },
     },
     annotations: LECTURA,
@@ -687,23 +751,89 @@ export const HERRAMIENTAS = [
     inputSchema: {
       type: 'object',
       properties: {
-        texto: { type: 'string', description: 'El mensaje (hasta 4000 caracteres). #12 enlaza a ese pendiente.' },
+        texto: { type: 'string', description: 'El mensaje (hasta 4000 caracteres). #12 enlaza a ese pendiente y @Nombre menciona a alguien de la conversación (le suena aunque la tenga silenciada).' },
         para: {
           type: ['string', 'array'],
           items: { type: 'string' },
           description: 'A quién: un nombre (de ver_contexto) o varios. Con varios hace falta grupo, salvo que ya haya uno con justo esas personas.',
         },
         grupo: { type: 'string', description: 'El nombre del grupo nuevo, cuando va a varias personas.' },
-        conversacion: { type: 'string', description: 'En vez de para: una conversación que ya existe (nombre del grupo, asunto de la sugerencia o id, como en ver_buzon).' },
+        conversacion: { type: 'string', description: 'En vez de para: una conversación que ya existe (nombre del grupo, asunto de la sugerencia o id, como en ver_buzon). Para toda una organización, "Mayugo > General" (o "Mayugo"); para un área, "Mayugo > Desarrollo".' },
+        responde_a: { type: 'string', description: 'Id de un mensaje de esa conversación (de ver_buzon) para responderlo citándolo.' },
       },
       required: ['texto'],
     },
     annotations: ESCRITURA,
   },
   {
+    name: 'reaccionar_mensaje',
+    title: 'Reaccionar a un mensaje del buzón',
+    description: 'Pone una reacción (un emoji) a un mensaje del buzón, como en WhatsApp. Cada quien tiene una por mensaje: otra reemplaza la que había. '
+      + 'La ven quienes están en la conversación. Solo cuando el usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mensaje: { type: 'string', description: 'Id del mensaje (de ver_buzon, con conversacion).' },
+        emoji: { type: 'string', description: 'Un solo emoji, por ejemplo 👍 ❤️ 😂 😮 😢 🙏; "ninguna" quita la que se había puesto.' },
+      },
+      required: ['mensaje', 'emoji'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'borrar_mensaje',
+    title: 'Borrar un mensaje propio del buzón',
+    description: 'Borra del buzón un mensaje que escribió el usuario (con sus adjuntos), o una respuesta de la IA del tablero que pidió. No se puede '
+      + 'deshacer. Los de otras personas no se pueden borrar. Solo cuando el usuario lo pida, y diciéndole antes cuál es.',
+    inputSchema: {
+      type: 'object',
+      properties: { mensaje: { type: 'string', description: 'Id del mensaje (de ver_buzon, con conversacion).' } },
+      required: ['mensaje'],
+    },
+    annotations: BORRADO,
+  },
+  {
+    name: 'ajustar_conversacion',
+    title: 'Ajustar una conversación del buzón',
+    description: 'Silencia o archiva una conversación para el usuario, y en un grupo hecho a mano le cambia el nombre, agrega personas o hace que el '
+      + 'usuario salga. Los grupos de una organización o un área solo se silencian: su nombre y su gente los lleva el tablero. Solo cuando el '
+      + 'usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversacion: { type: 'string', description: 'Cuál (como en ver_buzon).' },
+        silenciada: { type: 'boolean', description: 'true: solo avisa si mencionan al usuario. false: vuelve a sonar.' },
+        archivada: { type: 'boolean', description: 'true: la saca de la lista hasta el próximo mensaje. false: la devuelve.' },
+        nombre: { type: 'string', description: 'El nombre nuevo del grupo.' },
+        agregar: { type: 'array', items: { type: 'string' }, description: 'Personas que entran al grupo.' },
+        salir: { type: 'boolean', description: 'true: el usuario sale del grupo. Confírmaselo antes.' },
+      },
+      required: ['conversacion'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'atender_sugerencia',
+    title: 'Atender una sugerencia',
+    description: 'Vuelve un pendiente una sugerencia que el usuario recibió (queda cerrada y enlazada a él, con lo conversado en su descripción), la '
+      + 'cierra o la vuelve a abrir. Para contestarla, enviar_mensaje. Solo cuando el usuario lo pida.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sugerencia: { type: 'string', description: 'Su asunto o su id (de ver_buzon).' },
+        accion: { type: 'string', enum: ['volver_pendiente', 'cerrar', 'reabrir'] },
+        titulo: { type: 'string', description: 'Con volver_pendiente: el título (si no, el asunto).' },
+        responsable: { type: 'string', description: 'Con volver_pendiente: quién lo hace.' },
+        proyecto: { type: 'string', description: 'Con volver_pendiente: "Organización / Proyecto" (si no, el de la sugerencia).' },
+      },
+      required: ['sugerencia', 'accion'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'dejar_sugerencia',
     title: 'Dejar una sugerencia en el buzón',
-    description: 'Deja una sugerencia (una idea, una queja, un pedido) para un área o para algunas personas; puede ser anónima: nadie en el '
+    description: 'Deja una sugerencia (una idea, una queja, un pedido) para toda una organización, sobre un proyecto, para un área o para algunas personas; puede ser anónima: nadie en el '
       + 'tablero ve quién la dejó, ni en sus respuestas. Quienes la reciben la contestan y la pueden volver un pendiente. '
       + 'Solo cuando el usuario lo pida, con el texto que aprobó.',
     inputSchema: {
@@ -711,8 +841,10 @@ export const HERRAMIENTAS = [
       properties: {
         asunto: { type: 'string', description: 'De qué trata, en pocas palabras.' },
         texto: { type: 'string', description: 'La sugerencia (hasta 4000 caracteres).' },
+        organizacion: { type: 'string', description: 'Para toda una organización (de ver_contexto): le llega a sus involucrados.' },
+        proyecto: { type: 'string', description: 'Sobre qué proyecto ("Organización / Proyecto"): le llega a los involucrados de su organización y, si se vuelve pendiente, va a ese proyecto.' },
         area: { type: 'string', description: 'Para qué área (de ver_contexto): le llega a sus personas.' },
-        personas: { type: 'array', items: { type: 'string' }, description: 'Para qué personas (además del área, o en vez de ella).' },
+        personas: { type: 'array', items: { type: 'string' }, description: 'Para qué personas (además de lo anterior, o en vez de eso).' },
         anonima: { type: 'boolean', description: 'true para que no se sepa quién la dejó. Solo si el usuario lo pide.' },
       },
       required: ['asunto', 'texto'],
@@ -984,6 +1116,18 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     return encontrado.id;
   }
 
+  // Su fecha límite (y si ya pasó) y a quiénes espera. En espera y vencido son cosas distintas: puede estar las dos.
+  function fechaYEsperas(p) {
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+    const faltan = p.espera_a.filter((e) => !e.hecha);
+    const nombres = (lista) => lista.map((e) => (e.numero ? `#${e.numero}` : 'un pendiente que no se puede mostrar'));
+    return {
+      ...(p.fecha_limite && { fecha_limite: p.fecha_limite, ...(p.estado !== 'hecho' && p.fecha_limite < hoy && { vencido: true }) }),
+      ...(p.espera_a.length > 0 && { espera_a: nombres(p.espera_a) }),
+      ...(p.estado !== 'hecho' && faltan.length > 0 && { en_espera_de: nombres(faltan) }),
+    };
+  }
+
   // Lo de un pendiente con nombres en vez de ids.
   function resumen(cat, p) {
     return {
@@ -1011,6 +1155,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ...(p.incumplido_en && { incumplido: true }),
       ...(p.urgente_en && { urgente: { desde: p.urgente_en, marcado_por: nombreDe(cat, p.urgente_por) } }),
       ...(p.recordar_en && { recordar_en: p.recordar_en, ...(p.recordado_en && { recordado: true }) }),
+      ...fechaYEsperas(p),
       ...(p.padre_id && { parte_de: `#${p.padre_numero}` }),
       ...(p.partes_total > 0 && { avance: `${p.partes_hechas} de ${p.partes_total} partes hechas` }),
       creado_por: nombreDe(cat, p.creado_por),
@@ -1019,6 +1164,18 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ...(p.hecho_en && { hecho_en: p.hecho_en }),
       enlace: enlace(p.id),
     };
+  }
+
+  // Las partes de un pendiente, las que se ven, como las acomodaron (sin acomodar, al final).
+  const enSuLugar = (partes) => [...partes].sort((a, b) => (a.orden_parte ?? Number.MAX_SAFE_INTEGER) - (b.orden_parte ?? Number.MAX_SAFE_INTEGER) || a.numero - b.numero);
+  const partesDe = async (id) => enSuLugar((await api('GET', '')).pendientes.filter((p) => p.padre_id === id));
+  // ¿Cada una espera justo a la anterior?
+  function vanPasoAPaso(partes) {
+    const ids = new Set(partes.map((p) => p.id));
+    return partes.length > 1 && partes.every((parte, i) => {
+      const antes = parte.espera_a.filter((e) => ids.has(e.id));
+      return i === 0 ? antes.length === 0 : antes.length === 1 && antes[0].id === partes[i - 1].id;
+    });
   }
 
   // Una observación con nombres en vez de ids y los mensajes de donde sale.
@@ -1053,15 +1210,16 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     return {
       id: c.id,
       nombre: nombreDeConversacion(cat, c),
-      tipo: { directa: 'de a dos', grupo: 'grupo', sugerencia: c.anonima ? 'sugerencia anónima' : 'sugerencia' }[c.tipo],
-      ...(c.tipo !== 'directa' && { miembros: c.miembros.map((m) => nombreDe(cat, m.perfil_id)) }),
+      tipo: { directa: 'de a dos', grupo: { general: 'grupo de la organización', area: 'grupo del área', ia: 'chat con la IA del tablero' }[c.automatico] ?? 'grupo', sugerencia: c.anonima ? 'sugerencia anónima' : 'sugerencia' }[c.tipo],
+      ...(c.tipo !== 'directa' && (!c.anonima || c.mia) && { miembros: c.miembros.map((m) => nombreDe(cat, m.perfil_id)) }),
       ...(c.tipo === 'sugerencia' && {
         estado: c.estado,
         ...(c.mia ? { la_dejaste_tu: true } : c.creado_por && { la_dejo: nombreDe(cat, c.creado_por) }),
-        ...(c.area_id && { para_area: nombreDeArea(cat, c.area_id) }),
+        ...(c.para && { para: c.para }),
         ...(c.pendiente_numero && { se_volvio: `#${c.pendiente_numero}` }),
       }),
       sin_leer: c.sin_leer,
+      ...(c.menciones > 0 && { te_mencionan: c.menciones }),
       ...(c.silenciada && { silenciada: true }),
       ...(c.archivada && { archivada: true }),
       ...(c.ultimo && { ultimo: `${c.ultimo.mio ? 'Tú' : c.ultimo.autor}: ${c.ultimo.texto.slice(0, 140)}`, ultimo_en: c.ultimo.creado_en }),
@@ -1070,12 +1228,27 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   // La conversación que se nombra: por id, por la persona (de a dos), por el nombre del grupo o el asunto de la sugerencia.
   function conversacionDe(cat, conversaciones, valor) {
     const buscado = normal(valor);
-    const exacta = conversaciones.filter((c) => c.id === valor || normal(nombreDeConversacion(cat, c)) === buscado || normal(c.titulo ?? '') === buscado);
+    // El nombre de una organización es su grupo general.
+    const exacta = conversaciones.filter((c) => c.id === valor || normal(nombreDeConversacion(cat, c)) === buscado || normal(c.titulo ?? '') === buscado
+      || (c.automatico === 'general' && normal(c.organizacion?.nombre ?? '') === buscado));
     const opciones = exacta.length ? exacta : conversaciones.filter((c) => normal(nombreDeConversacion(cat, c)).includes(buscado));
     if (opciones.length === 1) return opciones[0];
     const nombres = (lista) => lista.map((c) => nombreDeConversacion(cat, c)).join('; ');
     if (opciones.length > 1) throw new ErrorDeHerramienta(`Hay varias conversaciones "${valor}": ${nombres(opciones)}. Indica cuál (o su id).`);
     throw new ErrorDeHerramienta(`No tienes una conversación "${valor}". Las tuyas: ${nombres(conversaciones) || 'ninguna'}. Para escribirle a alguien nuevo usa para.`);
+  }
+  // A dónde va un adjunto: a un pendiente (a sus archivos, su chat o su descripción) o, en un mensaje, a una conversación del buzón.
+  async function destinoDe(args) {
+    if (args.conversacion) {
+      const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+      const { id } = conversacionDe(cat, conversaciones, String(args.conversacion));
+      return { conversacionId: id, donde: 'buzon', enlace: `${urlTablero}?buzon=${id}` };
+    }
+    if (args.pendiente === undefined) throw new ErrorDeHerramienta('Indica a qué pendiente va, o a qué conversación del buzón.');
+    const pendienteId = await idDePendiente(args.pendiente);
+    const donde = args.donde ?? 'pendiente';
+    if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+    return { pendienteId, donde, enlace: enlace(pendienteId) };
   }
   function anuncioResumen(cat, a) {
     return {
@@ -1109,6 +1282,13 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if ('urgente' in args) cambios.urgente = Boolean(args.urgente);
     if ('parte_de' in args) {
       cambios.padre_id = args.parte_de === null || ['', 'ninguno', 'nada'].includes(normal(args.parte_de)) ? null : await idDePendiente(args.parte_de);
+    }
+    if ('espera_a' in args) cambios.espera_a = await Promise.all((args.espera_a ?? []).map((valor) => idDePendiente(valor)));
+    if ('fecha_limite' in args) {
+      const valor = args.fecha_limite;
+      if (valor === null || ['', 'ninguna', 'ninguno'].includes(normal(valor))) cambios.fecha_limite = null;
+      else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(valor))) throw new ErrorDeHerramienta('fecha_limite va como AAAA-MM-DD, por ejemplo 2026-12-20.');
+      else cambios.fecha_limite = valor;
     }
     if ('recordar_en' in args) {
       const valor = args.recordar_en;
@@ -1304,20 +1484,24 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         };
       }
       const elegida = conversacionDe(cat, conversaciones, args.conversacion);
-      const { conversacion, mensajes, hay_mas: hayMas } = await api('GET', `/buzon/${elegida.id}`);
-      await api('POST', `/buzon/${elegida.id}/leida`);
+      const antes = args.antes ? String(args.antes) : null;
+      if (antes && Number.isNaN(Date.parse(antes))) throw new ErrorDeHerramienta('antes es un momento como los de en (2026-12-18T15:00:00.000Z).');
+      const { conversacion, mensajes, hay_mas: hayMas } = await api('GET', `/buzon/${elegida.id}${antes ? `?antes=${encodeURIComponent(antes)}` : ''}`);
+      if (!antes) await api('POST', `/buzon/${elegida.id}/leida`);
       return {
         conversacion: conversacionResumen(cat, { ...conversacion, sin_leer: 0 }),
         mensajes: mensajes.slice(-30).map((m) => (m.tipo === 'aviso'
           ? { aviso: `${m.autor} ${m.texto}`, en: m.creado_en }
           : {
+            id: m.id,
             de: m.mio ? `${m.autor} (tú)` : m.autor,
             ...(m.texto && { texto: m.texto }),
-            ...(m.archivos?.length > 0 && { adjuntos: m.archivos.map((archivo) => `${archivo.nombre} (${archivo.tipo})`) }),
+            ...(m.archivos?.length > 0 && { adjuntos: m.archivos.map(({ id, nombre, tipo }) => ({ nombre, tipo, archivo: `buzon/archivos/${id}` })) }),
             ...(m.respuesta && { responde_a: m.respuesta.borrado ? '(un mensaje borrado)' : `${m.respuesta.autor}: ${m.respuesta.extracto}` }),
+            ...(m.reacciones.length > 0 && { reacciones: m.reacciones.map((r) => `${r.emoji} ${r.mia ? `${r.autor} (tú)` : r.autor}`) }),
             en: m.creado_en,
           })),
-        ...((hayMas || mensajes.length > 30) && { nota: 'Hay mensajes anteriores: estos son los últimos 30.' }),
+        ...((hayMas || mensajes.length > 30) && { nota: `Hay mensajes anteriores: pídelos con antes "${mensajes.slice(-30)[0].creado_en}".` }),
         enlace: `${urlTablero}?buzon=${elegida.id}`,
       };
     },
@@ -1337,7 +1521,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         if (para.length === 1) {
           ({ conversacion: { id } } = await api('POST', '/buzon', { tipo: 'directa', con: para[0] }));
         } else {
-          const mismas = (c) => c.tipo === 'grupo' && c.miembros.length === para.length + 1 && para.every((p) => c.miembros.some((m) => m.perfil_id === p));
+          const mismas = (c) => c.tipo === 'grupo' && !c.automatico && c.miembros.length === para.length + 1 && para.every((p) => c.miembros.some((m) => m.perfil_id === p));
           id = conversaciones.find(mismas)?.id;
           if (!id) {
             const grupo = typeof args.grupo === 'string' ? args.grupo.trim() : '';
@@ -1346,22 +1530,115 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           }
         }
       }
-      const { mensaje } = await api('POST', `/buzon/${id}/mensajes`, { texto });
+      let enviado;
+      try {
+        enviado = await api('POST', `/buzon/${id}/mensajes`, { texto, ...(args.responde_a && { respuesta_a: String(args.responde_a) }) });
+      } catch (error) {
+        if (error.codigo === 'respuesta_invalida') throw new ErrorDeHerramienta('El mensaje de responde_a no es de esa conversación. No se envió nada.');
+        throw error;
+      }
+      const { mensaje } = enviado;
       const { conversacion } = await api('GET', `/buzon/${id}`);
-      return { enviado: { a: nombreDeConversacion(cat, conversacion), texto: mensaje.texto, en: mensaje.creado_en }, enlace: `${urlTablero}?buzon=${id}` };
+      return { enviado: { id: mensaje.id, a: nombreDeConversacion(cat, conversacion), texto: mensaje.texto, en: mensaje.creado_en }, enlace: `${urlTablero}?buzon=${id}` };
+    },
+
+    async reaccionar_mensaje(args) {
+      if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.');
+      const emoji = typeof args.emoji === 'string' ? args.emoji.trim() : '';
+      if (!emoji) throw new ErrorDeHerramienta('Indica el emoji, o "ninguna" para quitar la reacción.');
+      const noEsta = 'Ese mensaje no está en tu buzón. Los ids salen en ver_buzon, con conversacion. No se hizo nada.';
+      if (!ES_UUID.test(args.mensaje)) throw new ErrorDeHerramienta(noEsta);
+      try {
+        const { mensaje } = await api('PUT', `/buzon/mensajes/${args.mensaje}/reaccion`, { emoji: ['ninguna', 'ninguno'].includes(normal(emoji)) ? null : emoji });
+        return {
+          mensaje: { id: mensaje.id, de: mensaje.autor, ...(mensaje.texto && { texto: mensaje.texto.slice(0, 200) }) },
+          reacciones: mensaje.reacciones.map((r) => `${r.emoji} ${r.mia ? `${r.autor} (tú)` : r.autor}`),
+          enlace: `${urlTablero}?buzon=${mensaje.conversacion_id}`,
+        };
+      } catch (error) {
+        if (error.status === 404) throw new ErrorDeHerramienta(noEsta);
+        if (error.codigo === 'emoji_invalido') throw new ErrorDeHerramienta('emoji es un solo emoji, por ejemplo 👍. No se hizo nada.');
+        throw error;
+      }
+    },
+
+    async borrar_mensaje(args) {
+      if (!ES_UUID.test(args.mensaje)) throw new ErrorDeHerramienta('Indica el mensaje por su id (de ver_buzon, con conversacion). No se borró nada.');
+      try {
+        await api('DELETE', `/buzon/mensajes/${args.mensaje}`);
+      } catch (error) {
+        if (error.status === 404) throw new ErrorDeHerramienta('Ese mensaje no está en tu buzón. No se borró nada.');
+        if (error.codigo === 'solo_el_autor') throw new ErrorDeHerramienta('Ese mensaje no es tuyo: solo se borran los propios. No se borró nada.');
+        throw error;
+      }
+      return { borrado: args.mensaje };
+    },
+
+    async ajustar_conversacion(args) {
+      const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+      const elegida = conversacionDe(cat, conversaciones, String(args.conversacion ?? ''));
+      const agregar = (args.agregar ?? []).map((nombre) => perfilDe(cat, nombre)).filter(Boolean);
+      const cambios = {
+        ...(typeof args.silenciada === 'boolean' && { silenciada: args.silenciada }),
+        ...(typeof args.archivada === 'boolean' && { archivada: args.archivada }),
+        ...(args.nombre && { titulo: String(args.nombre) }),
+        ...(agregar.length > 0 && { agregar }),
+        ...(args.salir === true && { salir: true }),
+      };
+      if (Object.keys(cambios).length === 0) throw new ErrorDeHerramienta('Indica qué cambiar: silenciada, archivada, nombre, agregar o salir.');
+      try {
+        const { conversacion } = await api('PATCH', `/buzon/${elegida.id}`, cambios);
+        return conversacion ? { conversacion: conversacionResumen(cat, conversacion) } : { salio_de: elegida.titulo };
+      } catch (error) {
+        const motivo = {
+          grupo_automatico: 'Ese grupo lo lleva el tablero: su gente y su nombre salen de la organización y el área. Solo se puede silenciar.',
+          solo_en_grupos: 'El nombre, agregar gente y salir son solo de los grupos.',
+        }[error.codigo];
+        if (motivo) throw new ErrorDeHerramienta(`${motivo} No se cambió nada.`);
+        throw error;
+      }
+    },
+
+    async atender_sugerencia(args) {
+      const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+      const elegida = conversacionDe(cat, conversaciones.filter((c) => c.tipo === 'sugerencia'), String(args.sugerencia ?? ''));
+      if (args.accion === 'cerrar' || args.accion === 'reabrir') {
+        const { conversacion } = await api('PATCH', `/buzon/${elegida.id}`, { estado: args.accion === 'cerrar' ? 'cerrada' : 'abierta' });
+        return { sugerencia: conversacionResumen(cat, conversacion), enlace: `${urlTablero}?buzon=${elegida.id}` };
+      }
+      if (args.accion !== 'volver_pendiente') throw new ErrorDeHerramienta('accion es volver_pendiente, cerrar o reabrir.');
+      try {
+        const { pendiente, conversacion } = await api('POST', `/buzon/${elegida.id}/pendiente`, {
+          ...(args.titulo && { texto: String(args.titulo) }),
+          ...(args.responsable !== undefined && { perfil_id: perfilDe(cat, args.responsable) }),
+          ...(args.proyecto !== undefined && { proyecto_id: proyectoDe(cat, args.proyecto) }),
+        });
+        return { pendiente: resumen(cat, pendiente), sugerencia: conversacionResumen(cat, conversacion) };
+      } catch (error) {
+        const motivo = {
+          la_dejaste_tu: 'Esa sugerencia la dejó el usuario: la vuelve pendiente quien la recibió.',
+          ya_es_pendiente: `Esa sugerencia ya se volvió el pendiente #${elegida.pendiente_numero}.`,
+        }[error.codigo];
+        if (motivo) throw new ErrorDeHerramienta(`${motivo} No se hizo nada.`);
+        throw error;
+      }
     },
 
     async dejar_sugerencia(args) {
       if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.');
       const cat = await catalogo();
       const areaId = args.area ? areaDe(cat, args.area) : null;
+      const proyectoId = args.proyecto ? proyectoDe(cat, args.proyecto) : null;
+      const organizacion = args.organizacion ? cat.organizaciones.find((o) => o.id === args.organizacion || normal(o.nombre) === normal(args.organizacion)) : null;
+      const organizaciones = `Organizaciones: ${cat.organizaciones.map((o) => o.nombre).join(', ') || 'ninguna'}.`;
+      if (args.organizacion && !organizacion) throw new ErrorDeHerramienta(`No hay una organización "${args.organizacion}". ${organizaciones}`);
       const personas = (args.personas ?? []).map((nombre) => perfilDe(cat, nombre)).filter(Boolean);
-      if (!areaId && personas.length === 0) {
-        throw new ErrorDeHerramienta(`Indica para qué área o para qué personas es. Áreas: ${cat.areas.map((a) => a.nombre).join(', ') || 'ninguna'}.`);
+      if (!organizacion && !proyectoId && !areaId && personas.length === 0) {
+        throw new ErrorDeHerramienta(`Indica para qué organización, proyecto, área o personas es. ${organizaciones} Áreas: ${cat.areas.map((a) => a.nombre).join(', ') || 'ninguna'}.`);
       }
       const { conversacion } = await api('POST', '/buzon', {
         tipo: 'sugerencia', titulo: String(args.asunto ?? ''), texto: String(args.texto ?? ''), anonima: Boolean(args.anonima),
-        ...(areaId && { area_id: areaId }), personas,
+        ...(organizacion && { organizacion_id: organizacion.id }), ...(proyectoId && { proyecto_id: proyectoId }), ...(areaId && { area_id: areaId }), personas,
       });
       return {
         dejada: conversacionResumen(cat, conversacion),
@@ -1571,8 +1848,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       ]);
       const descripcion = descripcionATexto(pendiente.descripcion);
       const cuantos = Math.min(Math.max(Number.isInteger(args.mensajes) ? args.mensajes : 30, 0), 200);
-      // Sus partes, las que se ven, en el orden del tablero.
-      const partes = pendiente.partes_total > 0 ? (await api('GET', '')).pendientes.filter((p) => p.padre_id === id) : [];
+      const partes = pendiente.partes_total > 0 ? await partesDe(id) : [];
       return {
         ...resumen(cat, pendiente),
         ...(pendiente.partes_total > 0 && {
@@ -1581,6 +1857,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
             titulo: p.texto,
             estado: p.estado,
             responsable: nombreDe(cat, p.perfil_id),
+            ...fechaYEsperas(p),
             ...(p.urgente_en && { urgente: true }),
             ...(p.rebotado_en && p.estado !== 'hecho' && { rebotado: p.rebote_nota }),
             ...(p.num_observaciones > 0 && { observaciones_abiertas: p.num_observaciones }),
@@ -1655,6 +1932,43 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       return { mensaje: { id: comentario.id, autor: comentario.autor, ...(comentario.via && { via_agente: true }), texto: comentario.texto, en: comentario.creado_en }, enlace: enlace(id) };
     },
 
+    async borrar_comentario(args) {
+      const id = await idDePendiente(args.pendiente);
+      const { comentarios } = await api('GET', `/${id}/comentarios`);
+      const mensaje = comentarios.find((c) => c.id === args.mensaje);
+      if (!mensaje) throw new ErrorDeHerramienta('Ese mensaje no está en el chat de ese pendiente. Los ids salen en ver_pendiente. No se borró nada.');
+      try {
+        await api('DELETE', `/comentarios/${mensaje.id}`);
+      } catch (error) {
+        if (error.codigo === 'solo_el_autor') throw new ErrorDeHerramienta(`Ese mensaje es de ${mensaje.autor}: cada quien borra solo los suyos. No se borró nada.`);
+        throw error;
+      }
+      return {
+        borrado: { id: mensaje.id, autor: mensaje.autor, texto: mensaje.texto, en: mensaje.creado_en },
+        ...(mensaje.aprobacion && { nota: 'Era el mensaje de una aprobación: también se quitó.' }),
+        ...(mensaje.revision && { nota: 'Era un pedido de revisión: también se quitó.' }),
+        enlace: enlace(id),
+      };
+    },
+
+    async ordenar_partes(args) {
+      const id = await idDePendiente(args.pendiente);
+      const actuales = await partesDe(id);
+      if (!actuales.length) throw new ErrorDeHerramienta('Ese pendiente no tiene partes. Para agregarle una, actualizar_pendiente con parte_de.');
+      const pedidas = [...new Set(await Promise.all((Array.isArray(args.partes) ? args.partes : []).map((valor) => idDePendiente(valor))))];
+      if (!pedidas.length && typeof args.paso_a_paso !== 'boolean') throw new ErrorDeHerramienta('Indica partes (el orden) o paso_a_paso.');
+      if (pedidas.some((parte) => !actuales.some((p) => p.id === parte))) throw new ErrorDeHerramienta(`Uno de los que nombraste no es parte de ese pendiente. Sus partes: ${actuales.map((p) => `#${p.numero}`).join(', ')}. No se cambió nada.`);
+      const orden = [...pedidas, ...actuales.map((p) => p.id).filter((parte) => !pedidas.includes(parte))];
+      const pasoAPaso = args.paso_a_paso ?? vanPasoAPaso(actuales);
+      let { partes } = await api('PUT', `/${id}/en-orden`, { partes: orden, esperas: pasoAPaso });
+      if (args.paso_a_paso === false) ({ partes } = await api('PUT', `/${id}/en-orden`, { partes: [], esperas: true }));
+      return {
+        partes: enSuLugar(partes).map((p) => ({ numero: p.numero, titulo: p.texto, estado: p.estado, ...fechaYEsperas(p) })),
+        paso_a_paso: pasoAPaso,
+        enlace: enlace(id),
+      };
+    },
+
     async traspasar_pendiente(args) {
       const id = await idDePendiente(args.pendiente);
       const cat = await catalogo();
@@ -1695,11 +2009,13 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     async ver_archivo(args) {
       const texto = String(args.archivo ?? '').trim();
       const imagenId = texto.match(/imagenes\/([0-9a-f-]{36})/)?.[1];
+      // Los del buzón (los da ver_buzon) son «buzon/archivos/<id>».
+      const raiz = /buzon\/archivos\//.test(texto) ? '/buzon/archivos' : '/archivos';
       const archivoId = imagenId ? null : texto.match(/archivos\/([0-9a-f-]{36})/)?.[1] ?? (ES_UUID.test(texto) ? texto : null);
       if (!imagenId && !archivoId) {
-        throw new ErrorDeHerramienta('Indica el archivo por su id (de ver_pendiente) o la dirección de una imagen de la descripción (/api/pendientes/imagenes/…).');
+        throw new ErrorDeHerramienta('Indica el archivo por su id (de ver_pendiente), el de un adjunto del buzón (buzon/archivos/…, de ver_buzon) o la dirección de una imagen de la descripción (/api/pendientes/imagenes/…).');
       }
-      const respuesta = await api('GET', imagenId ? `/imagenes/${imagenId}` : `/archivos/${archivoId}`, undefined, { respuesta: true });
+      const respuesta = await api('GET', imagenId ? `/imagenes/${imagenId}` : `${raiz}/${archivoId}`, undefined, { respuesta: true });
       const tipo = (respuesta.headers.get('content-type') ?? 'application/octet-stream').split(';')[0];
       const bytes = Number(respuesta.headers.get('content-length')) || null;
       const disposicion = respuesta.headers.get('content-disposition') ?? '';
@@ -1710,7 +2026,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const conEnlace = async (nota) => {
         await respuesta.body?.cancel();
         if (!archivoId) throw new ErrorDeHerramienta('Esta imagen de la descripción es demasiado grande para mostrarla aquí; ábrela desde el tablero.');
-        const { url } = await api('GET', `/archivos/${archivoId}/enlace`);
+        const { url } = await api('GET', `${raiz}/${archivoId}/enlace`);
         const enlace = `${urlPublica}${url}`;
         const comillas = (valor) => `'${valor.replace(/'/g, "'\\''")}'`;
         return {
@@ -1750,9 +2066,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     },
 
     async adjuntar_desde_url(args) {
-      const id = await idDePendiente(args.pendiente);
-      const donde = args.donde ?? 'pendiente';
-      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const { donde, enlace: destino, ...a } = await destinoDe(args);
       const direccion = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : args.archivo?.download_url;
       if (typeof direccion !== 'string' || !direccion) throw new ErrorDeHerramienta('Indica la dirección del archivo (url).');
       const maximo = donde === 'descripcion' ? MAX_IMAGEN_DESCRIPCION : MAX_DESDE_URL;
@@ -1780,17 +2094,15 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         throw error;
       }
       const nombre = String(args.nombre ?? '').trim() || String(args.archivo?.file_name ?? '').split(/[\\/]/).pop().trim() || descargado.nombre;
-      const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido: descargado.contenido, tipo: descargado.tipo, mensaje: args.mensaje });
-      return { ...hecho, enlace: enlace(id) };
+      const hecho = await adjuntar(api, { ...a, donde, nombre, contenido: descargado.contenido, tipo: descargado.tipo, mensaje: args.mensaje });
+      return { ...hecho, enlace: destino };
     },
 
     async preparar_subida(args) {
-      const id = await idDePendiente(args.pendiente);
-      const donde = args.donde ?? 'pendiente';
-      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const { donde, enlace: destino, ...a } = await destinoDe(args);
       const nombre = String(args.nombre ?? '').split(/[\\/]/).pop().trim();
       if (!nombre) throw new ErrorDeHerramienta('Indica el nombre del archivo, con su extensión.');
-      const { url, vence_en: venceEn } = subidas.preparar(usuario, { pendienteId: id, donde, nombre, mensaje: args.mensaje ?? null });
+      const { url, vence_en: venceEn } = subidas.preparar(usuario, { ...a, donde, nombre, mensaje: args.mensaje ?? null });
       return {
         ...formasDeSubir(url),
         url,
@@ -1798,14 +2110,12 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           + 'comando_simple en cualquier terminal con curl, también PowerShell o cmd en Windows (hasta 8 MB), o python en un entorno de código. '
           + 'Cada parte responde con JSON y la última dice "listo": true. El enlace es de un solo uso: si algo falla a medias, pide otro.',
         vence_en: venceEn,
-        pendiente: enlace(id),
+        [a.conversacionId ? 'conversacion' : 'pendiente']: destino,
       };
     },
 
     async adjuntar_base64(args) {
-      const id = await idDePendiente(args.pendiente);
-      const donde = args.donde ?? 'pendiente';
-      if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
+      const { donde, enlace: destino, ...a } = await destinoDe(args);
       const nombre = String(args.nombre ?? '').split(/[\\/]/).pop().trim();
       if (!nombre) throw new ErrorDeHerramienta('Indica el nombre del archivo, con su extensión.');
       const texto = String(args.contenido_base64 ?? '').replace(/^data:[^,]*;base64,/i, '').replace(/\s+/g, '');
@@ -1815,8 +2125,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (contenido.length > TAMANO_PARTE) {
         throw new ErrorDeHerramienta(`Pesa más de ${TAMANO_PARTE / 1024 / 1024} MB: usa preparar_subida o adjuntar_desde_url.`);
       }
-      const hecho = await adjuntar(api, { pendienteId: id, donde, nombre, contenido, tipo: tipoDeArchivo(contenido), mensaje: args.mensaje });
-      return { ...hecho, enlace: enlace(id) };
+      const hecho = await adjuntar(api, { ...a, donde, nombre, contenido, tipo: tipoDeArchivo(contenido), mensaje: args.mensaje });
+      return { ...hecho, enlace: destino };
     },
 
     async listar_observaciones(args) {
@@ -1884,6 +2194,12 @@ const respuesta = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fallo = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 // Un mensaje JSON-RPC → su respuesta, o null si era una notificación (no lleva respuesta).
+const ERRORES_DE_ESPERA = {
+  espera_circular: 'Eso cerraría un círculo: ese pendiente ya espera (directa o indirectamente) a este. No se cambió nada.',
+  espera_a_su_padre: 'Una parte y su padre no se pueden esperar: el padre ya termina después de todas sus partes.',
+  espera_invalida: 'Alguno de los pendientes de espera_a no existe, no lo puedes ver o es este mismo.',
+  fecha_limite_invalida: 'Esa fecha límite no existe: va como AAAA-MM-DD, por ejemplo 2026-12-20.',
+};
 // `api(method, ruta, body)` llama al API como la persona; si el API contesta con error, lanza un Error con status y codigo.
 export async function atenderMensaje(mensaje, contexto) {
   if (!mensaje || typeof mensaje !== 'object' || mensaje.jsonrpc !== '2.0' || typeof mensaje.method !== 'string') {
@@ -1923,6 +2239,7 @@ export async function atenderMensaje(mensaje, contexto) {
         // corrija; uno inesperado se anota y va genérico.
         const texto = error instanceof ErrorDeHerramienta ? error.message
           : error.codigo === 'tipo_invalido' ? `Ese tipo no es de los del área del pendiente. ${await herramientas[TIPOS_POR_AREA]()}`
+          : ERRORES_DE_ESPERA[error.codigo] ? ERRORES_DE_ESPERA[error.codigo]
           : error.codigo ? `El API de Pendientes respondió ${error.status}: ${error.codigo}`
             : (console.error(`MCP ${nombre}:`, error), 'Error interno al ejecutar la herramienta.');
         return respuesta(id, { content: [{ type: 'text', text: texto }], isError: true });

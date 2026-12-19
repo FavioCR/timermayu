@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react"
 import { Check, Download, Eraser, LoaderCircle, Pencil, Plus, SendHorizontal, Trash2, Undo2, X } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "cn"
 
 import { ICONOS, esImagenVisible } from "@/components/archivos"
+import { CampoConEtiquetas } from "@/components/campo-etiquetas"
 import { Button } from "@/components/ui/button"
-import { Textarea } from "@/components/ui/textarea"
-import { api, urlDeArchivoDelBuzon, type ArchivoBuzon } from "@/lib/api"
+import { api, urlDeArchivoDelBuzon, type ArchivoBuzon, type Pendiente, type Perfil } from "@/lib/api"
 import { MAX_ADJUNTOS, abrirDelBuzon, esVideo, nuevoAdjunto, seVe, soltarAdjuntos, type Adjunto } from "@/lib/buzon"
 import { claseDeArchivo, tamanoLegible } from "@/lib/archivos"
 
@@ -28,6 +28,9 @@ export function VistaPreviaAdjuntos({
   onEnviar,
   avance,
   textoInicial,
+  personas,
+  pendientes,
+  conIA,
   arriba,
 }: {
   adjuntos: Adjunto[]
@@ -37,6 +40,10 @@ export function VistaPreviaAdjuntos({
   // Mientras se suben: de 0 a 1 (null: todavía no se envió).
   avance: number | null
   textoInicial: string
+  // A quiénes se puede mencionar y qué pendientes enlazar en el comentario.
+  personas: Perfil[]
+  pendientes: Map<number, Pendiente>
+  conIA: boolean
   // A quién se le manda o a qué se responde.
   arriba?: string
 }) {
@@ -122,15 +129,13 @@ export function VistaPreviaAdjuntos({
           </div>
           <div className="flex flex-col gap-2 border-t px-3 py-2.5">
             <div className="flex items-end gap-2">
-              <Textarea
+              <CampoConEtiquetas
                 value={texto}
-                onChange={(event) => setTexto(event.target.value)}
-                onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    enviar()
-                  }
-                }}
+                onTexto={setTexto}
+                onEnviar={enviar}
+                personas={personas}
+                pendientes={pendientes}
+                conIA={conIA}
                 maxLength={MAX_MENSAJE}
                 rows={1}
                 autoFocus

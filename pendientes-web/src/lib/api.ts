@@ -70,7 +70,16 @@ export type Pendiente = {
   padre_numero: number | null
   partes_total: number
   partes_hechas: number
+  // Su lugar entre las partes de su padre (null: sin acomodar, va al final).
+  orden_parte: number | null
+  // Para qué día es (AAAA-MM-DD, en la hora del equipo); pasado ese día sin estar hecho, está vencido.
+  fecha_limite: string | null
+  // A cuáles espera: mientras falte alguno está «en espera» (solo avisa: se puede empezar igual).
+  espera_a: Espera[]
 }
+
+// numero: null si es de una organización que no ve todo el equipo.
+export type Espera = { id: string; numero: number | null; hecha: boolean }
 
 export type Casilla = { id: string; texto: string; hecho_en: string | null; hecho_por: string | null }
 
@@ -110,7 +119,9 @@ export type CambiosChecklist = Partial<
 export type PendienteDetalle = Pendiente & { descripcion: string | null }
 
 export type CambiosPendiente = Partial<
-  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores" | "recordar_en" | "padre_id"> & {
+  Pick<Pendiente, "texto" | "proyecto_id" | "area_id" | "estado" | "tipo" | "perfil_id" | "etiquetas" | "revisores" | "recordar_en" | "padre_id" | "fecha_limite"> & {
+    // Ids de los pendientes que espera.
+    espera_a: string[]
     descripcion: string | null
     urgente: boolean
   }
@@ -249,22 +260,32 @@ export type Anuncio = {
   leido: boolean
 }
 
-// Buzón: una conversación de a dos, un grupo o una sugerencia (para un área o para algunas personas, quizá anónima: entonces
-// creado_por es null para todos menos para quien la dejó, y sus mensajes salen como «Anónimo»).
+// Buzón: una conversación de a dos, un grupo o una sugerencia (para una organización, un proyecto, un área o algunas personas, quizá
+// anónima: entonces creado_por es null para todos menos para quien la dejó, sus mensajes salen como «Anónimo» y quien la recibe
+// solo se ve a sí en miembros).
 export type Conversacion = {
   id: string
   tipo: "directa" | "grupo" | "sugerencia"
   titulo: string | null
+  // Los grupos que lleva el tablero, dentro de cada organización: el general («Mayugo > General») y el de cada área («Mayugo >
+  // Desarrollo», con el color del área). Su gente y su nombre no se cambian a mano.
+  // «ia»: el chat a solas con la IA del tablero (aparece si está configurada).
+  automatico: "general" | "area" | "ia" | null
+  organizacion: { id: string; nombre: string; color: string } | null
+  color: string | null
   anonima: boolean
   creado_por: string | null
   mia: boolean
-  area_id: string | null
+  // Para quién es una sugerencia: «Mayugo», «Mayugo › Vendeizi», «Desarrollo» o «3 personas».
+  para: string | null
   estado: "abierta" | "respondida" | "cerrada" | null
   pendiente_id: string | null
   pendiente_numero: number | null
   miembros: { perfil_id: string; leido_en: string | null }[]
   ultimo: MensajeBuzon | null
   sin_leer: number
+  // En cuántos de los no leídos me mencionan (@): avisan aunque esté silenciada.
+  menciones: number
   silenciada: boolean
   archivada: boolean
   creado_en: string
@@ -283,10 +304,14 @@ export type MensajeBuzon = {
   autor: string
   via: string | null
   anonimo: boolean
+  // Solo en los de la IA: quién la llamó y qué hizo en el tablero.
+  ia: { pedida_por: string; pedida_por_id: string | null; acciones: string[] } | null
   mio: boolean
   // Vacío si el mensaje es solo adjuntos.
   texto: string
   archivos: ArchivoBuzon[]
+  // Una por persona; perfil_id es null si es de quien dejó una sugerencia anónima.
+  reacciones: { emoji: string; perfil_id: string | null; autor: string; mia: boolean }[]
   creado_en: string
   respuesta: { id: string; borrado: true } | { id: string; borrado?: undefined; perfil_id: string | null; autor: string; extracto: string } | null
 }
@@ -294,7 +319,7 @@ export type MensajeBuzon = {
 export type NuevaConversacion =
   | { tipo: "directa"; con: string; texto?: string }
   | { tipo: "grupo"; titulo: string; miembros: string[]; texto?: string }
-  | { tipo: "sugerencia"; titulo: string; texto: string; anonima: boolean; area_id?: string | null; personas?: string[] }
+  | { tipo: "sugerencia"; titulo: string; texto: string; anonima: boolean; organizacion_id?: string; proyecto_id?: string; area_id?: string; personas?: string[] }
 
 export type CambiosConversacion = { silenciada?: boolean; archivada?: boolean; titulo?: string; agregar?: string[]; salir?: boolean; estado?: "abierta" | "cerrada" }
 
@@ -336,6 +361,9 @@ export type TipoActividad =
   | "recomendacion_ia"
   | "parte"
   | "partes_terminadas"
+  | "espera"
+  | "ya_te_toca"
+  | "fecha_limite"
   | "urgente"
   | "urgente_sin_cumplir"
   | "checklist_sin_terminar"
@@ -576,12 +604,14 @@ const MENSAJES: Record<string, string> = {
   correo_invalido: "Ese correo no parece válido.",
   telefono_invalido: "Escribe el teléfono con código de país, por ejemplo +506 8888 8888.",
   comentario_invalido: "Escribe el mensaje (máximo 2000 caracteres).",
+  grupo_automatico: "Ese grupo lo lleva el tablero: su gente es la de la organización o el área.",
+  emoji_invalido: "Elige un solo emoji.",
   solo_el_autor: "Solo quien lo escribió lo puede cambiar o borrar.",
   mensaje_invalido: "Escribe el mensaje (máximo 4000 caracteres).",
   buzon_con_perfil: "El buzón es de cada persona: entra con tu perfil.",
   contigo_mismo: "Elige a otra persona.",
   personas_invalidas: "Alguna de esas personas ya no está. Recarga la página.",
-  sin_destinatarios: "Elige para qué área o para quiénes es (que no seas solo tú).",
+  sin_destinatarios: "Ahí no hay nadie más que tú: elige otro destino o a algunas personas.",
   la_dejaste_tu: "Quien recibió la sugerencia es quien la vuelve pendiente.",
   ya_es_pendiente: "Esta sugerencia ya se volvió pendiente.",
   aprobar_con_perfil: "Para aprobar, entra con tu perfil.",
@@ -602,6 +632,10 @@ const MENSAJES: Record<string, string> = {
   casillas_invalidas: "Escribe al menos una casilla (cada una de hasta 300 letras).",
   dias_invalidos: "Elige al menos un día.",
   hora_invalida: "La hora va como HH:MM.",
+  fecha_limite_invalida: "Esa fecha límite no es válida.",
+  espera_invalida: "Alguno de esos pendientes ya no existe o no lo puedes ver. Recarga la página.",
+  espera_a_su_padre: "Una parte y su pendiente padre no se pueden esperar: el padre ya termina después de todas.",
+  espera_circular: "Se esperarían en círculo: ese pendiente ya espera a este.",
   recordar_en_invalido: "Esa fecha y hora no es válida.",
   titulo_invalido: "Escribe un título.",
   demasiadas_casillas: "Ya tiene el máximo de casillas.",
@@ -1062,6 +1096,9 @@ export const api = {
     pedir<{ pendiente: PendienteDetalle }>(credenciales, "GET", `/${id}`).then((data) => data.pendiente),
   actualizar: (credenciales: string, id: string, cambios: CambiosPendiente) =>
     pedir<{ pendiente: Pendiente }>(credenciales, "PATCH", `/${id}`, cambios).then((data) => data.pendiente),
+  // Acomoda las partes; con esperas, además cada una espera a la anterior (sin ninguna parte, dejan de esperarse).
+  ponerEnOrden: (credenciales: string, id: string, partes: string[], esperas: boolean) =>
+    pedir<{ partes: Pendiente[] }>(credenciales, "PUT", `/${id}/en-orden`, { partes, esperas }).then((data) => data.partes),
   borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/${id}`),
   // Vuelve a Por hacer con otra persona como responsable; conserva historial, chat y archivos.
   traspasar: (credenciales: string, id: string, perfilId: string, nota: string) =>
@@ -1230,7 +1267,7 @@ export const api = {
     listar: (credenciales: string) => pedir<{ conversaciones: Conversacion[] }>(credenciales, "GET", "/buzon").then((data) => data.conversaciones),
     // Los últimos mensajes, o los anteriores a `antes`.
     abrir: (credenciales: string, id: string, antes?: string) =>
-      pedir<{ conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: boolean }>(
+      pedir<{ conversacion: Conversacion; mensajes: MensajeBuzon[]; hay_mas: boolean; ia: { paso: string | null } | null }>(
         credenciales,
         "GET",
         `/buzon/${id}${antes ? `?antes=${encodeURIComponent(antes)}` : ""}`
@@ -1257,6 +1294,9 @@ export const api = {
     // Un enlace que sirve sin contraseña por unas horas, para el <video>.
     enlace: (credenciales: string, id: string) => pedir<{ url: string }>(credenciales, "GET", `/buzon/archivos/${id}/enlace`).then((data) => data.url),
     borrar: (credenciales: string, mensajeId: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/buzon/mensajes/${mensajeId}`),
+    // null quita la que se había puesto.
+    reaccionar: (credenciales: string, mensajeId: string, emoji: string | null) =>
+      pedir<{ mensaje: MensajeBuzon }>(credenciales, "PUT", `/buzon/mensajes/${mensajeId}/reaccion`, { emoji }).then((data) => data.mensaje),
     leida: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "POST", `/buzon/${id}/leida`),
     // Salirse de un grupo devuelve { ok: true } (ya no se ve).
     actualizar: (credenciales: string, id: string, cambios: CambiosConversacion) =>

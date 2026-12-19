@@ -294,6 +294,12 @@ export const KanbanProvider = <
       return;
     }
 
+    // Ajuste local: sobre algo que no es tarjeta ni columna (la zona para hacerlo parte de otro) no se mueve.
+    if (!overItem && !columns.some((col) => col.id === over.id)) {
+      onDragOver?.(event);
+      return;
+    }
+
     const activeColumn = activeItem.column;
     const overColumn =
       overItem?.column ||
@@ -322,6 +328,10 @@ export const KanbanProvider = <
     const { active, over } = event;
 
     if (!over || active.id === over.id) {
+      return;
+    }
+
+    if (!data.some((item) => item.id === over.id) && !columns.some((col) => col.id === over.id)) {
       return;
     }
 

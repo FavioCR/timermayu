@@ -82,6 +82,14 @@ export function describir(actividad, yo) {
       return `${datos.quitada ? 'sacó' : 'agregó'} #${datos.numero} ${datos.quitada ? 'de las partes de' : 'como parte de'} ${titulo}`;
     case 'partes_terminadas':
       return `terminó la última parte de ${titulo}: ${datos.total === 1 ? 'su parte está hecha' : `las ${datos.total} partes están hechas`} y ya se puede cerrar`;
+    case 'ya_te_toca':
+      return datos.numero ? `terminó #${datos.numero} «${datos.texto}»: ya te toca ${titulo}` : `ya te toca ${titulo}: no espera a nadie más`;
+    case 'espera': {
+      const lista = (numeros = []) => unir(numeros.map((numero) => `#${numero}`)) || 'otro pendiente';
+      return datos.agregadas?.length || !datos.quitadas?.length ? `puso ${titulo} a esperar a ${lista(datos.agregadas)}` : `${titulo} ya no espera a ${lista(datos.quitadas)}`;
+    }
+    case 'fecha_limite':
+      return datos.a ? `puso ${titulo} para el ${datos.a.split('-').reverse().join('/')}` : `le quitó la fecha límite a ${titulo}`;
     case 'aviso_ia':
       return `${datos.menciones?.includes(yo) ? 'te avisó' : `avisó a ${unir((datos.avisados ?? []).map((a) => a.nombre))}`} de un mensaje de ${datos.de} en ${titulo}`;
     case 'urgente':

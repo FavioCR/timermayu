@@ -3770,6 +3770,136 @@ test('buzón: mensajes de a dos y en grupo, con no leídos, respuestas y avisos 
   assert.equal((await diego.data('GET', `/buzon/${grupo.id}`)).mensajes.at(-1).texto, 'salió del grupo');
 });
 
+test('buzón: cada organización compartida tiene su grupo y uno por área, con sus personas siempre al día', async (t) => {
+  const { data, call, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const [d, f, j] = [diego, favio, junior].map((quien) => quien.perfil.id);
+  const grupos = async (quien) => Object.fromEntries((await quien.data('GET', '/buzon')).conversaciones.filter((c) => c.tipo === 'grupo').map((c) => [c.titulo, c]));
+  const nombres = async (quien) => Object.keys(await grupos(quien)).sort();
+  const { area } = await data('POST', '/areas', { nombre: 'Ventas', color: '#DB2777', miembros: [d, f, j] });
+  assert.deepEqual(await nombres(diego), []);
+
+  // Solo lo ven sus involucrados; el del área, quienes están en las dos. Una privada no tiene grupo.
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Mayugo', color: '#6366F1', compartida: true, solo_involucrados: true, miembros: [d, f] });
+  await diego.data('POST', '/organizaciones', { nombre: 'Personal', compartida: false });
+  const deFavio = await grupos(favio);
+  assert.deepEqual(Object.keys(deFavio).sort(), ['Mayugo > General', 'Mayugo > Ventas']);
+  const { 'Mayugo > General': general, 'Mayugo > Ventas': ventas } = deFavio;
+  assert.deepEqual([general.automatico, general.organizacion, general.color], ['general', { id: organizacion.id, nombre: 'Mayugo', color: '#6366F1' }, '#6366F1']);
+  assert.deepEqual([ventas.automatico, ventas.organizacion.id, ventas.area_id, ventas.color], ['area', organizacion.id, area.id, '#DB2777']);
+  assert.deepEqual(ventas.miembros.map((m) => m.perfil_id).sort(), [d, f].sort());
+  assert.deepEqual(await nombres(junior), []);
+
+  // Quien entra ve lo anterior, ya leído.
+  await diego.data('POST', `/buzon/${ventas.id}/mensajes`, { texto: 'Hola, ventas' });
+  assert.equal((await grupos(favio))['Mayugo > Ventas'].sin_leer, 1);
+  await diego.data('PATCH', `/organizaciones/${organizacion.id}`, { miembros: [d, f, j] });
+  assert.equal((await grupos(junior))['Mayugo > Ventas'].sin_leer, 0);
+  assert.equal((await junior.data('GET', `/buzon/${ventas.id}`)).mensajes[0].texto, 'Hola, ventas');
+
+  // A quien sacan del área le desaparece ese chat; a quien sacan de la organización, todos los de ella.
+  await data('PATCH', `/areas/${area.id}`, { miembros: [d, j], nombre: 'Comercial' });
+  assert.deepEqual(await nombres(favio), ['Mayugo > General']);
+  assert.equal((await favio.call('GET', `/buzon/${ventas.id}`)).status, 404);
+  assert.equal((await favio.call('POST', `/buzon/${ventas.id}/mensajes`, { texto: 'x' })).status, 404);
+  await diego.data('PATCH', `/organizaciones/${organizacion.id}`, { miembros: [d, f] });
+  assert.deepEqual(await nombres(junior), []);
+
+  // Su gente y su nombre no se tocan a mano; silenciarlo sí.
+  for (const cambio of [{ salir: true }, { titulo: 'Otro' }, { agregar: [j] }]) assert.equal((await diego.call('PATCH', `/buzon/${general.id}`, cambio)).status, 422);
+  assert.equal((await diego.data('PATCH', `/buzon/${general.id}`, { silenciada: true })).conversacion.silenciada, true);
+
+  // Si se borra el área, lo conversado queda como un grupo común. Al volverla privada solo queda su dueño.
+  assert.equal((await call('DELETE', `/areas/${area.id}`)).status, 200);
+  assert.deepEqual([(await grupos(diego))['Mayugo > Comercial'].automatico, (await diego.data('GET', `/buzon/${ventas.id}`)).mensajes.length], [null, 1]);
+  await diego.data('PATCH', `/organizaciones/${organizacion.id}`, { compartida: false });
+  assert.deepEqual(await nombres(favio), []);
+});
+
+test('buzón: una sugerencia para toda una organización o sobre un proyecto', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Mayugo', compartida: true, miembros: [diego.perfil.id, favio.perfil.id] });
+  const { proyecto } = await diego.data('POST', '/proyectos', { nombre: 'Vendeizi', organizacion_id: organizacion.id });
+  const dejar = async (quien, datos) => (await quien.data('POST', '/buzon', { tipo: 'sugerencia', titulo: 'Idea', texto: 'Una idea', ...datos })).conversacion;
+  const sugerencias = async (quien) => (await quien.data('GET', '/buzon')).conversaciones.filter((c) => c.tipo === 'sugerencia');
+
+  // Les llega a sus involucrados, y a nadie más. Siendo anónima, la lista de personas no delata a quien falta.
+  const anonima = await dejar(diego, { organizacion_id: organizacion.id, anonima: true });
+  assert.deepEqual([anonima.para, anonima.miembros.length], ['Mayugo', 2]);
+  const [recibida] = await sugerencias(favio);
+  assert.deepEqual([recibida.para, recibida.creado_por, recibida.miembros.map((m) => m.perfil_id)], ['Mayugo', null, [favio.perfil.id]]);
+  assert.ok(!JSON.stringify(recibida).includes(diego.perfil.id));
+  assert.deepEqual(await sugerencias(junior), []);
+
+  // Sobre un proyecto: al volverse pendiente, va a ese proyecto.
+  const sobre = await dejar(diego, { proyecto_id: proyecto.id });
+  assert.equal(sobre.para, 'Mayugo › Vendeizi');
+  const { pendiente } = await favio.data('POST', `/buzon/${sobre.id}/pendiente`, { texto: 'Hacer la idea' });
+  assert.equal(pendiente.proyecto_id, proyecto.id);
+
+  // Una privada de otra persona no se puede elegir.
+  const { organizacion: privada } = await diego.data('POST', '/organizaciones', { nombre: 'Mía', compartida: false });
+  assert.equal((await favio.call('POST', '/buzon', { tipo: 'sugerencia', titulo: 'A', texto: 'B', organizacion_id: privada.id })).status, 422);
+});
+
+test('buzón: cuenta en cuántos mensajes sin leer lo mencionan, también si la silenció', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const { conversacion } = await diego.data('POST', '/buzon', { tipo: 'grupo', titulo: 'Lanzamiento', miembros: [favio.perfil.id, junior.perfil.id] });
+  await favio.data('PATCH', `/buzon/${conversacion.id}`, { silenciada: true });
+  for (const texto of ['Hola a todos', '@favio, ¿ves #1?', 'Para @Faviola no', 'Gracias @Favio']) await diego.data('POST', `/buzon/${conversacion.id}/mensajes`, { texto });
+  const de = async (quien) => { const [c] = (await quien.data('GET', '/buzon')).conversaciones; return [c.sin_leer, c.menciones]; };
+  assert.deepEqual([await de(favio), await de(junior), await de(diego)], [[4, 2], [4, 0], [0, 0]]);
+  await favio.data('POST', `/buzon/${conversacion.id}/leida`);
+  assert.deepEqual(await de(favio), [0, 0]);
+});
+
+test('buzón: cada quien reacciona una vez a un mensaje, la cambia o la quita, sin revelar a quien es anónimo', async (t) => {
+  const { base, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const { conversacion } = await diego.data('POST', '/buzon', { tipo: 'directa', con: favio.perfil.id, texto: 'Listo el deploy' });
+  const { mensajes: [mensaje] } = await favio.data('GET', `/buzon/${conversacion.id}`);
+  assert.deepEqual(mensaje.reacciones, []);
+  const ruta = `/buzon/mensajes/${mensaje.id}/reaccion`;
+
+  // Le llega al instante a la otra persona, y no cuenta como mensaje sin leer.
+  await diego.data('POST', `/buzon/${conversacion.id}/leida`);
+  const eventos = await leerEventos(base, diego.headers, { alConectar: () => favio.call('PUT', ruta, { emoji: '👍' }) });
+  assert.deepEqual(eventos, [{ tipo: 'buzon', conversacion_id: conversacion.id }]);
+  assert.equal((await diego.data('GET', '/buzon')).conversaciones[0].sin_leer, 0);
+  await favio.data('PUT', ruta, { emoji: '❤️' });
+  const { mensaje: conDos } = await diego.data('PUT', ruta, { emoji: '😂' });
+  assert.deepEqual(conDos.reacciones, [
+    { emoji: '❤️', perfil_id: favio.perfil.id, autor: 'Favio', mia: false },
+    { emoji: '😂', perfil_id: diego.perfil.id, autor: 'Diego', mia: true },
+  ]);
+  assert.deepEqual((await favio.data('PUT', ruta, { emoji: null })).mensaje.reacciones.map((r) => r.autor), ['Diego']);
+
+  // Solo un emoji, solo quien está en la conversación y solo a mensajes.
+  for (const emoji of ['hola', '👍👍', '', 5, undefined]) assert.equal((await favio.call('PUT', ruta, { emoji })).status, 422);
+  assert.equal((await junior.call('PUT', ruta, { emoji: '👍' })).status, 404);
+  const { conversacion: grupo } = await diego.data('POST', '/buzon', { tipo: 'grupo', titulo: 'G', miembros: [favio.perfil.id] });
+  const { mensajes: [aviso] } = await diego.data('GET', `/buzon/${grupo.id}`);
+  assert.equal((await diego.call('PUT', `/buzon/mensajes/${aviso.id}/reaccion`, { emoji: '👍' })).status, 422);
+
+  // Quien dejó una sugerencia anónima reacciona sin que se sepa quién es.
+  const { conversacion: anonima } = await junior.data('POST', '/buzon', { tipo: 'sugerencia', titulo: 'Café', texto: 'Más café', anonima: true, personas: [diego.perfil.id] });
+  const { mensaje: respuesta } = await diego.data('POST', `/buzon/${anonima.id}/mensajes`, { texto: 'Va' });
+  assert.equal((await junior.data('PUT', `/buzon/mensajes/${respuesta.id}/reaccion`, { emoji: '🙏' })).mensaje.reacciones[0].mia, true);
+  const vista = await diego.data('GET', `/buzon/${anonima.id}`);
+  assert.deepEqual(vista.mensajes.at(-1).reacciones, [{ emoji: '🙏', perfil_id: null, autor: 'Anónimo', mia: false }]);
+  assert.ok(!JSON.stringify(vista).includes(junior.perfil.id));
+});
+
 test('buzón: una sugerencia anónima no dice quién la dejó, se responde y se vuelve pendiente', async (t) => {
   const { data, entrarComo } = await startServer(t);
   const diego = await entrarComo('Diego');
@@ -3783,10 +3913,10 @@ test('buzón: una sugerencia anónima no dice quién la dejó, se responde y se 
   });
   assert.deepEqual([conversacion.estado, conversacion.mia, conversacion.creado_por], ['abierta', true, junior.perfil.id]);
 
-  // Quienes la reciben no ven quién fue: ni en la conversación, ni en sus miembros, ni en los mensajes.
+  // Quienes la reciben no ven quién fue: ni en la conversación, ni en sus miembros (solo se ven a sí), ni en los mensajes.
   const vista = await favio.data('GET', `/buzon/${conversacion.id}`);
   assert.deepEqual([vista.conversacion.creado_por, vista.conversacion.mia, vista.conversacion.anonima], [null, false, true]);
-  assert.deepEqual(vista.conversacion.miembros.map((m) => m.perfil_id).sort(), [diego.perfil.id, favio.perfil.id].sort());
+  assert.deepEqual(vista.conversacion.miembros.map((m) => m.perfil_id), [favio.perfil.id]);
   assert.deepEqual(vista.mensajes.map((m) => [m.autor, m.perfil_id, m.anonimo]), [['Anónimo', null, true]]);
   assert.ok(!JSON.stringify(vista).includes(junior.perfil.id));
   assert.ok(!JSON.stringify(vista).includes('Junior'));
@@ -3896,4 +4026,152 @@ test('buzón: adjuntos (fotos y archivos, también por partes) que solo ven sus 
   assert.ok(!blobs(dataDir).includes(sha(grande)));
   await diego.call('DELETE', `/buzon/mensajes/${conFoto.id}`);
   assert.ok(!blobs(dataDir).includes(sha(PNG)));
+});
+
+test('esperas: un pendiente espera a otros, le avisa a su responsable cuando le toca y no deja círculos', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const crear = async (texto, extra = {}) => (await diego.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  const ver = async (id) => (await diego.data('GET', `/${id}`)).pendiente;
+  const toques = async (id) => (await favio.data('GET', '/notificaciones')).notificaciones
+    .filter((n) => n.actividad.pendiente_id === id && n.actividad.tipo === 'ya_te_toca');
+
+  const padre = await crear('Integrar Instagram');
+  const a = await crear('Conectar la cuenta', { padre_id: padre.id, fecha_limite: '2026-12-20' });
+  const b = await crear('Recibir los mensajes', { padre_id: padre.id });
+  const c = await crear('Responder', { padre_id: padre.id, perfil_id: favio.perfil.id, espera_a: [a.id, b.id] });
+  assert.equal(a.fecha_limite, '2026-12-20');
+  assert.deepEqual(c.espera_a, [{ id: a.id, numero: a.numero, hecha: false }, { id: b.id, numero: b.numero, hecha: false }]);
+
+  // Ni a sí mismo, ni en círculo, ni a su padre, ni algo que no existe; la fecha tiene que existir.
+  const error = async (id, cambios) => (await diego.data('PATCH', `/${id}`, cambios)).error;
+  assert.equal(await error(a.id, { espera_a: [a.id] }), 'espera_invalida');
+  assert.equal(await error(a.id, { espera_a: [c.id] }), 'espera_circular');
+  assert.deepEqual((await ver(a.id)).espera_a, []);
+  assert.equal(await error(a.id, { espera_a: [padre.id] }), 'espera_a_su_padre');
+  assert.equal(await error(padre.id, { espera_a: [a.id] }), 'espera_a_su_padre');
+  assert.equal(await error(a.id, { espera_a: ['no-existe'] }), 'espera_invalida');
+  assert.equal(await error(a.id, { fecha_limite: '2026-02-30' }), 'fecha_limite_invalida');
+  const suelto = await crear('Suelto', { espera_a: [padre.id] });
+  assert.equal(await error(suelto.id, { padre_id: padre.id }), 'espera_a_su_padre');
+
+  // Solo al terminar el último le toca, una vez. En espera no impide empezarlo.
+  await diego.data('PATCH', `/${a.id}`, { estado: 'hecho' });
+  assert.equal((await toques(c.id)).length, 0);
+  assert.equal((await favio.data('PATCH', `/${c.id}`, { estado: 'haciendo' })).pendiente.estado, 'haciendo');
+  await diego.data('PUT', '/orden', { items: [{ id: b.id, estado: 'hecho' }] });
+  assert.equal((await toques(c.id)).length, 1);
+  assert.equal((await toques(c.id))[0].actividad.datos.numero, b.numero);
+
+  // Si uno vuelve a abrirse, vuelve a esperar; al borrarlo, le toca otra vez.
+  await diego.data('PATCH', `/${b.id}`, { estado: 'haciendo' });
+  assert.deepEqual((await ver(c.id)).espera_a.map((e) => e.hecha), [true, false]);
+  assert.equal((await diego.call('DELETE', `/${b.id}`)).status, 200);
+  assert.deepEqual((await ver(c.id)).espera_a.map((e) => e.id), [a.id]);
+  assert.equal((await toques(c.id)).length, 2);
+
+  // Arrastrar a Hecho a varios de los que espera avisa una sola vez; completar las casillas también cuenta.
+  const d = await crear('Uno'); const e = await crear('Dos');
+  const f = await crear('Después de los dos', { perfil_id: favio.perfil.id, espera_a: [d.id, e.id] });
+  await diego.data('PUT', '/orden', { items: [{ id: d.id, estado: 'hecho' }, { id: e.id, estado: 'hecho' }] });
+  assert.equal((await toques(f.id)).length, 1);
+  const g = await crear('Con casillas');
+  const h = await crear('Después de las casillas', { perfil_id: favio.perfil.id, espera_a: [g.id] });
+  const { pendiente: conCasilla } = await diego.data('POST', `/${g.id}/casillas`, { texto: 'Única' });
+  await diego.data('PATCH', `/casillas/${conCasilla.casillas[0].id}`, { hecha: true });
+  assert.equal((await ver(g.id)).estado, 'hecho');
+  assert.equal((await toques(h.id)).length, 1);
+});
+
+test('en orden: las partes quedan una detrás de otra y se les puede quitar; lo de fuera no se toca', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const crear = async (texto, extra = {}) => (await diego.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  const padre = await crear('Funcionalidad');
+  const fuera = await crear('De otro lado');
+  const [uno, dos, tres] = [await crear('Uno', { padre_id: padre.id, espera_a: [fuera.id] }), await crear('Dos', { padre_id: padre.id }), await crear('Tres', { padre_id: padre.id })];
+  // Antes estaba al revés: se reemplaza sin chocar con el círculo.
+  await diego.data('PATCH', `/${uno.id}`, { espera_a: [fuera.id, tres.id] });
+  const esperas = ({ partes }) => Object.fromEntries(partes.map((p) => [p.texto, p.espera_a.map((e) => e.numero)]));
+  assert.deepEqual(esperas(await diego.data('PUT', `/${padre.id}/en-orden`, { partes: [uno.id, dos.id, tres.id] })),
+    { Uno: [fuera.numero], Dos: [uno.numero], Tres: [dos.numero] });
+  assert.equal((await diego.data('PUT', `/${padre.id}/en-orden`, { partes: [uno.id, fuera.id] })).error, 'espera_invalida');
+  assert.deepEqual(esperas(await diego.data('PUT', `/${padre.id}/en-orden`, { partes: [] })), { Uno: [fuera.numero], Dos: [], Tres: [] });
+
+  // Solo acomodarlas no cambia a quién espera cada una; una nueva va al final y, al salir del padre, pierde su lugar.
+  await diego.data('PATCH', `/${tres.id}`, { espera_a: [uno.id] });
+  const acomodadas = await diego.data('PUT', `/${padre.id}/en-orden`, { partes: [tres.id, uno.id, dos.id], esperas: false });
+  assert.deepEqual(esperas(acomodadas), { Uno: [fuera.numero], Dos: [], Tres: [uno.numero] });
+  const lugares = async () => Object.fromEntries((await diego.data('GET', '')).pendientes.filter((p) => p.padre_id === padre.id).map((p) => [p.texto, p.orden_parte]));
+  await crear('Cuatro', { padre_id: padre.id });
+  assert.deepEqual(await lugares(), { Tres: 1, Uno: 2, Dos: 3, Cuatro: null });
+  await diego.data('PATCH', `/${uno.id}`, { padre_id: null });
+  await diego.data('PATCH', `/${uno.id}`, { padre_id: padre.id });
+  assert.equal((await lugares()).Uno, null);
+});
+
+test('esperas: de lo que es de una organización privada no se dice el número ni el título', async (t) => {
+  const { entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Secreta', compartida: false });
+  const { proyecto } = await diego.data('POST', '/proyectos', { nombre: 'Oculto', organizacion_id: organizacion.id });
+  const { pendiente: oculto } = await diego.data('POST', '', { texto: 'Nadie lo sabe', tipo: null, proyecto_id: proyecto.id });
+  const { pendiente: visible } = await diego.data('POST', '', { texto: 'Visible', tipo: null, perfil_id: favio.perfil.id, espera_a: [oculto.id] });
+  assert.deepEqual((await favio.data('GET', `/${visible.id}`)).pendiente.espera_a, [{ id: oculto.id, numero: null, hecha: false }]);
+  // Quien no lo ve no lo puede poner, y al cambiar las demás no lo quita sin saberlo.
+  const { pendiente: otro } = await favio.data('POST', '', { texto: 'Otro', tipo: null });
+  assert.equal((await favio.data('PATCH', `/${otro.id}`, { espera_a: [oculto.id] })).error, 'espera_invalida');
+  assert.equal((await favio.data('PATCH', `/${visible.id}`, { espera_a: [otro.id] })).pendiente.espera_a.length, 2);
+  await favio.data('PATCH', `/${visible.id}`, { espera_a: [] });
+  await diego.data('PATCH', `/${oculto.id}`, { estado: 'hecho' });
+  const [aviso] = (await favio.data('GET', '/notificaciones')).notificaciones.filter((n) => n.actividad.tipo === 'ya_te_toca');
+  assert.deepEqual(aviso.actividad.datos, {});
+  assert.doesNotMatch(JSON.stringify(await favio.data('GET', `/${visible.id}/actividad`)), /Nadie lo sabe/);
+});
+
+test('IA: conoce las partes, esperas y fechas; lo que sale de una parte queda en el mismo trabajo, y las partes no se miran solas', async (t) => {
+  let respuesta = null;
+  const proveedor = await startProveedor(t, async () => (
+    { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(respuesta) }] }] } }));
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaRecomendacionMs: 20 });
+  const diego = await entrarComo('Diego');
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-partes' } });
+  await data('PUT', '/memoria', { texto: 'Junior sabe de frontend', version: 0 });
+  const { organizacion } = await diego.data('POST', '/organizaciones', { nombre: 'Secreta', compartida: false });
+  const { proyecto } = await diego.data('POST', '/proyectos', { nombre: 'Oculto', organizacion_id: organizacion.id });
+  const crear = async (texto, extra = {}) => (await diego.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  respuesta = { hace_falta: false, mensaje: '', acciones: [] };
+  const padre = await crear('Integrar Instagram');
+  const una = await crear('Conectar la cuenta', { padre_id: padre.id, perfil_id: diego.perfil.id, fecha_limite: '2026-12-20' });
+  const dos = await crear('Recibir los mensajes', { padre_id: padre.id, espera_a: [una.id] });
+  await crear('Parte reservada', { padre_id: padre.id, proyecto_id: proyecto.id });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  // La automática miró una sola vez: el trabajo entero.
+  const recomendaciones = () => proveedor.pedidos.filter((p) => /recomiendes cómo abordarlo/.test(p.cuerpo.system_instruction)).map((p) => p.cuerpo);
+  assert.equal(recomendaciones().length, 1);
+
+  const recomendar = async (id) => {
+    const { trabajo } = await diego.data('POST', `/${id}/recomendacion`);
+    let listo;
+    do listo = await diego.data('GET', `/ia/sugerir/${trabajo}`); while (listo.estado === 'pensando');
+    const pedido = recomendaciones().at(-1);
+    return { comentario: listo.comentario, instruccion: pedido.system_instruction, texto: typeof pedido.input === 'string' ? pedido.input : pedido.input[0].text };
+  };
+  respuesta = { hace_falta: true, mensaje: 'Falta responder.', acciones: [
+    { tipo: 'crear_pendiente', titulo: 'Que el agente responda', detalle: null, casillas: [], dias: [], hora: null, responsable: null, proyecto: null, motivo: '' }] };
+  const delPadre = await recomendar(padre.id);
+  assert.match(delPadre.instruccion, /Junior sabe de frontend/);
+  assert.match(delPadre.texto, /Ya está dividido en partes \(0 de 3 hechas\):/);
+  assert.match(delPadre.texto, new RegExp(`- #${una.numero} «Conectar la cuenta» \\(Por hacer; Diego; para el 2026-12-20\\)`));
+  assert.match(delPadre.texto, new RegExp(`- #${dos.numero} «Recibir los mensajes» \\(Por hacer; sin responsable; en espera de #${una.numero}\\)`));
+  assert.doesNotMatch(delPadre.texto, /Parte reservada/);
+  const deLaParte = await recomendar(dos.id);
+  assert.match(deLaParte.texto, new RegExp(`En espera de: #${una.numero}\\nEs una parte de #${padre.numero} «Integrar Instagram»`));
+  // La acción aceptada desde el padre o desde una parte queda como otra parte del mismo padre.
+  for (const { comentario } of [delPadre, deLaParte]) {
+    const { pendiente } = await diego.data('POST', `/comentarios/${comentario.id}/acciones/0`);
+    assert.equal(pendiente.padre_id, padre.id);
+  }
 });

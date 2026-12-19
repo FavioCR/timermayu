@@ -22,20 +22,25 @@ export class ErrorDeHerramienta extends Error {}
 
 // La primera parte crea el archivo con su tamaño total; las siguientes siguen donde quedó. Devuelve el archivo:
 // `subido` es null cuando ya está completo.
-async function subirParte(api, { pendienteId, donde, nombre, tamano, desde, parte, archivoId }) {
+async function subirParte(api, { pendienteId, conversacionId, donde, nombre, tamano, desde, parte, archivoId }) {
   if (desde === 0) {
-    const { archivo } = await api('POST', `/${pendienteId}/archivos${donde === 'chat' ? '?para=chat' : ''}`, parte, {
+    const ruta = conversacionId ? `/buzon/${conversacionId}/archivos` : `/${pendienteId}/archivos${donde === 'chat' ? '?para=chat' : ''}`;
+    const { archivo } = await api('POST', ruta, parte, {
       headers: { 'X-Nombre-Archivo': encodeURIComponent(nombre), 'X-Tamano': String(tamano) },
     });
     return archivo;
   }
-  const { archivo } = await api('POST', `/archivos/${archivoId}/partes?desde=${desde}`, parte);
+  const { archivo } = await api('POST', `${conversacionId ? '/buzon' : ''}/archivos/${archivoId}/partes?desde=${desde}`, parte);
   return archivo;
 }
 
-// Ya completo: si va al chat, el mensaje que lo lleva (el archivo queda como borrador hasta entonces).
-async function terminar(api, { pendienteId, donde, archivo, mensaje }) {
+// Ya completo: si va al chat o al buzón, el mensaje que lo lleva (el archivo queda como borrador hasta entonces).
+async function terminar(api, { pendienteId, conversacionId, donde, archivo, mensaje }) {
   const listo = { id: archivo.id, nombre: archivo.nombre, tipo: archivo.tipo, bytes: archivo.tamano };
+  if (conversacionId) {
+    const { mensaje: enviado } = await api('POST', `/buzon/${conversacionId}/mensajes`, { texto: mensaje ?? '', archivos: [archivo.id] });
+    return { archivo: listo, en: 'buzón', mensaje_id: enviado.id };
+  }
   if (donde !== 'chat') return { archivo: listo, en: 'archivos del pendiente' };
   const { comentario } = await api('POST', `/${pendienteId}/comentarios`, { texto: mensaje ?? '', archivos: [archivo.id] });
   return { archivo: listo, en: 'chat', mensaje_id: comentario.id };
@@ -58,7 +63,7 @@ async function imagenEnDescripcion(api, { pendienteId, contenido, nombre }) {
 }
 
 // Un archivo entero ya en memoria (descargado de una dirección).
-export async function adjuntar(api, { pendienteId, donde, nombre, contenido, tipo, mensaje }) {
+export async function adjuntar(api, { pendienteId, conversacionId, donde, nombre, contenido, tipo, mensaje }) {
   if (donde === 'descripcion') {
     if (!/^image\/(png|jpeg|gif|webp)$/.test(tipo)) throw new ErrorDeHerramienta('En la descripción solo van imágenes (PNG, JPEG, GIF o WebP). Adjúntalo al pendiente o al chat.');
     return imagenEnDescripcion(api, { pendienteId, contenido, nombre });
@@ -66,10 +71,10 @@ export async function adjuntar(api, { pendienteId, donde, nombre, contenido, tip
   let archivo = null;
   for (let desde = 0; desde < contenido.length; desde += TAMANO_PARTE) {
     archivo = await subirParte(api, {
-      pendienteId, donde, nombre, tamano: contenido.length, desde, parte: contenido.subarray(desde, desde + TAMANO_PARTE), archivoId: archivo?.id,
+      pendienteId, conversacionId, donde, nombre, tamano: contenido.length, desde, parte: contenido.subarray(desde, desde + TAMANO_PARTE), archivoId: archivo?.id,
     });
   }
-  return terminar(api, { pendienteId, donde, archivo, mensaje });
+  return terminar(api, { pendienteId, conversacionId, donde, archivo, mensaje });
 }
 
 // Las formas de subir un archivo local a un enlace de subida, para cualquier agente con terminal o con un entorno que
@@ -103,7 +108,7 @@ export function comandoDeSubida(url) {
     + `-H 'Content-Type: application/octet-stream' --data-binary @- '${url}' || break; echo; o=$((o+${TAMANO_PARTE})); done`;
 }
 
-// Enlaces de subida de un solo uso: quien los pidió por el MCP, a qué pendiente y dónde. `apiComo(usuario)` da el API
+// Enlaces de subida de un solo uso: quien los pidió por el MCP, a qué pendiente (y dónde) o a qué conversación del buzón. `apiComo(usuario)` da el API
 // como esa persona.
 export function crearSubidas({ apiComo, urlPublica }) {
   const subidas = new Map();
@@ -118,12 +123,12 @@ export function crearSubidas({ apiComo, urlPublica }) {
       return Boolean(subida && subida.vence >= Date.now());
     },
 
-    preparar(usuario, { pendienteId, donde, nombre, mensaje }) {
+    preparar(usuario, { pendienteId, conversacionId, donde, nombre, mensaje }) {
       limpiar();
       if (subidas.size >= MAX_SUBIDAS) throw new ErrorDeHerramienta('Hay demasiadas subidas abiertas: prueba en un rato.');
       const token = randomBytes(32).toString('base64url');
       const vence = Date.now() + VIDA_SUBIDA_MS;
-      subidas.set(token, { usuario, pendienteId, donde, nombre, mensaje, vence, tamano: null, archivo: null, ocupada: false });
+      subidas.set(token, { usuario, pendienteId, conversacionId, donde, nombre, mensaje, vence, tamano: null, archivo: null, ocupada: false });
       return { url: `${urlPublica}${SUBIDAS_PREFIJO}/${token}`, vence_en: new Date(vence).toISOString() };
     },
 
@@ -157,14 +162,14 @@ export function crearSubidas({ apiComo, urlPublica }) {
         }
         if (desde > 0 && !subida.archivo) return { status: 409, cuerpo: { error: 'empieza_desde_cero', detalle: 'La primera parte va con X-Desde: 0.' } };
         const archivo = await subirParte(api, {
-          pendienteId: subida.pendienteId, donde: subida.donde, nombre: subida.nombre, tamano, desde, parte, archivoId: subida.archivo?.id,
+          pendienteId: subida.pendienteId, conversacionId: subida.conversacionId, donde: subida.donde, nombre: subida.nombre, tamano, desde, parte, archivoId: subida.archivo?.id,
         });
         subida.tamano = tamano;
         subida.archivo = archivo;
         // Mientras sube, el enlace no vence.
         subida.vence = Date.now() + VIDA_SUBIDA_MS;
         if (archivo.subido !== null) return { status: 200, cuerpo: { listo: false, recibido: archivo.subido, tamano } };
-        const hecho = await terminar(api, { pendienteId: subida.pendienteId, donde: subida.donde, archivo, mensaje: subida.mensaje });
+        const hecho = await terminar(api, { pendienteId: subida.pendienteId, conversacionId: subida.conversacionId, donde: subida.donde, archivo, mensaje: subida.mensaje });
         subidas.delete(token);
         return { status: 200, cuerpo: { listo: true, ...hecho } };
       } catch (error) {

@@ -18,11 +18,15 @@ export function nombreDeConversacion(conversacion: Conversacion, yo: string | nu
 export const otroDe = (conversacion: Conversacion, yo: string | null) =>
   conversacion.tipo === "directa" ? (conversacion.miembros.find((miembro) => miembro.perfil_id !== yo)?.perfil_id ?? null) : null
 
-type Aviso = { conversacion: Conversacion; nombre: string; autor: string; texto: string }
+// Tiene algo que leer y suma en los contadores: una silenciada, solo si me mencionan.
+export const llamaLaAtencion = (c: Conversacion) => c.sin_leer > 0 && (!c.silenciada || c.menciones > 0)
+
+// mencionado: llegó un mensaje que me menciona con @.
+type Aviso = { conversacion: Conversacion; nombre: string; autor: string; texto: string; mencionado: boolean }
 
 // Las conversaciones del buzón de quien entró, al día: se recargan cuando cambia una de las suyas (el servidor solo les avisa
-// a sus miembros) y al reconectar. Cuando llega un mensaje de otro en una conversación no silenciada que no se está
-// leyendo, suena y llama a `onNuevo` (para mostrar el aviso).
+// a sus miembros) y al reconectar. Cuando llega un mensaje de otro en una conversación que no se está leyendo (y
+// no está silenciada, o me menciona), suena y llama a `onNuevo` (para mostrar el aviso).
 export function useBuzon(
   credenciales: string,
   yo: string | null,
@@ -30,8 +34,8 @@ export function useBuzon(
   { leyendo, onNuevo, onSalir }: { leyendo: string | null; onNuevo: (aviso: Aviso) => void; onSalir: () => void }
 ) {
   const [conversaciones, setConversaciones] = useState<Conversacion[]>([])
-  // El último mensaje que se vio de cada conversación; null: todavía no se cargó la primera vez (no se avisa de lo viejo).
-  const vistos = useRef<Map<string, string | null> | null>(null)
+  // El último mensaje que se vio de cada conversación y cuántas menciones había; null: todavía no se cargó la primera vez (no se avisa de lo viejo).
+  const vistos = useRef<Map<string, { ultimo: string | null; menciones: number }> | null>(null)
   const leyendoAhora = useRef(leyendo)
   const avisar = useRef(onNuevo)
   const perfiles = useRef(perfilesPorId)
@@ -45,17 +49,18 @@ export function useBuzon(
     if (!yo) return Promise.resolve()
     return api.buzon.listar(credenciales).then((lista) => {
       const antes = vistos.current
-      vistos.current = new Map(lista.map((c) => [c.id, c.ultimo?.id ?? null]))
+      vistos.current = new Map(lista.map((c) => [c.id, { ultimo: c.ultimo?.id ?? null, menciones: c.menciones }]))
       setConversaciones(lista)
       if (!antes) return
+      const mencionado = (c: Conversacion) => c.menciones > (antes.get(c.id)?.menciones ?? 0)
       const nuevas = lista.filter(
         (c) =>
           c.ultimo &&
           c.ultimo.tipo === "mensaje" &&
           !c.ultimo.mio &&
           c.sin_leer > 0 &&
-          !c.silenciada &&
-          antes.get(c.id) !== c.ultimo.id &&
+          (!c.silenciada || mencionado(c)) &&
+          antes.get(c.id)?.ultimo !== c.ultimo.id &&
           !(c.id === leyendoAhora.current && document.visibilityState === "visible")
       )
       if (nuevas.length === 0) return
@@ -66,6 +71,7 @@ export function useBuzon(
           nombre: nombreDeConversacion(c, yo, perfiles.current),
           autor: c.ultimo!.autor,
           texto: sinFormato(c.ultimo!.texto),
+          mencionado: mencionado(c),
         })
       }
     }, (error) => {
@@ -87,8 +93,8 @@ export function useBuzon(
     [credenciales]
   )
 
-  // Lo que suma el botón del buzón: las conversaciones no silenciadas con algo sin leer.
-  const sinLeer = conversaciones.filter((c) => c.sin_leer > 0 && !c.silenciada).length
+  // Lo que suma el botón del buzón: las conversaciones con algo sin leer (las silenciadas, solo si me mencionan).
+  const sinLeer = conversaciones.filter(llamaLaAtencion).length
   return { conversaciones, setConversaciones, recargar, marcarLeida, sinLeer }
 }
 

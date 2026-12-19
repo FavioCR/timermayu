@@ -10,12 +10,14 @@ import type { DocumentoDescripcion } from "@/components/editor-descripcion"
 import { EtiquetasSelector } from "@/components/etiquetas-selector"
 import { HistorialPendiente } from "@/components/historial"
 import { Observaciones } from "@/components/observaciones"
+import { puedeSerParte } from "@/lib/hacer-parte"
 import { ParteDe, PartesPendiente } from "@/components/partes-pendiente"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { AvisoRebote } from "@/components/rebotar-dialog"
 import { RevisoresSelector } from "@/components/revisores-selector"
 import { TipoSelect } from "@/components/tipo-select"
+import { CamposDePlazo } from "@/components/plazos"
 import { CamposUrgente } from "@/components/urgente"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -93,6 +95,7 @@ type Props = {
   onCreadoDesdeObservacion: (nuevo: Pendiente & { eligiendoTipo?: boolean }, original: Pendiente, desde?: "observacion" | "recomendacion") => void
   // Se le agregó una parte desde su sección de Partes.
   onParteCreada: (nueva: Pendiente & { eligiendoTipo?: boolean }) => void
+  onOrdenarPartes: (padreId: string, ids: string[], esperas: boolean) => void
   // Les pide a compañeros que lo revisen (desde el chat).
   onPedirRevision: (id: string, revisores: string[], nota: string) => Promise<boolean>
   // Quien no puede cerrar su pedido aprobándolo (su responsable, o quien ya lo aprobó) lo da por revisado.
@@ -190,6 +193,7 @@ function Contenido({
   onDerivar,
   onCreadoDesdeObservacion,
   onParteCreada,
+  onOrdenarPartes,
   onPedirRevision,
   onMarcarRevisado,
   onBorrar,
@@ -543,6 +547,15 @@ function Contenido({
 
           <CamposUrgente pendiente={pendiente} onCambiar={(cambios) => onCambiar(id, cambios)} />
 
+          {!pendiente.fecha && (
+            <CamposDePlazo
+              pendiente={pendiente}
+              candidatos={visibles}
+              onCambiar={(cambios) => onCambiar(id, cambios)}
+              onAbrir={onAbrirReferencia}
+            />
+          )}
+
           <dt className="text-muted-foreground">Responsable</dt>
           <dd className="flex flex-wrap items-center gap-2">
             <Select
@@ -697,12 +710,15 @@ function Contenido({
           padre={pendiente}
           partes={partes}
           ocultas={partesOcultas}
+          sueltos={visibles.filter((p) => p.id !== id && !p.padre_id && p.estado !== "hecho" && puedeSerParte(p, visibles.some((otro) => otro.padre_id === p.id)))}
+          onAgregarExistente={(parteId) => onCambiar(parteId, { padre_id: id })}
           perfiles={involucrados(perfiles, organizacion)}
           perfilesPorId={perfilesPorId}
           agregando={agregandoPartes}
           onAgregando={setAgregandoPartes}
           onAbrir={onAbrirReferencia}
           onCreada={onParteCreada}
+          onOrdenar={(ids, esperas) => onOrdenarPartes(id, ids, esperas)}
           onCerrarPadre={() => onCambiar(id, { estado: "hecho" })}
           onSalir={onSalir}
         />
