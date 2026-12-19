@@ -325,6 +325,11 @@ export type CambiosConversacion = { silenciada?: boolean; archivada?: boolean; t
 
 export type Memoria = { texto: string; version: number; editado_por: string | null; via: string | null; actualizado_en: string | null }
 
+// Lo que la IA del buzón anotó de una conversación. `conversacion`, su nombre: solo en la general.
+export type NotaDeIA = { id: string; conversacion_id: string; texto: string; creado_en: string; actualizado_en: string; conversacion?: string }
+
+export type MemoriaDeIA = { privada: NotaDeIA[]; general: NotaDeIA[] }
+
 export type Proyecto = {
   id: string
   nombre: string
@@ -640,6 +645,8 @@ const MENSAJES: Record<string, string> = {
   titulo_invalido: "Escribe un título.",
   demasiadas_casillas: "Ya tiene el máximo de casillas.",
   memoria_muy_larga: "La memoria quedó demasiado larga (hasta 20 000 caracteres).",
+  nota_de_ia_invalida: "Escribe la nota (hasta 400 caracteres).",
+  memoria_de_ia_llena: "Esa memoria está llena: borra o junta notas para agregar otra.",
   version_invalida: "Vuelve a abrir la memoria e intenta de nuevo.",
   observaciones_solo_hechos: "La IA busca observaciones en los pendientes que están en Hecho.",
   detalle_invalido: "El detalle es demasiado largo (máximo 4000 caracteres).",
@@ -1335,6 +1342,15 @@ export const api = {
     // Sobre la versión que se leyó: si otro la cambió mientras tanto, falla con memoria_cambio.
     guardar: (credenciales: string, texto: string, version: number) =>
       pedir<{ memoria: Memoria }>(credenciales, "PUT", "/memoria", { texto, version }).then((data) => data.memoria),
+  },
+  memoriaDeIA: {
+    leer: (credenciales: string) => pedir<{ memoria: MemoriaDeIA }>(credenciales, "GET", "/memoria/ia").then((data) => data.memoria),
+    // Va a la privada de quien la escribe.
+    anotar: (credenciales: string, texto: string) =>
+      pedir<{ nota: NotaDeIA }>(credenciales, "POST", "/memoria/ia", { texto }).then((data) => data.nota),
+    corregir: (credenciales: string, id: string, texto: string) =>
+      pedir<{ nota: NotaDeIA }>(credenciales, "PATCH", `/memoria/ia/${id}`, { texto }).then((data) => data.nota),
+    olvidar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/memoria/ia/${id}`),
   },
   etiquetas: {
     listar: (credenciales: string) =>

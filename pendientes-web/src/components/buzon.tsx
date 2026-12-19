@@ -1431,7 +1431,7 @@ export function VistaConversacion({
             )}
             {mensajes.length === 0 && conversacion.automatico === "ia" && (
               <li className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
-                <p className="max-w-sm">Busca, resume y analiza lo del tablero, y hace cambios cuando se lo pides. En los otros chats, etiquétala con @IA.</p>
+                <p className="max-w-sm">Busca, resume y analiza lo del tablero, y hace cambios cuando se lo pides. En los otros chats, llámala con @IA o empieza con «ia, …».</p>
                 {PREGUNTAS_A_LA_IA.map((pregunta) => (
                   <Button
                     key={pregunta}

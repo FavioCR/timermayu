@@ -158,7 +158,7 @@ test('con el MCP se crean, listan, ven, mueven y comentan pendientes como la per
   }
   // Lo único que borra son los mensajes propios del chat.
   assert.deepEqual(nombres.filter((n) => n.includes('borrar')), ['borrar_comentario', 'borrar_mensaje']);
-  assert.deepEqual(tools.filter((h) => h.annotations.destructiveHint).map((h) => h.name), ['borrar_comentario', 'borrar_mensaje']);
+  assert.deepEqual(tools.filter((h) => h.annotations.destructiveHint).map((h) => h.name), ['borrar_comentario', 'olvidar', 'borrar_mensaje']);
   assert.ok(tools.every((h) => h.inputSchema.type === 'object' && typeof h.annotations.readOnlyHint === 'boolean'));
   // Los parámetros de archivo de ChatGPT: declaran las cuatro propiedades y exigen solo download_url y file_id.
   for (const herramientaConArchivos of tools.filter((h) => h._meta?.['openai/fileParams'])) {
@@ -1242,9 +1242,18 @@ test('la IA del buzón contesta en un grupo si la etiquetan, sin mostrar lo que 
   const decir = (quien, cuerpo) => api('POST', `/buzon/${conversacion.id}/mensajes`, cuerpo, { Authorization: quien.auth });
 
   // Sin etiquetarla no contesta; tampoco por un correo que se le parece.
-  await decir(diego, { texto: 'La IA ayuda mucho, escribe a hola@ia.com' });
-  assert.equal((await alTerminar(api, diego.auth, conversacion.id)).at(-1).autor, 'Diego');
+  for (const texto of ['La IA ayuda mucho, escribe a hola@ia.com', 'Pregúntale a la ia', 'IA es el futuro', 'Vimos varios temas: ia, pagos', '¿Usamos la IA?', 'Iago, ¿vienes?', 'Había ido. Iba tarde', 'ia.com está caído']) {
+    await decir(diego, { texto });
+    assert.equal((await alTerminar(api, diego.auth, conversacion.id)).at(-1).autor, 'Diego', texto);
+  }
   assert.equal(pedidos.length, 0);
+
+  // Con o sin @, y en mayúsculas o minúsculas, si le hablan a ella.
+  guion = () => ({ dice: 'Aquí estoy' });
+  for (const texto of ['ia resume esto', 'Ia, resume esto', 'IA ¿qué falta?', '@Ia hola', 'ya @ia', 'Oye ia, ayúdanos', 'Listo equipo. Ia, crea el pendiente', '¿Qué opinas, iA?', '¿Qué opinas ia?', 'IA']) {
+    await decir(diego, { texto });
+    assert.equal((await alTerminar(api, diego.auth, conversacion.id)).at(-1).autor, 'IA', texto);
+  }
 
   guion = ({ resultados }) => [
     { llama: ['listar_pendientes', {}] },
@@ -1292,4 +1301,99 @@ test('en una sugerencia anónima, la IA contesta a quien la dejó sin herramient
   assert.ok(!JSON.stringify(mensajes).includes('Junior') && !JSON.stringify(mensajes).includes(junior.perfil.id));
   assert.deepEqual(pedidos[0].herramientas, []);
   assert.ok(!pedidos[0].sistema.includes('Junior') && !pedidos[0].texto.includes('Junior'));
+});
+
+test('la IA del buzón adjunta al pendiente las fotos del chat, y el MCP también', async (t) => {
+  let foto;
+  const { pedidos, basesIA } = await iaConHerramientas(t, ({ resultados }) => (resultados.length
+    ? { dice: 'Creado con su foto' }
+    : { llama: ['crear_pendiente', { titulo: 'Arreglar el banner', proyecto: 'ninguno', responsable: 'yo', adjuntos: [`buzon/archivos/${foto}`, 'buzon/archivos/00000000-0000-4000-8000-000000000000'] }] }));
+  const { api, conContrasena, herramienta } = await startServer(t, { basesIA });
+  const [diego, favio] = [await conContrasena('Diego'), await conContrasena('Favio')];
+  const como = { Authorization: diego.auth };
+  await api('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-123' } });
+  const { id } = (await api('GET', '/buzon', undefined, como)).datos.conversaciones.find((c) => c.automatico === 'ia');
+  const enviado = (await herramienta(diego.auth, 'adjuntar_base64', { conversacion: id, nombre: 'banner.png', contenido_base64: PNG.toString('base64'), mensaje: 'Crea un pendiente con esto' })).datos;
+  foto = enviado.archivo.id;
+  await alTerminar(api, diego.auth, id);
+  // La IA ve la foto y su dirección.
+  assert.ok(pedidos[0].texto.includes(`buzon/archivos/${foto}`));
+  const resultado = pedidos.at(-1).resultados[0];
+  assert.ok(resultado.includes('banner.png') && resultado.includes('no_se_adjuntaron'));
+  const { pendientes } = (await api('GET', '', undefined, como)).datos;
+  const creado = pendientes.find((p) => p.texto === 'Arreglar el banner');
+  const { archivos } = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: creado.id })).datos;
+  assert.deepEqual(archivos.map((a) => a.nombre), ['banner.png']);
+  // Es una copia: borrar el mensaje no la quita.
+  assert.equal((await api('DELETE', `/buzon/mensajes/${enviado.mensaje_id}`, undefined, como)).status, 200);
+  const vista = await herramienta(favio.auth, 'ver_archivo', { archivo: archivos[0].id });
+  assert.ok(Buffer.from(vista.contenido.find((parte) => parte.type === 'image').data, 'base64').equals(PNG));
+
+  // Por el MCP, a uno que ya existe y en un mensaje de su chat. Lo de una conversación ajena, no.
+  const otra = (await herramienta(diego.auth, 'adjuntar_base64', { conversacion: id, nombre: 'nota.txt', contenido_base64: 'aG9sYQ==' })).datos.archivo.id;
+  const pedir = (quien, args) => herramienta(quien.auth, 'adjuntar_del_buzon', { pendiente: `#${creado.numero}`, archivos: [`buzon/archivos/${otra}`], ...args });
+  assert.equal((await pedir(favio)).error, true);
+  assert.deepEqual((await pedir(diego, { donde: 'chat', mensaje: 'La nota' })).datos.adjuntados, ['nota.txt']);
+  const { chat } = (await herramienta(diego.auth, 'ver_pendiente', { pendiente: creado.id })).datos;
+  assert.equal(chat.mensajes.at(-1).texto, 'La nota');
+});
+
+test('la memoria de la IA: la privada es de cada quien, la general la ven los del grupo, y nada privado sale en uno', async (t) => {
+  let guion = () => ({ dice: 'Ok' });
+  const { pedidos, basesIA } = await iaConHerramientas(t, (pedido) => guion(pedido));
+  const { api, conContrasena, herramienta } = await startServer(t, { basesIA });
+  const [diego, favio, junior] = [await conContrasena('Diego'), await conContrasena('Favio'), await conContrasena('Junior')];
+  const de = (quien) => ({ Authorization: quien.auth });
+  await api('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-123' } });
+  const aSolas = async (quien) => (await api('GET', '/buzon', undefined, de(quien))).datos.conversaciones.find((c) => c.automatico === 'ia').id;
+  const grupo = async (titulo, miembros) => (await api('POST', '/buzon', { tipo: 'grupo', titulo, miembros: miembros.map((m) => m.perfil.id) }, de(diego))).datos.conversacion.id;
+  const decir = async (quien, id, texto) => {
+    await api('POST', `/buzon/${id}/mensajes`, { texto }, de(quien));
+    return (await alTerminar(api, quien.auth, id)).at(-1);
+  };
+  const memoria = async (quien) => (await herramienta(quien.auth, 'ver_memoria_ia', {})).datos;
+  const anota = (nota, mas) => ({ resultados }) => (resultados.length ? { dice: 'Anotado' } : { llama: ['recordar', { nota, ...mas }] });
+  const [privado, dos, tres] = [await aSolas(diego), await grupo('Dos', [favio]), await grupo('Tres', [favio, junior])];
+
+  guion = anota('Diego prefiere respuestas cortas');
+  assert.deepEqual((await decir(diego, privado, 'Me gustan las respuestas cortas')).ia.acciones, ['Anotar en la memoria de la IA']);
+  guion = anota('Favio lleva los pagos');
+  await decir(diego, dos, '@IA los pagos los ve Favio');
+  // Desde un grupo no se escribe en otro lado, aunque el modelo lo intente, ni se corrige la nota de otra conversación.
+  const notaDeDos = (await memoria(diego)).general[0].id;
+  guion = anota('Junior entra el lunes', { conversacion: 'Dos', reemplaza: notaDeDos });
+  await decir(diego, tres, '@IA Junior entra el lunes');
+
+  const suya = await memoria(diego);
+  assert.deepEqual(suya.privada.map((n) => n.nota), ['Diego prefiere respuestas cortas']);
+  assert.deepEqual(suya.general.map((n) => [n.nota, n.de]), [['Junior entra el lunes', 'Tres'], ['Favio lleva los pagos', 'Dos']]);
+  assert.deepEqual((await memoria(favio)).privada, []);
+  assert.deepEqual((await memoria(junior)).general.map((n) => n.nota), ['Junior entra el lunes']);
+
+  // Qué recuerda en cada lugar: a solas, todo lo suyo; en un grupo, solo lo que todos los de ahí pueden ver.
+  guion = () => ({ dice: 'Ok' });
+  const recuerda = async (quien, id) => {
+    await decir(quien, id, '@IA hola');
+    return ['respuestas cortas', 'lleva los pagos', 'entra el lunes'].filter((nota) => pedidos.at(-1).sistema.includes(nota));
+  };
+  assert.deepEqual(await recuerda(diego, privado), ['respuestas cortas', 'lleva los pagos', 'entra el lunes']);
+  assert.deepEqual(await recuerda(diego, dos), ['lleva los pagos', 'entra el lunes']);
+  assert.deepEqual(await recuerda(diego, tres), ['entra el lunes']);
+  assert.deepEqual(await recuerda(junior, await aSolas(junior)), ['entra el lunes']);
+
+  // Se corrige y se olvida; lo ajeno, no. Una igual no se repite.
+  const [{ id: nota }] = suya.privada;
+  await herramienta(diego.auth, 'recordar', { nota: 'Diego prefiere listas', reemplaza: nota });
+  await herramienta(diego.auth, 'recordar', { nota: 'diego prefiere LISTAS' });
+  assert.deepEqual((await memoria(diego)).privada.map((n) => n.nota), ['Diego prefiere listas']);
+  assert.equal((await herramienta(favio.auth, 'olvidar', { nota })).error, true);
+  const completa = (await api('GET', '/memoria/ia', undefined, de(diego))).datos.memoria.privada[0].id;
+  assert.equal((await api('DELETE', `/memoria/ia/${completa}`, undefined, de(favio))).status, 404);
+  assert.equal((await api('PATCH', `/memoria/ia/${completa}`, { texto: 'x' }, de(favio))).status, 404);
+  assert.equal((await api('POST', '/memoria/ia', { texto: 'x', conversacion_id: privado }, de(favio))).status, 422);
+  assert.deepEqual((await herramienta(diego.auth, 'olvidar', { nota })).datos, { olvidado: 'Diego prefiere listas' });
+  assert.deepEqual((await memoria(diego)).privada, []);
+  // Quien sale del grupo deja de ver lo que se aprendió ahí.
+  await api('PATCH', `/buzon/${tres}`, { salir: true }, de(junior));
+  assert.deepEqual((await memoria(junior)).general, []);
 });

@@ -71,6 +71,10 @@ const MAX_NOTA = 500;
 // La memoria del equipo: lo que cabe en las instrucciones de la IA; de sus versiones se guardan las últimas.
 const MAX_MEMORIA = 20000;
 const VERSIONES_DE_MEMORIA = 100;
+// La memoria de la IA: cuánto mide una nota, cuántas hay por conversación y cuánto de ellas lee al contestar.
+const MAX_NOTA_DE_IA = 400;
+const MAX_NOTAS_DE_IA = 80;
+const MAX_MEMORIA_EN_CHARLA = 12_000;
 const MAX_ANUNCIO = 5000;
 // Checklists diarios: cuántas casillas puede tener uno y lo largo de cada una.
 const MAX_CASILLAS = 50;
@@ -297,6 +301,9 @@ const EN_ORDEN_PATH = new RegExp(`^/api/pendientes/${UUID}/en-orden$`);
 const ETIQUETA_PATH = new RegExp(`^/api/pendientes/etiquetas/${UUID}$`);
 // La memoria del equipo: un documento de notas que escriben personas e IAs (quién sabe más de qué, cómo se trabaja…).
 const MEMORIA_PATH = '/api/pendientes/memoria';
+// Lo que la IA del buzón fue anotando de las conversaciones.
+const MEMORIA_IA_PATH = '/api/pendientes/memoria/ia';
+const NOTA_DE_IA_PATH = new RegExp(`^/api/pendientes/memoria/ia/${UUID}$`);
 const AREAS_PATH = '/api/pendientes/areas';
 const AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}$`);
 const TIPOS_DE_AREA_PATH = new RegExp(`^/api/pendientes/areas/${UUID}/tipos$`);
@@ -348,14 +355,14 @@ export const PERMITIDO_AL_DELEGADO = [
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
   IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
-  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH, BUZON_PATH];
+  TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, MEMORIA_IA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH, BUZON_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, RECOMENDACION_PATH, ACCION_RECOMENDADA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, EN_ORDEN_PATH, ETIQUETA_PATH,
   CURSO_PATH, NOTAS_DE_CURSO_PATH, RECURSOS_DE_CURSO_PATH, NOTA_PATH, IMAGENES_DE_NOTA_PATH, IMAGEN_DE_NOTA_PATH, RECURSO_PATH, PARTES_DE_RECURSO_PATH, IA_TRABAJO_PATH, RECURSO_REPETIDO_PATH,
   PARTES_DE_ARCHIVO_PATH, ENLACE_DE_ARCHIVO_PATH, ARCHIVO_REPETIDO_PATH, REUSAR_ARCHIVO_PATH, OBSERVACIONES_PATH, OBSERVACION_PATH,
   PENDIENTE_DE_OBSERVACION_PATH, AREA_PATH, TIPOS_DE_AREA_PATH, TIPO_DE_AREA_PATH, ANUNCIO_PATH, CHECKLIST_PATH, CASILLAS_PATH, CASILLA_PATH,
   CONVERSACION_PATH, MENSAJES_PATH, LEIDA_PATH, PENDIENTE_DE_SUGERENCIA_PATH, MENSAJE_PATH, REACCION_PATH, ARCHIVOS_DEL_BUZON_PATH, ARCHIVO_DEL_BUZON_PATH,
-  PARTES_DEL_BUZON_PATH, ENLACE_DEL_BUZON_PATH];
+  PARTES_DEL_BUZON_PATH, ENLACE_DEL_BUZON_PATH, NOTA_DE_IA_PATH];
 // Las filas que apuntan a un archivo guardado por su contenido (DATA_DIR/blobs/<sha256>).
 const TABLAS_CON_BLOB = ['imagenes', 'archivos', 'nota_imagenes', 'recursos'];
 // Las que llegaron después (ya con sha256): aparte, porque la migración de arriba recorre TABLAS_CON_BLOB.
@@ -406,8 +413,17 @@ const MENSAJES_PARA_CHARLA = 30;
 const MAX_MENSAJE_DE_IA = 8000;
 // «@IA» suelto (no «correo@ia.com»).
 const ETIQUETA_IA = /(?<![\p{L}\p{N}_.@/-])@IA(?![\p{L}\p{N}_]|\.\p{L})/iu;
+// O le hablan por su nombre, sin @: al empezar una frase («ia, resume esto», «oye Ia…») o al terminarla («¿qué opinas, IA?»).
+// Hablar de ella no la llama («la IA ayuda mucho», «IA es el futuro»).
+const LE_HABLAN_A_LA_IA = [
+  /(?:^|[\n.!?¿¡])[\s¿¡]*(?:(?:oye|oe|hey|ey|hola|buenas|buenos días|buenas tardes|a ver|ok|listo|gracias|porfa|por favor)[\s,]+)*ia(?![\p{L}\p{N}_@/-]|\.\p{L}|\s+(?:es|era|fue|son|será|y|o|generativa)(?!\p{L}))/iu,
+  /,\s*ia\s*[.!?…]*\s*$/iu,
+  /(?<!(?<!\p{L})(?:la|una|de|con|sin|por|para|a|en|y|o|esa|esta|nuestra|otra|más|mucha|usar|usa|usan|usamos)\s+)(?<![\p{L}\p{N}_.@/-])ia\s*\?+\s*$/iu,
+];
+const llamaALaIA = (texto) => ETIQUETA_IA.test(texto) || LE_HABLAN_A_LA_IA.some((forma) => forma.test(texto));
 const MAX_IMAGENES_CHARLA = 6;
-const SIN_USO_EN_CHARLA = ['preparar_subida', 'adjuntar_base64'];
+// ver_memoria_ia tampoco: lo que puede recordar ahí ya va en sus instrucciones.
+const SIN_USO_EN_CHARLA = ['preparar_subida', 'adjuntar_base64', 'ver_memoria_ia'];
 const ERRORES_DE_CHARLA = {
   ia_no_configurada: 'La IA del tablero todavía no está configurada.',
   ia_sin_clave: 'La IA del tablero todavía no tiene su clave.',
@@ -1121,6 +1137,20 @@ const MIGRACIONES = [
   },
   // Los mensajes de la IA en el buzón guardan quién la llamó y qué hizo en el tablero.
   (db) => db.exec('ALTER TABLE mensajes ADD COLUMN ia TEXT'),
+  // La memoria de la IA del buzón: notas cortas de lo que aprende, cada una de la conversación donde lo aprendió. La ven
+  // (y la IA la usa con) quienes están en esa conversación: la del chat a solas con ella es privada.
+  (db) => {
+    db.exec(`
+      CREATE TABLE memoria_ia (
+        id TEXT PRIMARY KEY,
+        conversacion_id TEXT NOT NULL REFERENCES conversaciones(id) ON DELETE CASCADE,
+        texto TEXT NOT NULL,
+        creado_en TEXT NOT NULL,
+        actualizado_en TEXT NOT NULL
+      );
+      CREATE INDEX memoria_ia_conversacion ON memoria_ia (conversacion_id);
+    `);
+  },
 ];
 
 function json(res, status, body) {
@@ -1714,6 +1744,17 @@ export function parseMemoria(input) {
 export function parseAgregadoAMemoria(input) {
   if (typeof input.agregar !== 'string' || !input.agregar.trim() || input.agregar.length > MAX_MEMORIA) throw httpError(422, 'texto_invalido');
   return { agregar: input.agregar.trim() };
+}
+
+// Una nota de la memoria de la IA. Sin conversación, va a la privada de quien la guarda; con `reemplaza`, corrige esa.
+export function parseNotaDeIA(input) {
+  const texto = typeof input.texto === 'string' ? input.texto.replace(/\s+/g, ' ').trim() : '';
+  if (!texto || texto.length > MAX_NOTA_DE_IA) throw httpError(422, 'nota_de_ia_invalida');
+  return {
+    texto,
+    conversacion_id: input.conversacion_id === undefined ? null : idOpcional(input, 'conversacion_id', 'conversacion_invalida'),
+    reemplaza: input.reemplaza === undefined ? null : idOpcional(input, 'reemplaza', 'nota_de_ia_invalida'),
+  };
 }
 
 // Un área: nombre, color y quiénes están (ids de perfiles). Al crearla, `plantilla` le pone sus tipos (ver
@@ -3756,12 +3797,74 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return mensaje.conversacion_id;
     },
 
-    // Si un mensaje es para la IA: se escribió en el chat a solas con ella, la etiqueta (@IA) o responde a uno suyo.
+    // La memoria de la IA que ve `yo`, lo último primero: la de su chat a solas (privada) y la de las conversaciones donde está.
+    memoriaDeIA(yo) {
+      if (!yo) return { privada: [], general: [] };
+      const notas = db.prepare(`SELECT n.id, n.conversacion_id, n.texto, n.creado_en, n.actualizado_en FROM memoria_ia n
+        JOIN conversacion_miembros m ON m.conversacion_id = n.conversacion_id AND m.perfil_id = ? ORDER BY n.actualizado_en DESC, n.rowid DESC`).all(yo);
+      const vistas = new Map([...new Set(notas.map((n) => n.conversacion_id))].map((id) => [id, conversacionFila(db.prepare(`${SELECT_CONVERSACION} WHERE id = ?`).get(id), yo)]));
+      const salida = { privada: [], general: [] };
+      for (const nota of notas) {
+        const vista = vistas.get(nota.conversacion_id);
+        if (vista.automatico === 'ia') salida.privada.push(fila(nota));
+        else salida.general.push({ ...nota, conversacion: nombreDeConversacion(vista, yo) });
+      }
+      return salida;
+    },
+    conversacionDeNotaDeIA(id) {
+      return db.prepare('SELECT conversacion_id FROM memoria_ia WHERE id = ?').get(id)?.conversacion_id ?? null;
+    },
+    // Guarda una nota (o corrige `reemplaza`) en una conversación de quien la guarda. Una igual no se repite.
+    anotarEnMemoriaDeIA(quien, { texto, conversacion_id: conversacionId, reemplaza }) {
+      const yo = conPerfil(quien);
+      const ahora = new Date().toISOString();
+      const leer = (id) => fila(db.prepare('SELECT id, conversacion_id, texto, creado_en, actualizado_en FROM memoria_ia WHERE id = ?').get(id));
+      if (reemplaza) {
+        const actual = leer(reemplaza);
+        if (!actual || !membresia(yo, actual.conversacion_id)) return null;
+        db.prepare('UPDATE memoria_ia SET texto = ?, actualizado_en = ? WHERE id = ?').run(texto, ahora, reemplaza);
+        return leer(reemplaza);
+      }
+      const destino = conversacionId ?? db.prepare('SELECT id FROM conversaciones WHERE clave = ?').get(`ia:${yo}`)?.id;
+      if (!destino || !membresia(yo, destino)) throw httpError(422, 'conversacion_invalida');
+      const notas = db.prepare('SELECT id, texto FROM memoria_ia WHERE conversacion_id = ?').all(destino);
+      const igual = notas.find((n) => n.texto.toLowerCase() === texto.toLowerCase());
+      if (igual) return leer(igual.id);
+      if (notas.length >= MAX_NOTAS_DE_IA) throw httpError(422, 'memoria_de_ia_llena');
+      const id = randomUUID();
+      db.prepare('INSERT INTO memoria_ia (id, conversacion_id, texto, creado_en, actualizado_en) VALUES (?, ?, ?, ?, ?)').run(id, destino, texto, ahora, ahora);
+      return leer(id);
+    },
+    borrarDeMemoriaDeIA(quien, id) {
+      const conversacionId = this.conversacionDeNotaDeIA(id);
+      if (!conversacionId || !membresia(conPerfil(quien), conversacionId)) return false;
+      return db.prepare('DELETE FROM memoria_ia WHERE id = ?').run(id).changes > 0;
+    },
+    // Lo que la IA recuerda al contestar en una conversación: a solas, todo lo que ve esa persona; con otras, solo lo que se
+    // aprendió en conversaciones donde están todas las de aquí (así lo privado no sale en un grupo).
+    memoriaParaCharla(yo, conversacionId) {
+      const aqui = idsDeMiembros(conversacionId);
+      const caben = new Map();
+      const { privada, general } = this.memoriaDeIA(yo);
+      let usado = 0;
+      return [...privada.map((n) => ({ ...n, conversacion: 'su chat contigo' })), ...general]
+        .filter(({ conversacion_id: id }) => {
+          if (!caben.has(id)) {
+            const suyos = new Set(idsDeMiembros(id));
+            caben.set(id, aqui.every((perfilId) => suyos.has(perfilId)));
+          }
+          return caben.get(id);
+        })
+        .sort((a, b) => Number(b.conversacion_id === conversacionId) - Number(a.conversacion_id === conversacionId) || b.actualizado_en.localeCompare(a.actualizado_en))
+        .filter((n) => (usado += n.texto.length + 60) <= MAX_MEMORIA_EN_CHARLA);
+    },
+
+    // Si un mensaje es para la IA: se escribió en el chat a solas con ella, la etiqueta (@IA), le habla por su nombre o responde a uno suyo.
     esParaLaIA(id) {
       const m = db.prepare(`SELECT m.texto, m.perfil_id, m.tipo, c.clave, r.ia AS respuesta_ia FROM mensajes m JOIN conversaciones c ON c.id = m.conversacion_id
         LEFT JOIN mensajes r ON r.id = m.respuesta_a WHERE m.id = ?`).get(id);
       if (!m || m.tipo !== 'mensaje' || !m.perfil_id) return false;
-      return Boolean(m.clave?.startsWith('ia:') || m.respuesta_ia || ETIQUETA_IA.test(m.texto));
+      return Boolean(m.clave?.startsWith('ia:') || m.respuesta_ia || llamaALaIA(m.texto));
     },
 
     // Lo que no puede salir en una conversación con otras personas: lo que `yo` ve y alguna de ellas no (organizaciones,
@@ -3841,6 +3944,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           sola,
           conHerramientas: !anonimo,
           memoria: this.memoriaParaIA(),
+          // Para quien dejó una sugerencia anónima, nada: lo que recuerda podría mostrar quién es.
+          recuerdos: anonimo ? [] : this.memoriaParaCharla(yo, row.id).map((n) => ({ id: n.id.slice(0, 8), texto: n.texto, de: n.conversacion, en: n.actualizado_en.slice(0, 10) })),
           extra: instrucciones,
           hoy: new Date().toLocaleString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
         }),
@@ -5447,7 +5552,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const item = pendiente(quien.perfil_id, pendienteId);
       if (!item) return null;
       const origen = db.prepare(`SELECT a.nombre, a.tipo, a.tamano, a.sha256 FROM archivos a JOIN pendientes ON pendientes.id = a.pendiente_id
-        WHERE a.id = ? AND a.borrador = 0 AND a.subido IS NULL AND ${PENDIENTE_VISIBLE}`).get(archivoId, quien.perfil_id);
+        WHERE a.id = ? AND a.borrador = 0 AND a.subido IS NULL AND ${PENDIENTE_VISIBLE}`).get(archivoId, quien.perfil_id)
+        // O un adjunto de una conversación suya del buzón.
+        ?? db.prepare(`SELECT a.nombre, a.tipo, a.tamano, a.sha256 FROM mensaje_archivos a
+          JOIN conversacion_miembros m ON m.conversacion_id = a.conversacion_id AND m.perfil_id = ?
+          WHERE a.id = ? AND a.mensaje_id IS NOT NULL AND a.subido IS NULL`).get(quien.perfil_id, archivoId);
       if (!origen) throw httpError(422, 'archivo_invalido');
       return copiarArchivo(quien, item, origen, paraChat);
     },
@@ -6515,6 +6624,7 @@ export function createApp(options = {}) {
     const avisar = () => avisarCambio({ tipo: 'buzon', conversacion_id: conversacionId }, null, repo.miembrosDeConversacion(conversacionId));
     const contestar = async () => {
       const acciones = [];
+      const aSolas = repo.miembrosDeConversacion(conversacionId).length === 1;
       let texto;
       try {
         const ocultos = repo.privadoEnConversacion(usuario.perfil_id, conversacionId);
@@ -6526,6 +6636,14 @@ export function createApp(options = {}) {
           usar: async (nombre, args) => {
             const herramienta = HERRAMIENTAS.find((h) => h.name === nombre && !SIN_USO_EN_CHARLA.includes(nombre));
             if (!herramienta) return { texto: `No hay una herramienta ${nombre}.`, imagenes: [], error: true };
+            // Lo que aprende en una conversación queda en ella, aunque el modelo indique otro lugar o quiera corregir la nota de
+            // otra (la verían personas que no están aquí). Solo a solas la persona puede pedir que vaya a un grupo.
+            if (nombre === 'recordar' && !(aSolas && args?.conversacion)) {
+              const corrige = String(args?.reemplaza ?? '').replace(/[^0-9a-f-]/gi, '').toLowerCase();
+              const { privada, general } = repo.memoriaDeIA(usuario.perfil_id);
+              const deAqui = corrige.length >= 6 && [...privada, ...general].some((n) => n.id.startsWith(corrige) && n.conversacion_id === conversacionId);
+              args = { nota: args?.nota, conversacion: conversacionId, ...(deAqui && { reemplaza: corrige }) };
+            }
             charla.paso = herramienta.title;
             avisar();
             const { result, error } = await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nombre, arguments: args } }, contexto);
@@ -7034,6 +7152,30 @@ export function createApp(options = {}) {
       }
       if (casillaId && req.method === 'DELETE') return enviar(200, 'pendiente', repo.borrarCasilla(usuario, casillaId));
 
+      // La memoria de la IA: los cambios se avisan solo a quienes la ven.
+      const avisarMemoria = (conversacion) => {
+        const cliente = String(req.headers['x-cliente'] ?? '').slice(0, 64);
+        const miembros = repo.miembrosDeConversacion(conversacion);
+        res.on('finish', () => res.statusCode < 400 && avisarCambio({ tipo: 'memoria' }, cliente, miembros));
+      };
+      if (url.pathname === MEMORIA_IA_PATH && req.method === 'GET') return json(res, 200, { memoria: repo.memoriaDeIA(yo) });
+      if (url.pathname === MEMORIA_IA_PATH && req.method === 'POST') {
+        const nota = repo.anotarEnMemoriaDeIA(usuario, parseNotaDeIA(await readJson(req)));
+        if (nota) avisarMemoria(nota.conversacion_id);
+        return enviar(201, 'nota', nota);
+      }
+      const notaDeIA = url.pathname.match(NOTA_DE_IA_PATH)?.[1];
+      if (notaDeIA && req.method === 'PATCH') {
+        const nota = repo.anotarEnMemoriaDeIA(usuario, { ...parseNotaDeIA(await readJson(req)), reemplaza: notaDeIA });
+        if (nota) avisarMemoria(nota.conversacion_id);
+        return enviar(200, 'nota', nota);
+      }
+      if (notaDeIA && req.method === 'DELETE') {
+        const conversacion = repo.conversacionDeNotaDeIA(notaDeIA);
+        const hecho = repo.borrarDeMemoriaDeIA(usuario, notaDeIA);
+        if (hecho) avisarMemoria(conversacion);
+        return listo(hecho);
+      }
       if (url.pathname === MEMORIA_PATH && req.method === 'GET') return json(res, 200, { memoria: repo.memoria() });
       if (url.pathname === MEMORIA_PATH && req.method === 'PUT') return json(res, 200, { memoria: repo.guardarMemoria(usuario, parseMemoria(await readJson(req))) });
       if (url.pathname === MEMORIA_PATH && req.method === 'POST') {

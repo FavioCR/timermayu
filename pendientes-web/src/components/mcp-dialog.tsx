@@ -191,7 +191,7 @@ export function McpDialog({ abierto, onAbiertoChange }: { abierto: boolean; onAb
             </ul>
           </div>
           <p className="m-0 text-xs text-muted-foreground">
-            Solo puede borrar tus propios mensajes (del chat y del buzón); pendientes, no. Para desconectar todas las apps, cambia tu contraseña en Perfiles.
+            Solo puede borrar tus propios mensajes (del chat y del buzón) y notas de la memoria de la IA; pendientes, no. Para desconectar todas las apps, cambia tu contraseña en Perfiles.
           </p>
         </div>
 

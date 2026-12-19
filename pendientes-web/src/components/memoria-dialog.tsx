@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react"
 import { Bot, BrainCircuit, Pencil } from "lucide-react"
 import { toast } from "sonner"
 
+import { MemoriaDeLaIA } from "@/components/memoria-ia"
 import { TextoConFormato } from "@/components/texto-con-formato"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { fechaCompleta, haceCuanto } from "@/lib/actividad"
 import { api, ApiError, mensajeDeError, type Memoria } from "@/lib/api"
@@ -109,104 +111,114 @@ export function MemoriaDialog({
       <DialogContent className="flex max-h-[90vh] flex-col gap-4 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <BrainCircuit className="size-5" /> Memoria del equipo
+            <BrainCircuit className="size-5" /> Memoria
           </DialogTitle>
           <DialogDescription>
-            Notas que todos deben tener en cuenta: quién sabe más de qué, cómo trabajamos, a quién preguntar. Las escriben las personas y
-            las IAs conectadas por el MCP, y las leen la IA del tablero y los agentes, por ejemplo para saber a quién asignar algo.
+            Lo que la IA del tablero y los agentes tienen en cuenta: las notas que escribe el equipo y lo que la IA aprende en el buzón.
           </DialogDescription>
         </DialogHeader>
 
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-
-        {borrador ? (
-          <form
-            className="flex min-h-0 flex-1 flex-col gap-3"
-            onSubmit={(event) => {
-              event.preventDefault()
-              guardar(borrador.texto, borrador.version)
-            }}
-          >
-            {conflicto && (
-              <div role="alert" className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-                <p className="m-0">
-                  <strong className="font-medium">{conflicto.editado_por ?? "Alguien"}</strong>
-                  {conflicto.via ? ` (vía ${conflicto.via})` : ""} la cambió mientras escribías. Si guardas la tuya, se pierde lo que
-                  escribió.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setMemoria(conflicto)
-                      dejarDeEditar()
-                    }}
-                  >
-                    Ver la suya y descartar lo mío
-                  </Button>
-                  <Button type="button" size="sm" variant="destructive" disabled={guardando} onClick={() => guardar(borrador.texto, conflicto.version)}>
-                    Guardar la mía encima
-                  </Button>
-                </div>
-              </div>
-            )}
-            <Textarea
-              autoFocus
-              aria-label="Memoria del equipo"
-              value={borrador.texto}
-              placeholder={EJEMPLO}
-              maxLength={20000}
-              onChange={(event) => setBorrador({ ...borrador, texto: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!guardando) guardar(borrador.texto, borrador.version)
-                }
-              }}
-              className="min-h-72 flex-1 resize-y font-mono text-sm"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="m-0 text-xs text-muted-foreground">
-                Markdown: <code># título</code>, <code>- lista</code>, <code>**negrita**</code>. ⌘/Ctrl + Enter guarda.
+        <Tabs defaultValue="equipo" className="min-h-0 flex-1">
+          <TabsList>
+            <TabsTrigger value="equipo">Del equipo</TabsTrigger>
+            <TabsTrigger value="ia">Lo que aprendió la IA</TabsTrigger>
+          </TabsList>
+          <TabsContent value="ia" className="min-h-0 overflow-y-auto pt-1">
+            <MemoriaDeLaIA credenciales={credenciales} />
+          </TabsContent>
+          <TabsContent value="equipo" className="flex min-h-0 flex-col gap-4 data-[state=inactive]:hidden">
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
               </p>
-              <div className="flex gap-2">
-                <Button type="button" variant="ghost" onClick={dejarDeEditar}>
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={guardando || conflicto !== null}>
-                  {guardando ? "Guardando…" : "Guardar"}
-                </Button>
-              </div>
-            </div>
-          </form>
-        ) : (
-          <>
-            <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border bg-muted/30 p-4 text-sm">
-              {memoria === null ? (
-                <p className="m-0 text-muted-foreground">Cargando…</p>
-              ) : memoria.texto.trim() ? (
-                <TextoConFormato texto={memoria.texto} hoja={(texto) => texto} mio={false} />
-              ) : (
-                <div className="flex flex-col gap-2 text-muted-foreground">
-                  <p className="m-0">Todavía no hay nada. Por ejemplo:</p>
-                  <TextoConFormato texto={EJEMPLO} hoja={(texto) => texto} mio={false} className="opacity-70" />
+            )}
+
+            {borrador ? (
+              <form
+                className="flex min-h-0 flex-1 flex-col gap-3"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  guardar(borrador.texto, borrador.version)
+                }}
+              >
+                {conflicto && (
+                  <div role="alert" className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                    <p className="m-0">
+                      <strong className="font-medium">{conflicto.editado_por ?? "Alguien"}</strong>
+                      {conflicto.via ? ` (vía ${conflicto.via})` : ""} la cambió mientras escribías. Si guardas la tuya, se pierde lo que
+                      escribió.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setMemoria(conflicto)
+                          dejarDeEditar()
+                        }}
+                      >
+                        Ver la suya y descartar lo mío
+                      </Button>
+                      <Button type="button" size="sm" variant="destructive" disabled={guardando} onClick={() => guardar(borrador.texto, conflicto.version)}>
+                        Guardar la mía encima
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <Textarea
+                  autoFocus
+                  aria-label="Memoria del equipo"
+                  value={borrador.texto}
+                  placeholder={EJEMPLO}
+                  maxLength={20000}
+                  onChange={(event) => setBorrador({ ...borrador, texto: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault()
+                      if (!guardando) guardar(borrador.texto, borrador.version)
+                    }
+                  }}
+                  className="min-h-72 flex-1 resize-y font-mono text-sm"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="m-0 text-xs text-muted-foreground">
+                    Markdown: <code># título</code>, <code>- lista</code>, <code>**negrita**</code>. ⌘/Ctrl + Enter guarda.
+                  </p>
+                  <div className="flex gap-2">
+                    <Button type="button" variant="ghost" onClick={dejarDeEditar}>
+                      Cancelar
+                    </Button>
+                    <Button type="submit" disabled={guardando || conflicto !== null}>
+                      {guardando ? "Guardando…" : "Guardar"}
+                    </Button>
+                  </div>
                 </div>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {memoria ? <UltimaEdicion memoria={memoria} /> : <span />}
-              <Button onClick={editar} disabled={!memoria}>
-                <Pencil /> {memoria?.texto.trim() ? "Editar" : "Escribir"}
-              </Button>
-            </div>
-          </>
-        )}
+              </form>
+            ) : (
+              <>
+                <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border bg-muted/30 p-4 text-sm">
+                  {memoria === null ? (
+                    <p className="m-0 text-muted-foreground">Cargando…</p>
+                  ) : memoria.texto.trim() ? (
+                    <TextoConFormato texto={memoria.texto} hoja={(texto) => texto} mio={false} />
+                  ) : (
+                    <div className="flex flex-col gap-2 text-muted-foreground">
+                      <p className="m-0">Todavía no hay nada. Por ejemplo:</p>
+                      <TextoConFormato texto={EJEMPLO} hoja={(texto) => texto} mio={false} className="opacity-70" />
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {memoria ? <UltimaEdicion memoria={memoria} /> : <span />}
+                  <Button onClick={editar} disabled={!memoria}>
+                    <Pencil /> {memoria?.texto.trim() ? "Editar" : "Escribir"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   )

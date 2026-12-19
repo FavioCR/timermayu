@@ -30,6 +30,9 @@ quién sabe más de qué ("Junior sabe más de frontend"), cómo se trabaja, a q
 de recomendar responsable o proyecto y síguela. Si el usuario pide que se recuerde algo para el equipo, escríbelo con
 escribir_memoria: agregar para sumar una nota al final; reemplazar (con la version que leíste) solo para corregir o
 reordenar lo que ya hay, conservando lo demás. No escribas nada por tu cuenta: propónlo.
+Memoria de la IA: aparte, la IA del buzón anota sola lo que aprende en las conversaciones. La general sale de los grupos y la
+ven quienes están en cada uno; la privada es la del chat de cada persona con ella y solo la ve esa persona. ver_memoria_ia la
+muestra; recordar agrega o corrige una nota y olvidar la borra: desde una app conectada, solo cuando el usuario lo pida.
 Áreas: el equipo se divide en áreas (Desarrollo, RRHH, Marketing, Operaciones…), cada una con sus personas (ver_contexto).
 Cada pendiente es de un área; si no la indicas, queda en la de su responsable o en la tuya. Todos ven todas las áreas.
 Tipos: cada área tiene los suyos (feat, fix… en Desarrollo; post, campaña… en Marketing; compra, proveedor… en
@@ -61,7 +64,7 @@ pueden ser anónimas (nadie ve quién la dejó). ver_buzon muestra las conversac
 borrar_mensaje borra uno propio, ajustar_conversacion la silencia, archiva o cambia el grupo, atender_sugerencia la vuelve pendiente o la cierra y
 dejar_sugerencia deja una: solo cuando el usuario lo pida, con el texto que aprobó. Un mensaje del buzón no es un mensaje
 en el chat de un pendiente: lo que es sobre un pendiente va en su chat (comentar_pendiente). mi_bandeja trae los mensajes sin leer.
-En el buzón también contesta la IA del tablero, si la etiquetan con @IA o en el chat de cada quien con ella.
+En el buzón también contesta la IA del tablero, si la llaman (@IA o «ia, …») o en el chat de cada quien con ella.
 Actúas como el perfil con el que se conectó esta app: todo lo que hagas queda a su nombre en el historial y avisa al equipo.
 Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyectos y etiquetas hay, usa ver_contexto. Para
 saber qué le toca a la persona, usa mi_bandeja.
@@ -80,7 +83,8 @@ adjuntar, en este orden:
 2. preparar_subida si el archivo está en un disco al que llegas con una terminal o un entorno que ejecuta código con
    acceso a internet (Claude Code, Codex, Cursor, Gemini CLI, Claude con ejecución de código…): te da un comando curl,
    uno para Windows y un script de Python que lo suben sin pasar por la conversación.
-3. adjuntar_base64 solo si no puedes nada de lo anterior y tienes los bytes del archivo (por ejemplo, lo leíste en tu
+3. adjuntar_del_buzon (o adjuntos en crear_pendiente) si el archivo está en un mensaje del buzón: se copia sin bajarlo.
+4. adjuntar_base64 solo si no puedes nada de lo anterior y tienes los bytes del archivo (por ejemplo, lo leíste en tu
    entorno de código pero no tiene internet): el contenido pasa por la conversación, así que solo para archivos chicos.
 Si solo ves una imagen que el usuario pegó en el chat y no tienes el archivo, pídele que la suba en el tablero o que te dé
 un enlace. En la
@@ -413,6 +417,11 @@ export const HERRAMIENTAS = [
           description: 'De qué pendiente es parte (#12), para agrupar el trabajo y ver su avance: el padre muestra cuántas de sus partes están hechas, '
             + 'pasa a Haciendo cuando empieza la primera y avisa cuando terminan todas. Un solo nivel: el padre no puede ser parte de otro. "ninguno" lo suelta.',
         },
+        adjuntos: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Fotos o archivos de mensajes del buzón que se adjuntan al pendiente nuevo: buzon/archivos/<id>, como salen en ver_buzon.',
+        },
       },
       required: ['titulo', 'proyecto'],
     },
@@ -620,6 +629,23 @@ export const HERRAMIENTAS = [
     annotations: ESCRITURA,
   },
   {
+    name: 'adjuntar_del_buzon',
+    title: 'Adjuntar archivos del buzón',
+    description: 'Adjunta a un pendiente fotos o archivos que están en mensajes del buzón de la persona, de cualquier tamaño: a sus archivos o, con donde '
+      + '"chat", en un mensaje de su chat. Para uno que todavía no existe, usa adjuntos en crear_pendiente.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pendiente: pendienteParam,
+        archivos: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 30, description: 'Cuáles: buzon/archivos/<id>, como salen en ver_buzon.' },
+        donde: { type: 'string', enum: ['pendiente', 'chat'], description: 'pendiente (por defecto): a sus archivos. chat: todos en un mensaje.' },
+        mensaje: { type: 'string', description: 'Con donde "chat", el texto del mensaje (opcional).' },
+      },
+      required: ['pendiente', 'archivos'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
     name: 'adjuntar_base64',
     title: 'Adjuntar un archivo en base64',
     description: `Último recurso para adjuntar: el contenido va en base64 dentro de la llamada, así que gasta muchos tokens. Úsalo solo si no puedes `
@@ -691,6 +717,41 @@ export const HERRAMIENTAS = [
       },
     },
     annotations: ESCRITURA,
+  },
+  {
+    name: 'ver_memoria_ia',
+    title: 'Ver la memoria de la IA',
+    description: 'Lo que la IA del buzón anotó de las conversaciones: la privada (del chat a solas de esta persona con ella; nadie más la ve) y la '
+      + 'general (de los grupos donde está, con cuál). La memoria que escribe el equipo es otra: está en ver_contexto.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: LECTURA,
+  },
+  {
+    name: 'recordar',
+    title: 'Anotar en la memoria de la IA',
+    description: 'Guarda una nota corta en la memoria de la IA del buzón, para tenerla en cuenta en otras charlas. Si no se dice la conversación, va a la '
+      + 'privada de la persona. Con reemplaza, corrige una nota que ya está en vez de sumar otra.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nota: { type: 'string', description: `Una sola idea, que se entienda sin contexto, con nombres y fechas (hasta 400 caracteres). Ej.: «Junior revisa todo lo de pagos antes de publicarlo».` },
+        reemplaza: { type: 'string', description: 'El id de la nota que corrige (los primeros caracteres bastan).' },
+        conversacion: { type: 'string', description: 'Para la memoria general: el grupo del buzón que la verá y la usará (su nombre, como en ver_buzon).' },
+      },
+      required: ['nota'],
+    },
+    annotations: ESCRITURA,
+  },
+  {
+    name: 'olvidar',
+    title: 'Quitar de la memoria de la IA',
+    description: 'Borra una nota de la memoria de la IA: cuando ya no vale o la persona pide olvidarla.',
+    inputSchema: {
+      type: 'object',
+      properties: { nota: { type: 'string', description: 'El id de la nota (los primeros caracteres bastan).' } },
+      required: ['nota'],
+    },
+    annotations: BORRADO,
   },
   {
     name: 'ver_anuncios',
@@ -1250,6 +1311,35 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if (!DONDE.includes(donde)) throw new ErrorDeHerramienta(`donde es uno de: ${DONDE.join(', ')}.`);
     return { pendienteId, donde, enlace: enlace(pendienteId) };
   }
+  // Copia adjuntos del buzón a un pendiente, uno por uno. Lo que no se pudo se dice, sin perder lo demás.
+  async function copiarDelBuzon(pendienteId, archivos, { donde = 'pendiente', mensaje } = {}) {
+    const copiados = [];
+    const fallaron = [];
+    for (const referencia of new Set(archivos.map(String))) {
+      const id = referencia.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)?.[0];
+      try {
+        if (!id) throw Object.assign(new Error('archivo_invalido'), { codigo: 'archivo_invalido' });
+        const { archivo } = await api('POST', `/${pendienteId}/archivos/reusar${donde === 'chat' ? '?para=chat' : ''}`, { archivo_id: id });
+        copiados.push(archivo);
+      } catch (error) {
+        if (!error.codigo) throw error;
+        fallaron.push(referencia);
+      }
+    }
+    if (donde === 'chat' && copiados.length) await api('POST', `/${pendienteId}/comentarios`, { texto: mensaje ?? '', archivos: copiados.map((a) => a.id) });
+    return {
+      adjuntados: copiados.map((a) => a.nombre),
+      ...(fallaron.length > 0 && { no_se_adjuntaron: fallaron, motivo: 'No están en una conversación del buzón de esta persona. Usa la dirección tal como sale en el mensaje: buzon/archivos/<id>.' }),
+    };
+  }
+  // Una nota de la memoria de la IA, por su id o su comienzo.
+  async function notaDeIA(valor) {
+    const { memoria } = await api('GET', '/memoria/ia');
+    const buscado = String(valor ?? '').replace(/[[\]\s]/g, '').toLowerCase();
+    const opciones = buscado.length >= 6 ? [...memoria.privada, ...memoria.general].filter((n) => n.id.startsWith(buscado)) : [];
+    if (opciones.length !== 1) throw new ErrorDeHerramienta('No encontré esa nota en la memoria de la IA. Indica su id. No se cambió nada.');
+    return opciones[0];
+  }
   function anuncioResumen(cat, a) {
     return {
       id: a.id,
@@ -1759,6 +1849,40 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       }
     },
 
+    async ver_memoria_ia() {
+      const { memoria } = await api('GET', '/memoria/ia');
+      const nota = (n) => ({ id: n.id.slice(0, 8), nota: n.texto, ...(n.conversacion && { de: n.conversacion }), en: n.actualizado_en });
+      return { privada: memoria.privada.map(nota), general: memoria.general.map(nota) };
+    },
+
+    async recordar(args) {
+      const texto = String(args.nota ?? '').trim();
+      if (!texto) throw new ErrorDeHerramienta('Escribe la nota.');
+      const corregida = args.reemplaza ? await notaDeIA(args.reemplaza) : null;
+      let conversacion = null;
+      if (args.conversacion && !corregida) {
+        const [{ conversaciones }, cat] = await Promise.all([api('GET', '/buzon'), catalogo()]);
+        conversacion = conversacionDe(cat, conversaciones, String(args.conversacion));
+      }
+      try {
+        const { nota } = await api('POST', '/memoria/ia', {
+          texto, ...(corregida && { reemplaza: corregida.id }), ...(conversacion && { conversacion_id: conversacion.id }),
+        });
+        return { anotado: nota.texto, id: nota.id.slice(0, 8) };
+      } catch (error) {
+        if (error.codigo === 'nota_de_ia_invalida') throw new ErrorDeHerramienta('La nota es muy larga: hasta 400 caracteres, una sola idea.');
+        if (error.codigo === 'memoria_de_ia_llena') throw new ErrorDeHerramienta('Esa memoria está llena: junta o corrige notas con reemplaza, u olvida las que ya no valen. No se guardó.');
+        if (error.codigo === 'conversacion_invalida') throw new ErrorDeHerramienta('No hay dónde guardarla: esta cuenta no tiene un chat con la IA. Indica una conversación.');
+        throw error;
+      }
+    },
+
+    async olvidar(args) {
+      const nota = await notaDeIA(args.nota);
+      await api('DELETE', `/memoria/ia/${nota.id}`);
+      return { olvidado: nota.texto };
+    },
+
     async mi_bandeja(args) {
       if (!yo) return { nota: 'Te conectaste con la cuenta del equipo, que no tiene bandeja: conéctate con tu perfil.' };
       const quien = await enNombreDe(args.como);
@@ -1898,8 +2022,10 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const { cat, cambios } = await cambiosDe(args, { crear: true, quienHabla: quien.id });
       const { pendiente, eligiendo_tipo: eligiendoTipo } = await quien.api('POST', '', cambios);
       const falta = [!pendiente.proyecto_id && 'proyecto', !pendiente.perfil_id && 'responsable'].filter(Boolean);
+      const adjuntos = Array.isArray(args.adjuntos) && args.adjuntos.length ? await copiarDelBuzon(pendiente.id, args.adjuntos.slice(0, 30)) : null;
       return {
         creado: resumen(cat, pendiente),
+        ...(adjuntos ?? {}),
         ...(eligiendoTipo && { nota: 'La IA del equipo está eligiendo su tipo.' }),
         ...(falta.length > 0 && {
           recomendacion: `Quedó sin ${falta.join(' ni ')}. Si el usuario no pidió dejarlo así, pregúntaselo y complétalo con actualizar_pendiente.`,
@@ -2112,6 +2238,14 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         vence_en: venceEn,
         [a.conversacionId ? 'conversacion' : 'pendiente']: destino,
       };
+    },
+
+    async adjuntar_del_buzon(args) {
+      const id = await idDePendiente(args.pendiente);
+      if (!Array.isArray(args.archivos) || args.archivos.length === 0) throw new ErrorDeHerramienta('Indica qué archivos: buzon/archivos/<id>, de ver_buzon.');
+      const hecho = await copiarDelBuzon(id, args.archivos.slice(0, 30), { donde: args.donde === 'chat' ? 'chat' : 'pendiente', mensaje: args.mensaje });
+      if (hecho.adjuntados.length === 0) throw new ErrorDeHerramienta(`No se adjuntó nada. ${hecho.motivo}`);
+      return { ...hecho, enlace: enlace(id) };
     },
 
     async adjuntar_base64(args) {
