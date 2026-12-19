@@ -60,8 +60,12 @@ export function BarraBuzon({ barra, sinLeer, onVerEnGrande, ...props }: Props) {
 
   return (
     // De derecha a izquierda: la barra, las ventanas y las burbujas.
-    <div ref={raiz} className="pointer-events-none fixed right-4 bottom-0 z-40 flex flex-row-reverse items-end gap-3 *:pointer-events-auto">
-      <section aria-label="Buzón" className={cn("flex flex-col overflow-hidden rounded-t-xl border border-b-0 bg-background shadow-lg", barra.lista ? "h-[min(36rem,calc(100svh-5rem))] w-80" : "w-60")}>
+    // En modo oscuro el fondo es más claro que el del tablero, y los grises de adentro suben con él.
+    <div
+      ref={raiz}
+      className="pointer-events-none fixed right-4 bottom-0 z-40 flex flex-row-reverse items-end gap-3 *:pointer-events-auto dark:[--accent:oklch(0.33_0.035_264)] dark:[--muted:oklch(0.34_0.03_264)] dark:[--secondary:oklch(0.34_0.03_264)]"
+    >
+      <section aria-label="Buzón" className={cn("flex flex-col overflow-hidden rounded-t-xl border border-b-0 border-primary bg-background shadow-xl shadow-primary/25 dark:bg-card dark:shadow-[0_0_28px] dark:shadow-primary/45", barra.lista ? "h-[min(36rem,calc(100svh-5rem))] w-80" : "w-60")}>
         {barra.lista ? (
           <Buzon
             {...props}
@@ -76,11 +80,11 @@ export function BarraBuzon({ barra, sinLeer, onVerEnGrande, ...props }: Props) {
             onClick={() => barra.mostrarLista(true)}
             aria-expanded={false}
             aria-label={titulo}
-            className="flex h-11 items-center gap-2 px-3.5 text-sm font-semibold outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+            className="flex h-12 items-center gap-2.5 bg-primary px-4 text-base font-semibold text-primary-foreground outline-none hover:brightness-110 focus-visible:ring-3 focus-visible:ring-primary-foreground/60 focus-visible:ring-inset"
           >
-            <Inbox className="size-4 text-muted-foreground" /> Buzón
-            <Contador valor={sinLeer} />
-            <ChevronUp className="ml-auto size-4 text-muted-foreground" />
+            <Inbox className="size-5" /> Buzón
+            <Contador valor={sinLeer} className="bg-destructive text-white" />
+            <ChevronUp className="ml-auto size-5" />
           </button>
         )}
       </section>
@@ -98,10 +102,10 @@ export function BarraBuzon({ barra, sinLeer, onVerEnGrande, ...props }: Props) {
             onFocus={() => barra.activar(id)}
             onBlur={() => barra.activar(null)}
             className={cn(
-              "relative h-[min(30rem,calc(100svh-5rem))] w-84 flex-col overflow-hidden rounded-t-xl border border-b-0 bg-background shadow-lg outline-none",
+              "relative h-[min(30rem,calc(100svh-5rem))] w-84 flex-col overflow-hidden rounded-t-xl border border-b-0 border-primary/60 bg-background shadow-xl outline-none dark:bg-card",
               // Para ver y marcar las fotos antes de mandarlas hace falta más lugar.
               "has-data-vista-previa:h-[min(40rem,calc(100svh-5rem))] has-data-vista-previa:w-[min(36rem,calc(100vw-22rem))]",
-              barra.activa === id && "border-primary/50",
+              barra.activa === id && "border-primary shadow-primary/30 dark:shadow-[0_0_24px] dark:shadow-primary/35",
               visible ? "flex" : "hidden"
             )}
           >
@@ -144,11 +148,11 @@ export function BarraBuzon({ barra, sinLeer, onVerEnGrande, ...props }: Props) {
                   onClick={() => barra.abrir(id)}
                   title={nombre}
                   aria-label={`Abrir ${nombre}${conversacion.sin_leer ? `: ${conversacion.sin_leer} sin leer` : ""}`}
-                  className="flex size-12 items-center justify-center rounded-full border bg-background shadow-lg outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="flex size-12 items-center justify-center rounded-full border-2 border-primary bg-background shadow-lg outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
                 >
                   <IconoConversacion conversacion={conversacion} yo={yo} perfilesPorId={perfilesPorId} enLinea={enLinea(id)} />
                 </button>
-                {llamaLaAtencion(conversacion) && <Contador valor={conversacion.sin_leer} className="pointer-events-none absolute -bottom-1 -left-1" />}
+                {llamaLaAtencion(conversacion) && <Contador valor={conversacion.sin_leer} className="pointer-events-none absolute -bottom-1 -left-1 bg-destructive text-white" />}
                 <button
                   type="button"
                   onClick={() => barra.cerrar(id)}

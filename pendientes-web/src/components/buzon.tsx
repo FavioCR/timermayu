@@ -268,6 +268,10 @@ export function BuzonDialog(props: PropsBuzon) {
   )
 }
 
+// Los encabezados de la barra de abajo van en azul, con sus botones en blanco.
+const ENCABEZADO_AZUL =
+  "border-primary bg-primary text-primary-foreground [&_button]:text-primary-foreground [&_button:hover]:bg-primary-foreground/20 [&_button:hover]:text-primary-foreground [&_button[data-state=open]]:bg-primary-foreground/20"
+
 // enBarra: en la barra de abajo a la derecha (ver barra-buzon.tsx) solo va la lista; cada conversación se abre en su ventana.
 export function Buzon({
   onAbiertoChange,
@@ -424,16 +428,16 @@ export function Buzon({
       <aside
         className={cn("flex min-h-0 w-full flex-col", enBarra ? enDerecha && "hidden" : cn("border-r sm:w-80 sm:shrink-0", enDerecha && "max-sm:hidden"))}
       >
-        <div className={cn("flex items-center gap-2 border-b px-3 py-2.5", enBarra && "gap-1 py-1.5")}>
+        <div className={cn("flex items-center gap-2 border-b px-3 py-2.5", enBarra && cn("gap-1 py-2", ENCABEZADO_AZUL))}>
           {enBarra ? (
             <button
               type="button"
               onClick={() => onAbiertoChange(false)}
               aria-expanded
               title="Plegar"
-              className="flex flex-1 items-center gap-2 rounded-md py-1 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="flex flex-1 items-center gap-2 rounded-md px-1 py-1 text-base font-semibold outline-none focus-visible:ring-3 focus-visible:ring-primary-foreground/60"
             >
-              <Inbox className="size-4 text-muted-foreground" /> Buzón
+              <Inbox className="size-5" /> Buzón
             </button>
           ) : (
             <>
@@ -443,7 +447,7 @@ export function Buzon({
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" className="ml-auto">
+              <Button size="sm" className={cn("ml-auto", enBarra && "bg-primary-foreground/20")}>
                 <MessageSquarePlus /> Nuevo <ChevronDown />
               </Button>
             </DropdownMenuTrigger>
@@ -613,7 +617,8 @@ function Encabezado({
   onVolver,
   onCerrar,
   onMinimizar,
-  resaltado = false,
+  onVerEnGrande,
+  sinLeer = 0,
   children,
   acciones,
 }: {
@@ -621,21 +626,31 @@ function Encabezado({
   onCerrar: () => void
   // Solo en las ventanas de la barra de abajo.
   onMinimizar?: () => void
-  // Hay algo sin leer.
-  resaltado?: boolean
+  onVerEnGrande?: () => void
+  sinLeer?: number
   children: ReactNode
   acciones?: ReactNode
 }) {
   return (
-    <div className={cn("flex min-h-14 items-center gap-2 border-b px-3 py-2", onMinimizar && "min-h-12 gap-0.5 py-1.5 pr-1.5", resaltado && "bg-primary/15")}>
+    <div className={cn("flex min-h-14 items-center gap-2 border-b px-3 py-2", onMinimizar && cn("min-h-12 gap-0.5 py-1.5 pr-1.5", ENCABEZADO_AZUL))}>
       <Button variant="ghost" size="icon-sm" onClick={onVolver} aria-label="Volver a la lista" className={cn("sm:hidden", onMinimizar && "hidden")}>
         <ArrowLeft />
       </Button>
       <div className="flex min-w-0 flex-1 items-center gap-2.5">{children}</div>
+      {sinLeer > 0 && (
+        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-destructive px-1.5 text-xs leading-none font-semibold text-white tabular-nums">
+          {sinLeer > 9 ? "9+" : sinLeer}
+        </span>
+      )}
       {acciones}
       {onMinimizar && (
         <Button variant="ghost" size="icon-sm" onClick={onMinimizar} aria-label="Minimizar" title="Minimizar">
           <Minus />
+        </Button>
+      )}
+      {onVerEnGrande && (
+        <Button variant="ghost" size="icon-sm" onClick={onVerEnGrande} aria-label="Ver en grande" title="Ver en grande">
+          <Maximize2 />
         </Button>
       )}
       <Button variant="ghost" size="icon-sm" onClick={onCerrar} aria-label="Cerrar">
@@ -1267,14 +1282,6 @@ export function VistaConversacion({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        {enBarra && (
-          <>
-            <DropdownMenuItem onSelect={enBarra.onVerEnGrande}>
-              <Maximize2 /> Ver en grande
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        )}
         {conversacion.tipo === "sugerencia" && (
           <>
             {puedeVolverPendiente && (
@@ -1329,8 +1336,11 @@ export function VistaConversacion({
 
   return (
     <>
-      <Encabezado onVolver={onVolver} onCerrar={onCerrar} onMinimizar={enBarra?.onMinimizar} resaltado={Boolean(enBarra) && !leyendo && llamaLaAtencion(resumen)} acciones={acciones}>
-        <IconoConversacion conversacion={conversacion} yo={yo} perfilesPorId={perfilesPorId} enLinea={presencia?.en_linea} />
+      <Encabezado onVolver={onVolver} onCerrar={onCerrar} onMinimizar={enBarra?.onMinimizar} onVerEnGrande={enBarra?.onVerEnGrande} sinLeer={enBarra && !leyendo && llamaLaAtencion(resumen) ? resumen.sin_leer : 0} acciones={acciones}>
+        {/* Con borde blanco, para que un avatar azul no se pierda en el encabezado azul. */}
+        <span className={cn("shrink-0", enBarra && "rounded-full ring-2 ring-primary-foreground/80")}>
+          <IconoConversacion conversacion={conversacion} yo={yo} perfilesPorId={perfilesPorId} enLinea={presencia?.en_linea} />
+        </span>
         <div className="flex min-w-0 flex-col">
           {renombrando !== null ? (
             <form
@@ -1351,12 +1361,12 @@ export function VistaConversacion({
             </form>
           ) : (
             <h3 className="flex items-center gap-1.5 truncate font-heading font-semibold">
-              {conversacion.tipo === "sugerencia" && <span className="text-muted-foreground">Sugerencia:</span>}
+              {conversacion.tipo === "sugerencia" && <span className="opacity-75">Sugerencia:</span>}
               <span className="truncate">{nombre}</span>
               {conversacion.silenciada && <BellOff className="size-3.5 shrink-0 text-muted-foreground" aria-label="Silenciada" />}
             </h3>
           )}
-          {subtitulo && <p className={cn("truncate text-xs", presencia?.en_linea ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>{subtitulo}</p>}
+          {subtitulo && <p className={cn("truncate text-xs", enBarra ? "text-primary-foreground/85" : presencia?.en_linea ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>{subtitulo}</p>}
         </div>
         {conversacion.tipo === "sugerencia" && conversacion.estado && (
           <span className={cn("ml-auto shrink-0 rounded-full px-2 py-0.5 text-xs font-medium", ESTADOS[conversacion.estado].clase)}>
