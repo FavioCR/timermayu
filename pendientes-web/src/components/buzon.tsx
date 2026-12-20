@@ -826,8 +826,9 @@ function NuevaSugerencia({
   const [tipo, destinoId] = destino.split(":")
   // Las privadas son de una sola persona: no hay a quién dejarle una sugerencia.
   const organizaciones = catalogo.organizaciones.filter((o) => o.compartida)
+  // Para lo que no es de un proyecto está la organización.
   const proyectos = catalogo.proyectos
-    .filter((p) => !p.organizacion_id || organizaciones.some((o) => o.id === p.organizacion_id))
+    .filter((p) => !p.sin_proyecto && (!p.organizacion_id || organizaciones.some((o) => o.id === p.organizacion_id)))
     .map((p) => ({ id: p.id, nombre: p.nombre, organizacion: organizaciones.find((o) => o.id === p.organizacion_id) }))
     .sort((a, b) => (a.organizacion?.nombre ?? "~").localeCompare(b.organizacion?.nombre ?? "~", "es") || a.nombre.localeCompare(b.nombre, "es"))
   const proyecto = tipo === "proyecto" ? proyectos.find((p) => p.id === destinoId) : undefined

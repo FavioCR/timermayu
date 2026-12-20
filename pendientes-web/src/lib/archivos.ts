@@ -81,3 +81,7 @@ export async function abrirArchivo(credenciales: string, archivo: Pick<Archivo, 
 
 // Para soltar archivos sobre una zona: lo que llega del sistema, no texto ni enlaces arrastrados.
 export const traeArchivos = (event: DragEvent) => event.dataTransfer.types.includes("Files")
+
+// Las imágenes de algo que se pega o se suelta.
+export const imagenesDe = (event: { clipboardData: DataTransfer } | { dataTransfer: DataTransfer }) =>
+  [...("clipboardData" in event ? event.clipboardData : event.dataTransfer).files].filter((archivo) => archivo.type.startsWith("image/"))

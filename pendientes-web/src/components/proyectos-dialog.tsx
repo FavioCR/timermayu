@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react"
-import { Folder, FolderInput, FolderOpen, Lock, MoreVertical, Palette, Pencil, Plus, Trash2, UserPlus, Users, UsersRound } from "lucide-react"
+import { Folder, FolderMinus, FolderInput, FolderOpen, Lock, MoreVertical, Palette, Pencil, Plus, Trash2, UserPlus, Users, UsersRound } from "lucide-react"
 
 import { InvolucradosMenu } from "@/components/involucrados-menu"
 import { SelectorColor } from "@/components/selector-color"
@@ -183,8 +183,8 @@ export function ProyectosDialog({
     event.preventDefault()
     if (!nombre.trim()) return
     const creada = await intentar(async () => {
-      const nueva = await api.organizaciones.crear(credenciales, { nombre: nombre.trim(), color: colorElegido, compartida: !privada })
-      onCatalogo((actual) => conOrganizacion(actual, nueva))
+      const { organizacion, proyecto } = await api.organizaciones.crear(credenciales, { nombre: nombre.trim(), color: colorElegido, compartida: !privada })
+      onCatalogo((actual) => conProyecto(conOrganizacion(actual, organizacion), proyecto))
     })
     if (creada) {
       setNombre("")
@@ -292,6 +292,7 @@ export function ProyectosDialog({
           {grupos.map(({ organizacion, proyectos }) => {
             const clave = organizacion ? `o:${organizacion.id}` : SIN_ORGANIZACION
             const total = pendientesDe(proyectos)
+            const propios = proyectos.filter((proyecto) => !proyecto.sin_proyecto).length
             return (
               <section key={clave} className="flex flex-col gap-1 py-3" aria-label={organizacion?.nombre ?? "Sin organización"}>
                 <div className="flex min-h-9 items-center gap-2.5">
@@ -329,7 +330,7 @@ export function ProyectosDialog({
                   )}
                   {organizacion && confirmando === clave ? (
                     confirmar(
-                      proyectos.length ? `¿Con sus ${plural(proyectos.length, "proyecto", "proyectos")}?` : "¿Borrarla?",
+                      propios ? `¿Con sus ${plural(propios, "proyecto", "proyectos")}?` : "¿Borrarla?",
                       () => borrarOrganizacion(organizacion)
                     )
                   ) : (
@@ -426,7 +427,11 @@ export function ProyectosDialog({
                       const cantidad = pendientesPorProyecto.get(proyecto.id) ?? 0
                       return (
                         <li key={proyecto.id} className="flex min-h-9 items-center gap-2">
-                          <Folder className="size-4 shrink-0 text-muted-foreground" />
+                          {proyecto.sin_proyecto ? (
+                            <FolderMinus className="size-4 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <Folder className="size-4 shrink-0 text-muted-foreground" />
+                          )}
                           {renombrando === claveProyecto ? (
                             <CampoNombre
                               valor={proyecto.nombre}
@@ -439,7 +444,10 @@ export function ProyectosDialog({
                               onCancelar={() => setRenombrando(null)}
                             />
                           ) : (
-                            <span className="min-w-0 flex-1 truncate">{proyecto.nombre}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {proyecto.nombre}
+                              {proyecto.sin_proyecto && <span className="text-xs text-muted-foreground"> · de la empresa en general</span>}
+                            </span>
                           )}
                           {confirmando === claveProyecto ? (
                             confirmar("¿Borrar el proyecto?", () => borrarProyecto(proyecto))
@@ -449,49 +457,54 @@ export function ProyectosDialog({
                                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                                   {plural(cantidad, "pendiente", "pendientes")}
                                 </span>
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Opciones de ${proyecto.nombre}`}>
-                                      <MoreVertical />
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="min-w-52" onCloseAutoFocus={alCerrarMenu}>
-                                    <DropdownMenuItem onSelect={() => (despuesDelMenu.current = () => setRenombrando(claveProyecto))}>
-                                      <Pencil /> Renombrar
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSub>
-                                      <DropdownMenuSubTrigger>
-                                        <FolderInput /> Mover a
-                                      </DropdownMenuSubTrigger>
-                                      <DropdownMenuSubContent className="min-w-48">
-                                        <DropdownMenuRadioGroup
-                                          value={proyecto.organizacion_id ?? SIN_ORGANIZACION}
-                                          onValueChange={(destino) =>
-                                            cambiarProyecto(proyecto, { organizacion_id: destino === SIN_ORGANIZACION ? null : destino })
-                                          }
-                                        >
-                                          {catalogo.organizaciones.map((opcion) => (
-                                            <DropdownMenuRadioItem key={opcion.id} value={opcion.id}>
-                                              <span className="size-2.5 rounded-full" style={{ backgroundColor: opcion.color }} />
-                                              {opcion.nombre}
-                                              {!opcion.compartida && <Lock className="text-muted-foreground" />}
-                                            </DropdownMenuRadioItem>
-                                          ))}
-                                          {catalogo.organizaciones.length > 0 && <DropdownMenuSeparator />}
-                                          <DropdownMenuRadioItem value={SIN_ORGANIZACION}>Sin organización</DropdownMenuRadioItem>
-                                        </DropdownMenuRadioGroup>
-                                      </DropdownMenuSubContent>
-                                    </DropdownMenuSub>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem
-                                      variant="destructive"
-                                      disabled={cantidad > 0}
-                                      onSelect={() => (despuesDelMenu.current = () => setConfirmando(claveProyecto))}
-                                    >
-                                      <Trash2 /> {cantidad > 0 ? "Borrar (tiene pendientes)" : "Borrar proyecto"}
-                                    </DropdownMenuItem>
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
+                                {/* «Sin proyecto» es fijo: no se renombra, no se mueve ni se borra. */}
+                                {proyecto.sin_proyecto ? (
+                                  <span className="size-7 shrink-0" />
+                                ) : (
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                      <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Opciones de ${proyecto.nombre}`}>
+                                        <MoreVertical />
+                                      </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="min-w-52" onCloseAutoFocus={alCerrarMenu}>
+                                      <DropdownMenuItem onSelect={() => (despuesDelMenu.current = () => setRenombrando(claveProyecto))}>
+                                        <Pencil /> Renombrar
+                                      </DropdownMenuItem>
+                                      <DropdownMenuSub>
+                                        <DropdownMenuSubTrigger>
+                                          <FolderInput /> Mover a
+                                        </DropdownMenuSubTrigger>
+                                        <DropdownMenuSubContent className="min-w-48">
+                                          <DropdownMenuRadioGroup
+                                            value={proyecto.organizacion_id ?? SIN_ORGANIZACION}
+                                            onValueChange={(destino) =>
+                                              cambiarProyecto(proyecto, { organizacion_id: destino === SIN_ORGANIZACION ? null : destino })
+                                            }
+                                          >
+                                            {catalogo.organizaciones.map((opcion) => (
+                                              <DropdownMenuRadioItem key={opcion.id} value={opcion.id}>
+                                                <span className="size-2.5 rounded-full" style={{ backgroundColor: opcion.color }} />
+                                                {opcion.nombre}
+                                                {!opcion.compartida && <Lock className="text-muted-foreground" />}
+                                              </DropdownMenuRadioItem>
+                                            ))}
+                                            {catalogo.organizaciones.length > 0 && <DropdownMenuSeparator />}
+                                            <DropdownMenuRadioItem value={SIN_ORGANIZACION}>Sin organización</DropdownMenuRadioItem>
+                                          </DropdownMenuRadioGroup>
+                                        </DropdownMenuSubContent>
+                                      </DropdownMenuSub>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        variant="destructive"
+                                        disabled={cantidad > 0}
+                                        onSelect={() => (despuesDelMenu.current = () => setConfirmando(claveProyecto))}
+                                      >
+                                        <Trash2 /> {cantidad > 0 ? "Borrar (tiene pendientes)" : "Borrar proyecto"}
+                                      </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                )}
                               </>
                             )
                           )}

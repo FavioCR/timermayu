@@ -70,8 +70,10 @@ Nombra los pendientes por su número (#12). Para saber quiénes son, qué proyec
 saber qué le toca a la persona, usa mi_bandeja.
 Al crear un pendiente o programar un checklist, indica siempre a qué organización y proyecto va ("Organización / Proyecto")
 y quién es el responsable. Si el usuario no lo dijo y no queda claro por la conversación, pregúntaselo antes de crearlo, en
-un solo mensaje y con las opciones de ver_contexto; no lo inventes. Si prefiere dejarlo sin proyecto, pasa proyecto "ninguno";
-sin responsable, créalo sin él.
+un solo mensaje y con las opciones de ver_contexto; no lo inventes. Sin responsable, créalo sin él.
+Cada organización tiene un proyecto fijo, "Sin proyecto" ("Mayugo / Sin proyecto"): ahí va lo que es de la empresa pero de
+ningún proyecto en particular, o de varios a la vez. Si el usuario no quiere indicar el proyecto, usa ese ("ninguno" lo hace
+solo). "sin organización" es otra cosa: lo que no es de ninguna de las empresas; úsalo solo si el usuario lo pide así.
 Chat y descripción son cosas distintas. La descripción dice QUÉ hay que hacer (contexto, requisitos, criterios); solo se
 cambia si el usuario pide cambiar lo que hay que hacer. Todo lo demás (comentarios, avances, respuestas, preguntas, pedidos,
 resultados de una revisión, notas) va como mensaje en el chat del pendiente con comentar_pendiente, nunca en la descripción.
@@ -301,10 +303,10 @@ const perfilParam = (que) => ({ type: 'string', description: `${que}: nombre o c
 const nota = (que) => ({ type: 'string', description: `${que} (opcional, hasta 500 caracteres).` });
 const campos = {
   estado: { type: 'string', enum: ESTADOS, description: 'pendiente = Por hacer, haciendo, hecho.' },
-  proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre; "ninguno" lo deja sin proyecto.' },
+  proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre. "ninguno" es el "Sin proyecto" de su organización; "sin organización", fuera de todas.' },
   proyectoObligatorio: {
     type: 'string',
-    description: 'Obligatorio: la organización y el proyecto, "Organización / Proyecto" (de ver_contexto). Si el usuario no lo dijo, pregúntaselo; "ninguno" solo si pide dejarlo sin proyecto.',
+    description: 'Obligatorio: la organización y el proyecto, "Organización / Proyecto" (de ver_contexto). Si el usuario no lo dijo, pregúntaselo. "Organización / Sin proyecto" si es de la empresa pero de ningún proyecto en particular (o de varios); "sin organización" solo si pide dejarlo fuera de todas.',
   },
   area: { type: 'string', description: 'Nombre del área (las de ver_contexto: Desarrollo, Marketing, RRHH…); "ninguna" lo deja sin área.' },
   tipo: {
@@ -1034,7 +1036,7 @@ export const HERRAMIENTAS = [
         responsable: { type: 'string', description: 'Quién lo hace ahora (nombre, "yo" o "nadie").' },
         dias: { type: 'array', items: { type: 'string' }, description: 'Qué días (lunes … domingo, "laborables", "fines de semana" o "todos").' },
         area: { type: 'string', description: 'El área ("ninguna": la del responsable).' },
-        proyecto: { type: 'string', description: 'El proyecto ("ninguno" para quitarlo).' },
+        proyecto: { type: 'string', description: 'El proyecto ("ninguno" lo pasa al "Sin proyecto" de su organización).' },
         revisores: { type: 'array', items: { type: 'string' }, description: 'La lista completa de revisores.' },
         activo: { type: 'boolean', description: 'false para pausarlo (no crea pendientes); true para reanudarlo.' },
         hora: {
@@ -1105,22 +1107,37 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if (!perfil) throw new ErrorDeHerramienta(`No hay un perfil "${valor}". Perfiles: ${cat.perfiles.map((p) => p.nombre).join(', ')}.`);
     return perfil.id;
   }
-  // Lo que se crea siempre dice a qué organización y proyecto va (o "ninguno", si el usuario lo pidió así).
+  // Lo que se crea siempre dice a qué organización y proyecto va (o su "Sin proyecto", si no es de uno en particular).
   async function exigirProyecto(args) {
     if (typeof args.proyecto === 'string' && args.proyecto.trim()) return;
     const cat = await catalogo();
     throw new ErrorDeHerramienta('Falta el proyecto. Pregúntale al usuario a qué organización y proyecto va y vuelve a llamar con proyecto '
-      + `"Organización / Proyecto" (o "ninguno" si quiere dejarlo sin proyecto). Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
+      + `"Organización / Proyecto" ("Organización / Sin proyecto" si no es de uno en particular). Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
   }
 
-  function proyectoDe(cat, valor) {
+  // El «Sin proyecto» de la organización de `proyectoId` (para que lo privado siga privado) o, si no está en ninguna, el de
+  // la empresa del equipo: la más antigua que ven todos, como al crear en el tablero. null si no hay organizaciones.
+  function sinProyecto(cat, proyectoId) {
+    const suya = cat.proyectos.find((p) => p.id === proyectoId)?.organizacion_id
+      ?? cat.organizaciones.filter((o) => o.compartida && !o.solo_involucrados).sort((a, b) => a.creado_en.localeCompare(b.creado_en))[0]?.id;
+    return cat.proyectos.find((p) => p.sin_proyecto && p.organizacion_id === suya)?.id ?? null;
+  }
+  const NINGUN_PROYECTO = ['', 'ninguno', 'sin proyecto'];
+
+  // `actual`: el proyecto que tiene ahora lo que se cambia.
+  function proyectoDe(cat, valor, actual = null) {
     const buscado = normal(valor);
-    if (['', 'ninguno', 'sin proyecto'].includes(buscado)) return null;
+    if (buscado === 'sin organizacion') return null;
+    if (NINGUN_PROYECTO.includes(buscado)) return sinProyecto(cat, actual);
     const opciones = cat.proyectos.filter((p) => p.id === valor || normal(p.nombre) === buscado || normal(proyectoEtiqueta(cat, p.id)) === buscado);
     if (opciones.length === 1) return opciones[0].id;
     if (opciones.length > 1) {
       throw new ErrorDeHerramienta(`Hay varios proyectos "${valor}": ${opciones.map((p) => proyectoEtiqueta(cat, p.id)).join('; ')}. Indica "Organización / Proyecto".`);
     }
+    // Solo la organización ("Acme" o "Acme / ninguno"): su «Sin proyecto».
+    const organizacion = cat.organizaciones.filter((o) => [normal(o.nombre), `${normal(o.nombre)} / ninguno`].includes(buscado));
+    const suyo = organizacion.length === 1 && cat.proyectos.find((p) => p.sin_proyecto && p.organizacion_id === organizacion[0].id);
+    if (suyo) return suyo.id;
     throw new ErrorDeHerramienta(`No hay un proyecto "${valor}". Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
   }
   function areaDe(cat, valor) {
@@ -1358,13 +1375,13 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   }
 
   // Los campos que se pueden poner al crear o actualizar, ya como los pide el API.
-  async function cambiosDe(args, { crear, quienHabla }) {
+  async function cambiosDe(args, { crear, quienHabla, proyectoActual }) {
     const cat = await catalogo();
     const cambios = {};
     if ('titulo' in args) cambios.texto = args.titulo;
     if ('estado' in args) cambios.estado = args.estado;
     if ('responsable' in args) cambios.perfil_id = perfilDe(cat, args.responsable, quienHabla);
-    if ('proyecto' in args) cambios.proyecto_id = proyectoDe(cat, args.proyecto);
+    if ('proyecto' in args) cambios.proyecto_id = proyectoDe(cat, args.proyecto, proyectoActual);
     if ('area' in args) cambios.area_id = areaDe(cat, args.area);
     if ('tipo' in args) cambios.tipo = args.tipo;
     if ('etiquetas' in args) cambios.etiquetas = (args.etiquetas ?? []).map((e) => etiquetaDe(cat, e));
@@ -1461,7 +1478,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
   }
 
   // Lo de un checklist que se puede poner al programarlo o cambiarlo, ya como lo pide el API.
-  async function cambiosDeChecklist(args) {
+  async function cambiosDeChecklist(args, proyectoActual) {
     const cat = await catalogo();
     const cuerpo = {};
     if (args.titulo !== undefined) cuerpo.titulo = args.titulo;
@@ -1472,7 +1489,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     if (args.dias !== undefined) cuerpo.dias = diasDe(args.dias);
     if (args.responsable !== undefined) cuerpo.perfil_id = perfilDe(cat, args.responsable);
     if (args.area !== undefined) cuerpo.area_id = areaDe(cat, args.area);
-    if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto);
+    if (args.proyecto !== undefined) cuerpo.proyecto_id = proyectoDe(cat, args.proyecto, proyectoActual);
     if (args.revisores !== undefined) cuerpo.revisores = (args.revisores ?? []).map((r) => perfilDe(cat, r)).filter(Boolean);
     if (args.activo !== undefined) cuerpo.activo = Boolean(args.activo);
     if (args.hora !== undefined) {
@@ -1507,7 +1524,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           nombre: o.nombre,
           compartida: o.compartida,
           ...(o.solo_involucrados && { solo_involucrados: true }),
-          proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre })),
+          proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre, ...(p.sin_proyecto && { para: 'Lo que es de esta organización pero de ningún proyecto en particular, o de varios.' }) })),
         })),
         proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),
         areas: cat.areas.map((a) => ({
@@ -1718,7 +1735,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       if (!yo) throw new ErrorDeHerramienta('Te conectaste con la cuenta del equipo, que no tiene buzón: conéctate con tu perfil.');
       const cat = await catalogo();
       const areaId = args.area ? areaDe(cat, args.area) : null;
-      const proyectoId = args.proyecto ? proyectoDe(cat, args.proyecto) : null;
+      const proyectoId = args.proyecto && !NINGUN_PROYECTO.includes(normal(args.proyecto)) ? proyectoDe(cat, args.proyecto) : null;
       const organizacion = args.organizacion ? cat.organizaciones.find((o) => o.id === args.organizacion || normal(o.nombre) === normal(args.organizacion)) : null;
       const organizaciones = `Organizaciones: ${cat.organizaciones.map((o) => o.nombre).join(', ') || 'ninguna'}.`;
       if (args.organizacion && !organizacion) throw new ErrorDeHerramienta(`No hay una organización "${args.organizacion}". ${organizaciones}`);
@@ -1817,7 +1834,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
 
     async actualizar_checklist(args) {
       const actual = await checklistDe(args.checklist);
-      const { cat, cuerpo } = await cambiosDeChecklist(args);
+      const { cat, cuerpo } = await cambiosDeChecklist(args, actual.proyecto_id);
       if (Object.keys(cuerpo).length === 0) throw new ErrorDeHerramienta('Indica qué cambiar (titulo, casillas, responsable, dias, area, proyecto, revisores o activo).');
       const { checklist } = await api('PATCH', `/checklists/${actual.id}`, cuerpo);
       const deHoy = checklist.historial[0];
@@ -1940,8 +1957,11 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         lista = lista.filter((p) => p.perfil_id === perfil);
       }
       if (args.proyecto !== undefined) {
-        const proyecto = proyectoDe(cat, args.proyecto);
-        lista = lista.filter((p) => p.proyecto_id === proyecto);
+        // "ninguno": lo que no es de un proyecto en particular, en cualquier organización o fuera de todas.
+        const proyectos = NINGUN_PROYECTO.includes(normal(args.proyecto))
+          ? [null, ...cat.proyectos.filter((p) => p.sin_proyecto).map((p) => p.id)]
+          : [proyectoDe(cat, args.proyecto)];
+        lista = lista.filter((p) => proyectos.includes(p.proyecto_id));
       }
       if (args.area !== undefined) {
         const area = areaDe(cat, args.area);
@@ -2021,7 +2041,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
       const quien = await enNombreDe(args.como);
       const { cat, cambios } = await cambiosDe(args, { crear: true, quienHabla: quien.id });
       const { pendiente, eligiendo_tipo: eligiendoTipo } = await quien.api('POST', '', cambios);
-      const falta = [!pendiente.proyecto_id && 'proyecto', !pendiente.perfil_id && 'responsable'].filter(Boolean);
+      const falta = [!pendiente.proyecto_id && 'organización', !pendiente.perfil_id && 'responsable'].filter(Boolean);
       const adjuntos = Array.isArray(args.adjuntos) && args.adjuntos.length ? await copiarDelBuzon(pendiente.id, args.adjuntos.slice(0, 30)) : null;
       return {
         creado: resumen(cat, pendiente),
@@ -2039,7 +2059,8 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
         throw new ErrorDeHerramienta('Usa descripcion (reemplaza) o agregar_a_descripcion (agrega al final), no las dos.');
       }
       const quien = await enNombreDe(args.como);
-      const { cat, cambios } = await cambiosDe(args, { crear: false, quienHabla: quien.id });
+      const proyectoActual = args.proyecto === undefined ? null : (await api('GET', `/${id}`)).pendiente.proyecto_id;
+      const { cat, cambios } = await cambiosDe(args, { crear: false, quienHabla: quien.id, proyectoActual });
       if (args.agregar_a_descripcion?.trim()) {
         const { pendiente: actual } = await api('GET', `/${id}`);
         let antes = [];
@@ -2292,7 +2313,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           ...(args.responsable !== undefined && { perfil_id: perfilDe(cat, args.responsable) }),
         };
         const { pendiente, observacion, eligiendo_tipo: eligiendoTipo } = await api('POST', `/observaciones/${id}/pendiente`, cuerpo);
-        const falta = [!pendiente.proyecto_id && 'proyecto', !pendiente.perfil_id && 'responsable'].filter(Boolean);
+        const falta = [!pendiente.proyecto_id && 'organización', !pendiente.perfil_id && 'responsable'].filter(Boolean);
         return {
           creado: resumen(cat, pendiente),
           observacion: observacionResumen(cat, observacion),

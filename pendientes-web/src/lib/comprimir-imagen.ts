@@ -52,3 +52,6 @@ export async function imagenParaIA(archivo: File): Promise<File | null> {
     return null
   }
 }
+
+// En la descripción un GIF se queda como está (puede ser animado); lo demás se achica igual que para la IA.
+export const paraDescripcion = (archivo: File) => (archivo.type === "image/gif" ? Promise.resolve(archivo) : imagenParaIA(archivo))

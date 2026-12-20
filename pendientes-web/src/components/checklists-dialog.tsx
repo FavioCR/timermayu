@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { api, esNoAutorizado, mensajeDeError, type Area, type Checklist, type Perfil, type Proyecto } from "@/lib/api"
-import type { Catalogo } from "@/lib/catalogo"
+import { organizacionPrincipal, sinProyectoDe, type Catalogo } from "@/lib/catalogo"
 import { useCambios } from "@/lib/cambios"
 import { DIAS_SEMANA, describirDias, diaCortoDeChecklist, diaDeChecklist } from "@/lib/checklists"
 import { cn } from "@/lib/utils"
@@ -127,7 +127,7 @@ function Contenido({
 
   function editar(lista: Checklist | null) {
     setEditando(lista?.id ?? "nuevo")
-    setBorrador(lista ? aBorrador(lista) : VACIO)
+    setBorrador(lista ? aBorrador(lista) : { ...VACIO, proyecto_id: sinProyectoDe(catalogo, organizacionPrincipal(catalogo)?.id) })
     setConfirmando(false)
     setError("")
   }

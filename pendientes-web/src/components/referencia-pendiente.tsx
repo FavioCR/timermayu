@@ -105,7 +105,7 @@ export function ReferenciaPendiente({
           <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1">
             <Dato etiqueta="Proyecto">
               <span className="truncate">
-                {proyecto ? (organizacion ? `${organizacion.nombre} · ${proyecto.nombre}` : proyecto.nombre) : "Sin proyecto"}
+                {proyecto ? (organizacion ? `${organizacion.nombre} · ${proyecto.nombre}` : proyecto.nombre) : "Sin organización"}
               </span>
             </Dato>
             <Dato etiqueta="Responsable">{pendiente.perfil_id ? <Persona perfil={responsable} /> : <span>Sin responsable</span>}</Dato>

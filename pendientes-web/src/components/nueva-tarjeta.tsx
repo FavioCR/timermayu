@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import type { Perfil, TipoDeArea, TipoTrabajo } from "@/lib/api"
 import { sinTildes } from "@/lib/buscar"
-import { involucrados, organizacionDe, type Catalogo } from "@/lib/catalogo"
+import { involucrados, organizacionDe, sinProyectoDe, type Catalogo } from "@/lib/catalogo"
 
 export type DatosNuevaTarjeta = {
   texto: string
@@ -18,19 +18,23 @@ export type DatosNuevaTarjeta = {
 }
 
 // Lo elegido, con su botón para quitarlo.
-function Chip({ children, quitar, etiqueta }: { children: ReactNode; quitar: () => void; etiqueta: string }) {
+function Chip({ children, quitar, etiqueta }: { children: ReactNode; quitar?: () => void; etiqueta: string }) {
   return (
     <span className="flex items-center gap-1 rounded-md bg-muted py-0.5 pr-0.5 pl-1.5 text-xs">
       {children}
-      <button
-        type="button"
-        aria-label={etiqueta}
-        className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={quitar}
-      >
-        <X className="size-3" />
-      </button>
+      {quitar ? (
+        <button
+          type="button"
+          aria-label={etiqueta}
+          className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={quitar}
+        >
+          <X className="size-3" />
+        </button>
+      ) : (
+        <span className="w-1" />
+      )}
     </span>
   )
 }
@@ -296,7 +300,11 @@ export function NuevaTarjeta({
           </Chip>
         )}
         {proyecto && (
-          <Chip etiqueta="Quitar el proyecto" quitar={() => setProyectoId(null)}>
+          // Al quitarlo queda en «Sin proyecto» de su organización.
+          <Chip
+            etiqueta="Quitar el proyecto"
+            quitar={proyecto.sin_proyecto ? undefined : () => setProyectoId(sinProyectoDe(catalogo, proyecto.organizacion_id))}
+          >
             <Folder className="size-3 text-muted-foreground" /> {nombreDeProyecto(proyecto.id)}
           </Chip>
         )}

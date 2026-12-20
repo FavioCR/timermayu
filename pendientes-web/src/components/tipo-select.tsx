@@ -45,6 +45,7 @@ export function TipoSelect({
   className,
   etiqueta = "Tipo",
   compacto = false,
+  vacio,
 }: {
   valor: TipoTrabajo | null
   onCambiar: (tipo: TipoTrabajo | null) => void
@@ -54,6 +55,8 @@ export function TipoSelect({
   etiqueta?: string
   // En poco espacio el botón muestra solo "fix", sin la descripción.
   compacto?: boolean
+  // Todavía no se eligió (ni siquiera «Sin tipo»): el botón dice esto.
+  vacio?: string
 }) {
   const areas = useAreasDeTipos()
   const delArea = useTiposDelArea(areaId)
@@ -64,9 +67,9 @@ export function TipoSelect({
       : null
   const tipos = actual ? [...deLaLista, actual] : deLaLista
   return (
-    <Select value={valor ?? SIN_TIPO} onValueChange={(nuevo) => onCambiar(nuevo === SIN_TIPO ? null : (nuevo as TipoTrabajo))}>
+    <Select value={vacio ? "" : (valor ?? SIN_TIPO)} onValueChange={(nuevo) => onCambiar(nuevo === SIN_TIPO ? null : (nuevo as TipoTrabajo))}>
       <SelectTrigger aria-label={etiqueta} size="sm" className={cn(compacto && "[&_[data-descripcion]]:hidden", className)}>
-        <SelectValue />
+        <SelectValue placeholder={vacio} />
       </SelectTrigger>
       <SelectContent>
         {tipos.map((tipo) => (

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronDown, Folder, FolderClosed, Lock, Plus, X } from "lucide-react"
+import { ChevronDown, CircleSlash, Folder, FolderClosed, FolderMinus, Lock, Plus } from "lucide-react"
 import { cn } from "cn"
 import { defaultFilter } from "cmdk"
 
@@ -76,7 +76,7 @@ export function ProyectoCombobox({
           variant="outline"
           role="combobox"
           aria-expanded={abierto}
-          aria-label={texto ? `${etiqueta}: ${texto}` : etiqueta}
+          aria-label={`${etiqueta}: ${texto ?? "sin organización"}`}
           className={cn("justify-between gap-2 px-3 font-normal dark:bg-input/30", className)}
         >
           <span className="flex min-w-0 items-center gap-2">
@@ -87,7 +87,7 @@ export function ProyectoCombobox({
                 {actual.nombre}
               </span>
             ) : (
-              <span className="truncate text-muted-foreground">Proyecto</span>
+              <span className="truncate text-muted-foreground">Sin organización</span>
             )}
             {organizacion && !organizacion.compartida && <Lock className="text-muted-foreground" />}
           </span>
@@ -119,7 +119,7 @@ export function ProyectoCombobox({
                         data-checked={valor === proyecto.id}
                         onSelect={() => elegir(proyecto.id)}
                       >
-                        <Folder /> {proyecto.nombre}
+                        {proyecto.sin_proyecto ? <FolderMinus className="text-muted-foreground" /> : <Folder />} {proyecto.nombre}
                       </CommandItem>
                     ))}
                   </CommandGroup>
@@ -143,13 +143,12 @@ export function ProyectoCombobox({
                 ))}
               </CommandGroup>
             )}
-            {valor && !busqueda && (
-              <CommandGroup>
-                <CommandItem value="quitar proyecto" onSelect={() => elegir(null)}>
-                  <X /> Sin proyecto
-                </CommandItem>
-              </CommandGroup>
-            )}
+            {/* Lo que no es de ninguna de las empresas: se elige a propósito. */}
+            <CommandGroup>
+              <CommandItem value="fuera de todas: sin organización" data-checked={valor === null} onSelect={() => elegir(null)}>
+                <CircleSlash /> Sin organización
+              </CommandItem>
+            </CommandGroup>
           </CommandList>
         </Command>
       </PopoverContent>

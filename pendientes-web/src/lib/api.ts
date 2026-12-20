@@ -334,6 +334,8 @@ export type Proyecto = {
   id: string
   nombre: string
   organizacion_id: string | null
+  // El «Sin proyecto» fijo de su organización: lo que es de ella pero de ningún proyecto en particular.
+  sin_proyecto: boolean
   creado_en: string
 }
 
@@ -665,6 +667,7 @@ const MENSAJES: Record<string, string> = {
   solo_involucrados_sin_perfil: "Entra con tu perfil para que solo la vean sus involucrados: la cuenta del equipo dejaría de verla.",
   sin_involucrados: "Deja al menos a una persona: si no, nadie la vería.",
   proyecto_duplicado: "Ya hay un proyecto con ese nombre en esa organización.",
+  proyecto_fijo: "«Sin proyecto» es fijo en cada organización: no se cambia ni se borra.",
   proyecto_con_pendientes: "Todavía tiene pendientes: muévelos a otro proyecto o bórralos antes.",
   descripcion_invalida: "La descripción es demasiado larga.",
   imagen_invalida: "Solo se pueden subir imágenes PNG, JPG, GIF o WebP.",
@@ -845,6 +848,8 @@ async function esperarTrabajo<T>(credenciales: string, ruta: string): Promise<T>
       if (!(data as { estado?: string }).estado) return data as T
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) throw new ApiError("ia_trabajo_perdido", 404)
+      // Un fallo de la IA también llega como 502, pero con su motivo: ya es la respuesta, que se entrega una sola vez.
+      if (err instanceof ApiError && err.message.startsWith("ia_")) throw err
       if (!esSinConexion(err) || ++cortes > 3) throw err
     }
   }
@@ -1093,6 +1098,7 @@ export const api = {
       revisores?: string[]
       descripcion?: string
       urgente?: boolean
+      fecha_limite?: string | null
       padre_id?: string | null
     }
   ) =>
@@ -1245,7 +1251,7 @@ export const api = {
     listar: (credenciales: string) =>
       pedir<{ organizaciones: Organizacion[] }>(credenciales, "GET", "/organizaciones").then((data) => data.organizaciones),
     crear: (credenciales: string, datos: { nombre: string; color: string; compartida: boolean }) =>
-      pedir<{ organizacion: Organizacion }>(credenciales, "POST", "/organizaciones", datos).then((data) => data.organizacion),
+      pedir<{ organizacion: Organizacion; proyecto: Proyecto }>(credenciales, "POST", "/organizaciones", datos),
     actualizar: (credenciales: string, id: string, cambios: Partial<Pick<Organizacion, "nombre" | "color" | "compartida" | "solo_involucrados" | "miembros">>) =>
       pedir<{ organizacion: Organizacion }>(credenciales, "PATCH", `/organizaciones/${id}`, cambios).then((data) => data.organizacion),
     borrar: (credenciales: string, id: string) => pedir<{ ok: true }>(credenciales, "DELETE", `/organizaciones/${id}`),

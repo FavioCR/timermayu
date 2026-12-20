@@ -7,9 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentProps,
   type CSSProperties,
-  type FormEvent,
   type MouseEvent,
   type SyntheticEvent,
 } from "react"
@@ -17,7 +15,6 @@ import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core"
 import {
   Bell,
   BellRing,
-  Building2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -26,7 +23,6 @@ import {
   CircleCheck,
   Clapperboard,
   CornerDownRight,
-  CircleDashed,
   ClipboardList,
   Filter,
   Folder,
@@ -34,17 +30,14 @@ import {
   CalendarCheck,
   LayoutGrid,
   Megaphone,
-  Settings2,
   Siren,
   FolderKanban,
-  FolderOpen,
   Forward,
   History,
   ImageIcon,
   Inbox,
   Info,
   Keyboard,
-  Layers,
   Lock,
   LogOut,
   Mail,
@@ -93,6 +86,7 @@ import { BuzonDialog } from "@/components/buzon"
 import { CasillasDeTarjeta, ChecklistsDeManana } from "@/components/checklist-pendiente"
 import { MarcasDeTarjeta } from "@/components/urgente"
 import { AvanceDeTarjeta } from "@/components/partes-pendiente"
+import { AvataresDePersonas, Contador, FilaDeFiltros, Filtro, MenuDeAreas, PestanasDeOrganizacion, Pildora } from "@/components/filtros"
 import { Funcionalidades } from "@/components/funcionalidades"
 import { ZonaHacerParte } from "@/components/hacer-parte"
 import { PartesDeTarjeta } from "@/components/partes-tarjeta"
@@ -118,12 +112,11 @@ import { Siguiendo } from "@/components/siguiendo"
 import { PasarDialog } from "@/components/pasar-dialog"
 import { PorRevisar } from "@/components/por-revisar"
 import { AvisoRebote, RebotarDialog } from "@/components/rebotar-dialog"
-import { RevisoresSelector } from "@/components/revisores-selector"
 import { DerivarDialog, type Derivado } from "@/components/derivar-dialog"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { RecordatorioEvidencia, type Recordatorio } from "@/components/recordatorio-evidencia"
+import type { ModoDeCrear } from "@/components/nuevo-pendiente-dialog"
 import type { CambiosPerfil } from "@/components/perfiles-dialog"
-import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { ProyectosDialog } from "@/components/proyectos-dialog"
 import { InsigniaEligiendo, InsigniaTipo } from "@/components/tipo-select"
 import {
@@ -154,7 +147,6 @@ import {
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   api,
   crearCredenciales,
@@ -177,7 +169,7 @@ import { enlaceDePendiente, enlaceWhatsApp, unirNombres } from "@/lib/actividad"
 import { descripcionDeTexto } from "@/lib/formato"
 import { APARIENCIA_NORMAL, aplicarApariencia } from "@/lib/apariencia"
 import { coincide } from "@/lib/buscar"
-import { agrupar, conOrganizacion, conProyecto, involucrados, organizacionDe, SIN_ORGANIZACION, type Catalogo } from "@/lib/catalogo"
+import { agrupar, conOrganizacion, conProyecto, involucrados, organizacionDe, organizacionPrincipal, SIN_ORGANIZACION, sinProyectoDe, type Catalogo } from "@/lib/catalogo"
 import { conectarCambios, revisarConexion, useCambios } from "@/lib/cambios"
 import { diaCortoDeChecklist, mananaEnElEquipo, useChecklists } from "@/lib/checklists"
 import { COLUMNAS, NADIE } from "@/lib/estados"
@@ -201,7 +193,7 @@ import { AreasDeTipos, areaDePersona, separarTipo, tipoDe, tiposDelArea, todosLo
 
 const PerfilesDialog = lazy(() => import("@/components/perfiles-dialog").then((modulo) => ({ default: modulo.PerfilesDialog })))
 const IaDialog = lazy(() => import("@/components/ia-dialog").then((modulo) => ({ default: modulo.IaDialog })))
-const CrearConIaDialog = lazy(() => import("@/components/crear-con-ia-dialog").then((modulo) => ({ default: modulo.CrearConIaDialog })))
+const NuevoPendienteDialog = lazy(() => import("@/components/nuevo-pendiente-dialog").then((modulo) => ({ default: modulo.NuevoPendienteDialog })))
 
 // Los hechos de hace más de 2 días se archivan: quedan ocultos al final de Hecho hasta que se piden.
 const ARCHIVAR_MS = 2 * 24 * 60 * 60 * 1000
@@ -341,7 +333,7 @@ type Ventana =
   | "perfiles"
   | "actividad"
   | "ia"
-  | "crear-ia"
+  | "crear"
   | "instalar"
   | "mcp"
   | "apariencia"
@@ -366,39 +358,6 @@ const esClicEnLaTarjeta = (event: MouseEvent<HTMLElement>) =>
 function descripcionAviso({ avisos, menciones }: SinLeer) {
   const total = avisos === 1 ? "1 aviso sin leer" : `${avisos} avisos sin leer`
   return menciones > 0 ? `Te mencionaron · ${total}` : total
-}
-
-function Contador({ valor }: { valor: number }) {
-  return <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs leading-none tabular-nums text-muted-foreground">{valor}</span>
-}
-
-// Con `marcable`, una casilla al principio: se marca y desmarca, y se pueden elegir varios.
-function Filtro({ activo, marcable = false, className, children, ...props }: { activo: boolean; marcable?: boolean } & ComponentProps<"button">) {
-  return (
-    <button
-      type="button"
-      aria-pressed={activo}
-      className={cn(
-        "inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border bg-card px-3.5 text-sm font-medium whitespace-nowrap transition-colors outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4 [&_svg]:shrink-0",
-        activo && "border-primary bg-primary/25 ring-3 ring-primary/25 hover:bg-primary/30",
-        className
-      )}
-      {...props}
-    >
-      {marcable && (
-        <span
-          aria-hidden
-          className={cn(
-            "flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
-            activo ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/50"
-          )}
-        >
-          {activo && <Check className="size-3! stroke-3" />}
-        </span>
-      )}
-      {children}
-    </button>
-  )
 }
 
 // Filtro por tipo de trabajo o etiqueta: un botón como el de las organizaciones que abre la lista encima del tablero.
@@ -447,7 +406,7 @@ function FiltroMarca({
             </>
           ) : (
             <>
-              <Tag /> Todos los tipos y etiquetas
+              <Tag /> Tipos y etiquetas
             </>
           )}
           <ChevronDown className="text-muted-foreground" />
@@ -542,10 +501,11 @@ export function Tablero({
   const [agrupado, setAgrupado] = useState(guardadas.agrupado)
   // Ver solo lo urgente sin cumplir.
   const [soloUrgentes, setSoloUrgentes] = useState(false)
-  const [texto, setTexto] = useState("")
+  const [modoDeCrear, setModoDeCrear] = useState<ModoDeCrear>("mano")
+  // Lo recién creado se resalta unos segundos, para ver dónde quedó.
+  const [recienCreados, setRecienCreados] = useState<ReadonlySet<string>>(() => new Set())
   const [proyectoId, setProyectoId] = useState(guardadas.proyectoNuevo)
   const [responsable, setResponsable] = useState(guardadas.responsableNuevo)
-  const [revisoresNuevos, setRevisoresNuevos] = useState<string[]>([])
   const [compacto, setCompacto] = useState(guardadas.compacto)
   // Columna donde cae lo que se agrega; se elige desde el menú de cada columna.
   const [destino, setDestino] = useState<Estado>("pendiente")
@@ -564,8 +524,10 @@ export function Tablero({
   if (ventana === "perfiles" && !perfilesAbiertos) setPerfilesAbiertos(true)
   // Igual con los de la IA, que se cargan aparte.
   const [iaAbierta, setIaAbierta] = useState(false)
-  if ((ventana === "ia" || ventana === "crear-ia") && !iaAbierta) setIaAbierta(true)
-  // Al configurar la IA desde "Crear con IA", al guardar se vuelve ahí.
+  if (ventana === "ia" && !iaAbierta) setIaAbierta(true)
+  const [crearAbierto, setCrearAbierto] = useState(false)
+  if (ventana === "crear" && !crearAbierto) setCrearAbierto(true)
+  // Al configurar la IA desde "Con IA", al guardar se vuelve ahí.
   const volverACrear = useRef(false)
   const [hechosAbiertos, setHechosAbiertos] = useState(false)
   const [busquedaHechos, setBusquedaHechos] = useState("")
@@ -595,7 +557,7 @@ export function Tablero({
   // Llegó un cambio de otra persona mientras se arrastraba: se recarga al soltar.
   const recargarAlSoltar = useRef(false)
   const recargaPendiente = useRef<number | undefined>(undefined)
-  const campoTexto = useRef<HTMLInputElement>(null)
+  const esperaResaltado = useRef<number | undefined>(undefined)
   // Lo que toca hacer cuando el menú de una columna termina de cerrarse (en vez de devolver el foco a su botón).
   const alCerrarMenu = useRef<(() => void) | null>(null)
 
@@ -614,7 +576,7 @@ export function Tablero({
       organizaciones: filtroOrganizaciones,
       proyectos: filtroProyectos,
       perfiles: filtroPerfiles,
-      proyectoNuevo: proyectoId,
+      proyectoNuevo: proyectoId === SIN_ORGANIZACION ? null : proyectoId,
       responsableNuevo: responsable,
       compacto,
       marca: filtroMarca,
@@ -998,7 +960,7 @@ export function Tablero({
   ].filter((miga): miga is { clave: string; elegido: boolean; texto: string } => Boolean(miga))
   const botonComprimir = (
     <CollapsibleTrigger asChild>
-      <Button variant="ghost" size="icon" className="size-10 text-muted-foreground" aria-label="Comprimir los filtros" title="Comprimir los filtros">
+      <Button variant="ghost" size="icon" className="size-9 shrink-0 text-muted-foreground" aria-label="Comprimir los filtros" title="Comprimir los filtros">
         <ChevronsDownUp />
       </Button>
     </CollapsibleTrigger>
@@ -1162,20 +1124,20 @@ export function Tablero({
   const abribles = useMemo(() => new Set(tarjetas.map((tarjeta) => tarjeta.id)), [tarjetas])
 
   // Lo guardado puede apuntar a algo borrado o que esta cuenta no ve: entonces el campo queda vacío.
-  const proyectoDelFormulario = proyectoId && proyectosPorId.has(proyectoId) ? proyectoId : null
+  // Sin un proyecto elegido, lo nuevo va al «Sin proyecto» de la organización que se está viendo o, viendo todas (o varias
+  // con ella), de la empresa del equipo. Fuera de todas, solo si se elige o si es lo que se está viendo.
+  const principal = organizacionPrincipal(catalogo)?.id
+  const organizacionParaNuevos =
+    organizacionesFiltradas.length === 0 || (principal && organizacionesFiltradas.includes(principal)) ? principal : organizacionesFiltradas[0]
+  const proyectoDelFormulario =
+    proyectoId === SIN_ORGANIZACION ? null : proyectoId && proyectosPorId.has(proyectoId) ? proyectoId : sinProyectoDe(catalogo, organizacionParaNuevos)
   // En el formulario, como en los filtros, se asigna a los involucrados de la organización del proyecto elegido.
   const organizacionDelFormulario = organizacionDe(catalogo, proyectoDelFormulario)
-  const privadoDelFormulario = organizacionDelFormulario !== null && !organizacionDelFormulario.compartida
   const personasDelFormulario = involucrados(perfiles, organizacionDelFormulario)
   const responsableDelFormulario = personasDelFormulario.some((perfil) => perfil.id === responsable) ? responsable : NADIE
-  // Los tipos que entiende "tipo: título" al agregar: los del área donde va a quedar (la del filtro o, como en el
-  // servidor, la de su responsable o la de quien lo crea).
-  const areaDeNuevos =
-    areaParaNuevos !== undefined
-      ? areaParaNuevos
-      : (areaDePersona(areas, responsableDelFormulario === NADIE ? null : responsableDelFormulario) ?? areaDePersona(areas, yoId))
-  const tiposDeNuevos = tiposDelArea(areas, areaDeNuevos)
-  const revisoresDelFormulario = privadoDelFormulario ? [] : revisoresNuevos.filter((id) => perfilesPorId.has(id))
+  // Con un tipo o una etiqueta en el filtro, lo nuevo lo lleva para no desaparecer.
+  const tipoDelFiltro = marcaFiltrada?.startsWith(PREFIJO_TIPO) ? (marcaFiltrada.slice(PREFIJO_TIPO.length) as Pendiente["tipo"]) : null
+  const etiquetasDelFiltro = marcaFiltrada && !marcaFiltrada.startsWith(PREFIJO_TIPO) ? [marcaFiltrada] : []
 
   function etiquetaDeProyecto(id: string | null) {
     const proyecto = id ? proyectosPorId.get(id) : undefined
@@ -1193,8 +1155,7 @@ export function Tablero({
     else if (perfilesFiltrados.includes(responsable)) setResponsable(NADIE)
   }
 
-  function filtrarPorOrganizacion(clave: string | null) {
-    const nuevas = clave === null ? [] : alternar(organizacionesFiltradas, clave)
+  function verOrganizaciones(nuevas: string[]) {
     setFiltroOrganizaciones(nuevas)
     // Los proyectos de una organización que ya no está dejan de filtrar.
     const proyectos = proyectosFiltrados.filter((id) => nuevas.includes(organizacionDeProyecto(id)))
@@ -1202,7 +1163,7 @@ export function Tablero({
     // Quien no está en ninguna de las organizaciones elegidas deja de filtrarse (y de rellenar el formulario).
     const personas = personasDe(nuevas)
     soltarPersonas(perfilesFiltrados.filter((id) => id !== NADIE && !personas.some((perfil) => perfil.id === id)))
-    const delFormulario = proyectoDelFormulario ? proyectosPorId.get(proyectoDelFormulario) : undefined
+    const delFormulario = proyectoId ? proyectosPorId.get(proyectoId) : undefined
     const deOtraOrganizacion = delFormulario && nuevas.length > 0 && !nuevas.includes(delFormulario.organizacion_id ?? SIN_ORGANIZACION)
     const lePusoElFiltro = proyectoId !== null && proyectosFiltrados.includes(proyectoId) && !proyectos.includes(proyectoId)
     if (deOtraOrganizacion || lePusoElFiltro) setProyectoId(proyectos.length === 1 ? proyectos[0] : null)
@@ -1213,6 +1174,17 @@ export function Tablero({
     setFiltroProyectos(nuevos)
     if (nuevos.length === 1) setProyectoId(nuevos[0])
     else if (proyectoId !== null && proyectosFiltrados.includes(proyectoId)) setProyectoId(null)
+  }
+
+  // Deja de filtrar por todo menos el área, que es donde se trabaja.
+  function limpiarFiltros() {
+    if (perfilesFiltrados.includes(responsable)) setResponsable(NADIE)
+    if (proyectoId !== null && proyectosFiltrados.includes(proyectoId)) setProyectoId(null)
+    setFiltroOrganizaciones([])
+    setFiltroProyectos([])
+    setFiltroPerfiles([])
+    setFiltroMarca(null)
+    setSoloUrgentes(false)
   }
 
   const abrirPendiente = useCallback((id: string) => setAbierto(id), [])
@@ -1238,44 +1210,67 @@ export function Tablero({
 
   const pendienteAbierto = tarjetas.find((tarjeta) => tarjeta.id === abierto) ?? null
 
-  const columnaDestino = COLUMNAS.find((columna) => columna.id === destino)
+  // «Sin organización» se elige cada vez: al cerrar la ventana no se queda para lo siguiente.
+  const soltarSinOrganizacion = () => setProyectoId((actual) => (actual === SIN_ORGANIZACION ? null : actual))
 
-  async function agregar(event: FormEvent) {
-    event.preventDefault()
-    if (!texto.trim()) {
-      campoTexto.current?.focus()
-      return
-    }
-    // "fix: el login falla" lo crea como fix; con un tipo o etiqueta en el filtro, lo nuevo lo lleva para no desaparecer.
-    const separado = separarTipo(texto, tiposDelArea(areas, areaDeNuevos))
-    const tipoDelFiltro = marcaFiltrada?.startsWith(PREFIJO_TIPO) ? (marcaFiltrada.slice(PREFIJO_TIPO.length) as Pendiente["tipo"]) : null
-    try {
-      const nuevo = await api.crear(credenciales, {
-        texto: separado.texto,
-        proyecto_id: proyectoDelFormulario,
-        ...(areaParaNuevos !== undefined && { area_id: areaParaNuevos }),
-        estado: destino,
-        // Sin tipo, la IA lo elige si está configurada.
-        tipo: separado.tipo ?? tipoDelFiltro ?? undefined,
-        perfil_id: responsableDelFormulario === NADIE ? null : responsableDelFormulario,
-        etiquetas: marcaFiltrada && !marcaFiltrada.startsWith(PREFIJO_TIPO) ? [marcaFiltrada] : [],
-        revisores: revisoresDelFormulario,
-      })
-      // Sin responsable entra arriba; con responsable, al final de su cola (como lo ordena el servidor).
-      setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
-      if (nuevo.eligiendoTipo) {
-        setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
-        // Por si el aviso no llega (sin conexión en tiempo real): la IA tarda como mucho un minuto.
-        dejarDeElegir(nuevo.id, 65_000)
-      }
-      setTexto("")
-      setRevisoresNuevos([])
+  function abrirCrear(estado: Estado = "pendiente") {
+    setDestino(estado)
+    setModoDeCrear("mano")
+    setVentana("crear")
+  }
+
+  // La C abre la ventana de crear, si no se está escribiendo ni hay algo abierto encima.
+  const puedeCrearConTecla = vista === "tablero" && !cargando && ventana === null && !abierto && !hechosAbiertos
+  useEffect(() => {
+    if (!puedeCrearConTecla) return
+    const tecla = (event: globalThis.KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "c" || event.metaKey || event.ctrlKey || event.altKey || event.repeat || event.defaultPrevented) return
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return
+      if (document.querySelector("[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu], [role=listbox]")) return
+      event.preventDefault()
       setDestino("pendiente")
-      setError("")
-      avisarPorWhatsApp(nuevo)
-    } catch (err) {
-      fallar(err)
+      setModoDeCrear("mano")
+      setVentana("crear")
     }
+    window.addEventListener("keydown", tecla)
+    return () => window.removeEventListener("keydown", tecla)
+  }, [puedeCrearConTecla])
+
+  // Pone lo nuevo arriba del tablero (como el servidor) y lo resalta. Llama a `alVerse` con si quedó a la vista.
+  function ponerNuevos(nuevos: (Pendiente & { eligiendoTipo?: boolean })[], alVerse: (aLaVista: boolean) => void = () => {}) {
+    const ids = new Set(nuevos.map((nuevo) => nuevo.id))
+    setTarjetas((actuales) => [...nuevos.map(aTarjeta), ...actuales.filter((tarjeta) => !ids.has(tarjeta.id))])
+    for (const nuevo of nuevos) {
+      if (!nuevo.eligiendoTipo) continue
+      setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
+      // Por si el aviso no llega (sin conexión en tiempo real): la IA tarda como mucho un minuto.
+      dejarDeElegir(nuevo.id, 65_000)
+    }
+    setRecienCreados(ids)
+    window.clearTimeout(esperaResaltado.current)
+    esperaResaltado.current = window.setTimeout(() => setRecienCreados(new Set()), 6000)
+    setError("")
+    // Cuando ya está dibujado.
+    window.setTimeout(() => {
+      const tarjeta = nuevos[0] && document.querySelector(`[data-seguir="tarjeta:${nuevos[0].id}"]`)
+      const sinMovimiento = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      tarjeta?.scrollIntoView({ block: "center", inline: "nearest", behavior: sinMovimiento ? "auto" : "smooth" })
+      alVerse(Boolean(tarjeta))
+    }, 150)
+  }
+
+  function alCrear(nuevo: Pendiente & { eligiendoTipo?: boolean }) {
+    ponerNuevos([nuevo], (aLaVista) => {
+      const aviso = paraWhatsApp(nuevo)
+      const nombre = nuevo.perfil_id ? perfilesPorId.get(nuevo.perfil_id)?.nombre : undefined
+      const columna = COLUMNAS.find(({ id }) => id === nuevo.estado)?.name
+      toast.success(`#${nuevo.numero} creado en ${columna}${nombre ? `, a cargo de ${nombre}` : ""}`, {
+        description: [!aLaVista && "Con los filtros de ahora no se ve en el tablero.", aviso?.enElTablero].filter(Boolean).join(" ") || undefined,
+        action: { label: "Abrir", onClick: () => setAbierto(nuevo.id) },
+        ...(aviso && { cancel: { label: "WhatsApp", onClick: aviso.abrir } }),
+        duration: aviso ? 15000 : 8000,
+      })
+    })
   }
 
   // La tarjeta en blanco de Por hacer: igual que la barra de arriba, pero con lo que se eligió en ella. Lo creado se
@@ -1292,7 +1287,9 @@ export function Tablero({
           setError("La IA no propuso nada con eso. Escribe un poco más de qué se trata, o usa Crear.")
           return false
         }
-        const proyecto = elegido.proyecto_id ?? sugerencia.proyecto_id
+        // Sin un proyecto elegido, el que diga la IA (que sin uno claro devuelve ese mismo).
+        const yaElegido = elegido.proyecto_id !== null && !proyectosPorId.get(elegido.proyecto_id)?.sin_proyecto
+        const proyecto = yaElegido ? elegido.proyecto_id : (sugerencia.proyecto_id ?? elegido.proyecto_id)
         const personas = involucrados(perfiles, organizacionDe(catalogo, proyecto))
         const perfil = elegido.perfil_id ?? sugerencia.perfil_id
         datos = {
@@ -1307,8 +1304,6 @@ export function Tablero({
       const areaDeEsta = areaParaNuevos !== undefined ? areaParaNuevos : (areaDePersona(areas, datos.perfil_id) ?? areaDePersona(areas, yoId))
       const tiposDeEsta = tiposDelArea(areas, areaDeEsta)
       const separado = datos.tipo ? { tipo: datos.tipo, texto: datos.texto } : separarTipo(datos.texto, tiposDeEsta)
-      const organizacion = organizacionDe(catalogo, datos.proyecto_id)
-      const delFiltro = marcaFiltrada && !marcaFiltrada.startsWith(PREFIJO_TIPO) ? [marcaFiltrada] : []
       const nuevo = await api.crear(credenciales, {
         texto: separado.texto,
         proyecto_id: datos.proyecto_id,
@@ -1317,16 +1312,10 @@ export function Tablero({
         // Un tipo que no es del área donde queda no va: sin tipo, la IA del equipo lo elige.
         tipo: separado.tipo && tiposDeEsta.some((tipo) => tipo.clave === separado.tipo) ? separado.tipo : undefined,
         perfil_id: datos.perfil_id,
-        etiquetas: [...new Set([...delFiltro, ...etiquetasDeIa])],
-        revisores: organizacion && !organizacion.compartida ? [] : revisoresDelFormulario,
+        etiquetas: [...new Set([...etiquetasDelFiltro, ...etiquetasDeIa])],
         ...(detalle && { descripcion: descripcionDeTexto(detalle) }),
       })
-      setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
-      if (nuevo.eligiendoTipo) {
-        setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
-        dejarDeElegir(nuevo.id, 65_000)
-      }
-      setError("")
+      ponerNuevos([nuevo])
       setAbierto(nuevo.id)
       avisarPorWhatsApp(nuevo)
       return true
@@ -1336,24 +1325,34 @@ export function Tablero({
     }
   }
 
-  // Al darle un pendiente a otra persona, ofrece avisarle por WhatsApp con el enlace al pendiente.
-  function avisarPorWhatsApp(nuevo: Pendiente, titulo?: string) {
+  // Para avisarle por WhatsApp a quien recibe un pendiente de otra persona (null: es de uno mismo o de nadie).
+  function paraWhatsApp(nuevo: Pendiente) {
     const asignado = nuevo.perfil_id ? perfilesPorId.get(nuevo.perfil_id) : undefined
-    if (!asignado || asignado.id === usuario?.perfil_id) return
+    if (!asignado || asignado.id === usuario?.perfil_id) return null
     const enlace = enlaceWhatsApp({
       perfil: asignado,
       pendiente: nuevo,
       proyecto: etiquetaDeProyecto(nuevo.proyecto_id),
       quien: usuario?.perfil_id ? usuario.nombre : null,
     })
-    // Sin contraseña todavía no puede entrar con su perfil: el aviso le espera en la campana, pero no lo verá aún.
-    const enElTablero = asignado.tiene_contrasena
-      ? "Ya le llegó el aviso en el tablero."
-      : `${asignado.nombre} aún no entra con su perfil, así que no verá el aviso en el tablero.`
-    const porWhatsApp = asignado.telefono ? "¿Le escribes por WhatsApp?" : "¿Le escribes por WhatsApp? Sin número guardado, elegirás el chat."
-    toast.success(titulo ?? `Pendiente asignado a ${asignado.nombre}`, {
-      description: `${enElTablero} ${porWhatsApp}`,
-      action: { label: "WhatsApp", onClick: () => window.open(enlace, "_blank", "noopener,noreferrer") },
+    return {
+      asignado,
+      abrir: () => void window.open(enlace, "_blank", "noopener,noreferrer"),
+      // Sin contraseña todavía no puede entrar con su perfil: el aviso le espera en la campana, pero no lo verá aún.
+      enElTablero: asignado.tiene_contrasena
+        ? "Ya le llegó el aviso en el tablero."
+        : `${asignado.nombre} aún no entra con su perfil, así que no verá el aviso en el tablero.`,
+    }
+  }
+
+  // Al darle un pendiente a otra persona, ofrece avisarle por WhatsApp con el enlace al pendiente.
+  function avisarPorWhatsApp(nuevo: Pendiente, titulo?: string) {
+    const aviso = paraWhatsApp(nuevo)
+    if (!aviso) return
+    const porWhatsApp = aviso.asignado.telefono ? "¿Le escribes por WhatsApp?" : "¿Le escribes por WhatsApp? Sin número guardado, elegirás el chat."
+    toast.success(titulo ?? `Pendiente asignado a ${aviso.asignado.nombre}`, {
+      description: `${aviso.enElTablero} ${porWhatsApp}`,
+      action: { label: "WhatsApp", onClick: aviso.abrir },
       duration: 15000,
     })
   }
@@ -1421,7 +1420,7 @@ export function Tablero({
     original: Pendiente,
     desde: "observacion" | "recomendacion" = "observacion"
   ) {
-    setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
+    setTarjetas((actuales) => [aTarjeta(nuevo), ...actuales])
     if (nuevo.eligiendoTipo) {
       setEligiendoTipo((actuales) => new Set(actuales).add(nuevo.id))
       dejarDeElegir(nuevo.id, 65_000)
@@ -1436,7 +1435,7 @@ export function Tablero({
   // Una parte nueva, creada en el detalle de su padre: entra al tablero como cualquier pendiente nuevo y el padre se trae otra
   // vez (su avance y, si la parte ya empezó, su estado).
   function alCrearParte(nueva: Pendiente & { eligiendoTipo?: boolean }) {
-    setTarjetas((actuales) => (nueva.perfil_id ? [...actuales, aTarjeta(nueva)] : [aTarjeta(nueva), ...actuales]))
+    setTarjetas((actuales) => [aTarjeta(nueva), ...actuales])
     if (nueva.eligiendoTipo) {
       setEligiendoTipo((actuales) => new Set(actuales).add(nueva.id))
       dejarDeElegir(nueva.id, 65_000)
@@ -1475,7 +1474,7 @@ export function Tablero({
         etiquetas: original.etiquetas,
         descripcion,
       })
-      setTarjetas((actuales) => (nuevo.perfil_id ? [...actuales, aTarjeta(nuevo)] : [aTarjeta(nuevo), ...actuales]))
+      setTarjetas((actuales) => [aTarjeta(nuevo), ...actuales])
       setDerivando(null)
       setError("")
       toast.success(`Se creó #${nuevo.numero} a partir de #${original.numero}`, {
@@ -1747,13 +1746,9 @@ export function Tablero({
 
   // Lo que crea la IA entra en su orden: arriba del tablero lo que no tiene responsable, y al final de su cola lo asignado.
   function agregarCreados(nuevos: Pendiente[]) {
-    const resto = (actuales: Tarjeta[]) => actuales.filter((t) => !nuevos.some((n) => n.id === t.id))
-    setTarjetas((actuales) => [
-      ...nuevos.filter((n) => !n.perfil_id).map(aTarjeta),
-      ...resto(actuales),
-      ...nuevos.filter((n) => n.perfil_id).map(aTarjeta),
-    ])
-    toast.success(nuevos.length === 1 ? "Se creó 1 pendiente" : `Se crearon ${nuevos.length} pendientes`)
+    if (nuevos.length === 1) return alCrear(nuevos[0])
+    ponerNuevos(nuevos)
+    toast.success(`Se crearon ${nuevos.length} pendientes`)
   }
 
   async function crearPerfil(datos: Parameters<typeof api.perfiles.crear>[1]) {
@@ -1819,7 +1814,6 @@ export function Tablero({
       )
       setFiltroPerfiles((actuales) => actuales.filter((id) => id !== perfil.id))
       if (responsable === perfil.id) setResponsable(NADIE)
-      setRevisoresNuevos((actuales) => actuales.filter((id) => id !== perfil.id))
       return null
     } catch (err) {
       if (esNoAutorizado(err)) onSalir()
@@ -2190,7 +2184,7 @@ export function Tablero({
             </Button>
           </div>
           {enTablero && partesPorPadre.size > 0 && (
-            <div role="group" aria-label="Qué tarjetas mostrar" className="flex w-fit gap-1 rounded-lg bg-muted p-1 sm:ml-auto">
+            <div role="group" aria-label="Qué tarjetas mostrar" className="flex w-fit gap-1 rounded-lg bg-muted p-1 max-sm:order-last">
               {[
                 { valor: true, nombre: "Por funcionalidad", ayuda: "Una tarjeta por funcionalidad, con sus partes adentro, y los pendientes sueltos" },
                 { valor: false, nombre: "Ver todo", ayuda: "Cada funcionalidad, cada parte y cada pendiente con su propia tarjeta" },
@@ -2209,85 +2203,13 @@ export function Tablero({
               ))}
             </div>
           )}
-          </div>
-        )}
-
-        {/* En el celular va uno debajo del otro (proyecto y responsable lado a lado); en tablet la búsqueda ocupa su fila; desde lg, todo en una. */}
-        {enTablero && (
-        <form onSubmit={agregar} className="flex flex-col gap-3 sm:flex-row sm:flex-wrap lg:flex-nowrap">
-          <InputGroup className="h-11 grow sm:basis-full lg:basis-0">
-            <InputGroupAddon className="pl-3">
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={campoTexto}
-              aria-label="Nuevo pendiente"
-              placeholder={
-                tiposDeNuevos.length
-                  ? `¿Qué falta hacer? (${tiposDeNuevos
-                      .slice(0, 2)
-                      .map((tipo) => `${tipo.clave}:`)
-                      .join(" o ")} le pone tipo)`
-                  : "¿Qué falta hacer?"
-              }
-              value={texto}
-              onChange={(event) => setTexto(event.target.value)}
-              maxLength={500}
-            />
-            {destino !== "pendiente" && columnaDestino && (
-              <InputGroupAddon align="inline-end">
-                <span className="flex items-center gap-1.5 rounded-md bg-muted py-0.5 pr-0.5 pl-2 text-xs font-normal text-foreground">
-                  <span className="size-2 rounded-full" style={{ backgroundColor: columnaDestino.color }} />
-                  en {columnaDestino.name}
-                  <InputGroupButton size="icon-xs" aria-label="Agregar en Por hacer" onClick={() => setDestino("pendiente")}>
-                    <X />
-                  </InputGroupButton>
-                </span>
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-          <div className="grid grid-cols-2 gap-3 sm:flex sm:grow lg:grow-0">
-          <ProyectoCombobox
-            valor={proyectoDelFormulario}
-            onCambiar={setProyectoId}
-            catalogo={catalogo}
-            onCrear={crearProyecto}
-            className="h-11 w-full min-w-0 sm:w-auto sm:grow lg:w-60 lg:grow-0"
-          />
-          <Select value={responsableDelFormulario} onValueChange={setResponsable}>
-            <SelectTrigger aria-label="Responsable" className="w-full min-w-0 px-3 data-[size=default]:h-11 sm:w-48">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {personasDelFormulario.map((perfil) => (
-                <SelectItem key={perfil.id} value={perfil.id}>
-                  <PerfilAvatar perfil={perfil} size="sm" /> {perfil.nombre}
-                </SelectItem>
-              ))}
-              <SelectItem value={NADIE}>
-                <PerfilAvatar perfil={null} size="sm" /> Sin asignar
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          {!privadoDelFormulario && perfiles.length > 0 && (
-            <RevisoresSelector
-              personas={perfiles}
-              seleccionados={revisoresDelFormulario}
-              onCambiar={setRevisoresNuevos}
-              className="col-span-2 h-11 w-full min-w-0 sm:col-span-1 sm:w-44"
-            />
+          {enTablero && (
+            <Button className="ml-auto h-10 px-4 max-sm:size-10 max-sm:px-0" aria-label="Crear pendiente" aria-keyshortcuts="C" title="Crear pendiente (C)" onClick={() => abrirCrear()}>
+              <Plus /> <span className="max-sm:hidden">Crear pendiente</span>
+              <kbd aria-hidden className="rounded border border-primary-foreground/40 px-1.5 font-sans text-xs leading-5 max-lg:hidden">C</kbd>
+            </Button>
           )}
           </div>
-          <div className="flex gap-3">
-            <Button type="submit" className="h-11 flex-1 px-5 sm:flex-none">
-              <Plus /> Agregar
-            </Button>
-            <Button type="button" variant="outline" className="h-11 flex-1 sm:flex-none" aria-label="Crear con IA" onClick={() => setVentana("crear-ia")}>
-              <Sparkles className="text-primary" /> <span className="sm:hidden xl:inline">Crear con IA</span>
-              <span className="hidden sm:inline xl:hidden">IA</span>
-            </Button>
-          </div>
-        </form>
         )}
 
         {usuario && usuario.perfil_id === null && !sinAvisoEquipo && (
@@ -2339,168 +2261,112 @@ export function Tablero({
                 </CollapsibleTrigger>
               </div>
             )}
-            <CollapsibleContent className="flex flex-col gap-2.5">
-            {areas.length > 0 && (
-              <div
-                className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]"
-                role="group"
-                aria-label="Ver un área"
-              >
-                <Filtro activo={areasFiltradas.length === 0} onClick={() => elegirArea(null)}>
-                  <LayoutGrid /> Todas las áreas <Contador valor={sinArchivar.length} />
-                </Filtro>
-                {areas.map((area) => (
-                  <Filtro
-                    key={area.id}
-                    marcable
-                    activo={areasFiltradas.includes(area.id)}
-                    onClick={() => elegirArea(area.id)}
-                    title={misAreas.includes(area) ? "Tu área" : undefined}
-                  >
-                    <span className="size-2.5 rounded-full" style={{ backgroundColor: area.color }} />
-                    {area.nombre}
-                    <Contador valor={porArea.get(area.id) ?? 0} />
-                  </Filtro>
-                ))}
-                {((porArea.get(SIN_AREA) ?? 0) > 0 || areasFiltradas.includes(SIN_AREA)) && (
-                  <Filtro marcable activo={areasFiltradas.includes(SIN_AREA)} onClick={() => elegirArea(SIN_AREA)}>
-                    <CircleDashed className="text-muted-foreground" /> Sin área <Contador valor={porArea.get(SIN_AREA) ?? 0} />
-                  </Filtro>
-                )}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-10 text-muted-foreground"
-                  aria-label="Áreas: quiénes están en cada una"
-                  title="Áreas: quiénes están en cada una"
-                  onClick={() => setVentana("areas")}
-                >
-                  <Settings2 />
-                </Button>
-                {botonComprimir}
-              </div>
-            )}
-            {hayCatalogo && (
-              <>
-                  <div className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]" role="group" aria-label="Filtrar por organización">
-                    <Filtro activo={organizacionesFiltradas.length === 0} onClick={() => filtrarPorOrganizacion(null)}>
-                      <Building2 /> Todas
-                    </Filtro>
-                    {grupos.map(({ organizacion, proyectos }) => {
+            <CollapsibleContent className="flex flex-col gap-3">
+              <div className={cn("flex flex-wrap items-end gap-x-6 gap-y-1", hayCatalogo && "border-b max-sm:border-b-0")}>
+                {hayCatalogo && (
+                  <PestanasDeOrganizacion
+                    opciones={grupos.flatMap(({ organizacion, proyectos }) => {
                       const clave = organizacion?.id ?? SIN_ORGANIZACION
                       const cantidad = porOrganizacion.get(clave) ?? 0
                       // "Sin organización" solo sale si tiene algo.
-                      if (!organizacion && cantidad === 0 && proyectos.length === 0) return null
-                      return (
-                        <Filtro
-                          key={clave}
-                          marcable
-                          activo={organizacionesFiltradas.includes(clave)}
-                          onClick={() => filtrarPorOrganizacion(clave)}
-                        >
-                          {organizacion ? (
-                            <span className="size-2.5 rounded-full" style={{ backgroundColor: organizacion.color }} />
-                          ) : (
-                            <CircleDashed className="text-muted-foreground" />
-                          )}
-                          {organizacion?.nombre ?? "Sin organización"}
-                          {organizacion && !organizacion.compartida && <Lock className="text-muted-foreground" aria-label="Privada" />}
-                          <Contador valor={cantidad} />
-                        </Filtro>
-                      )
+                      return organizacion || cantidad > 0 || proyectos.length > 0 ? [{ clave, organizacion, cantidad }] : []
                     })}
-                    {areas.length === 0 && botonComprimir}
-                  </div>
-                  {proyectosDelFiltro.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]" role="group" aria-label="Filtrar por proyecto">
-                      <Filtro activo={proyectosFiltrados.length === 0} onClick={() => filtrarPorProyecto(null)}>
-                        <FolderOpen /> Todos los proyectos
-                      </Filtro>
-                      {proyectosDelFiltro.map((proyecto) => (
-                        <Filtro
-                          key={proyecto.id}
-                          marcable
-                          activo={proyectosFiltrados.includes(proyecto.id)}
-                          onClick={() => filtrarPorProyecto(proyecto.id)}
-                        >
-                          <Folder className="text-muted-foreground" />
-                          {organizacionesFiltradas.length > 1 && (
-                            <span className="text-muted-foreground">{organizacionesPorId.get(proyecto.organizacion_id ?? "")?.nombre ?? "Sin organización"} ›</span>
-                          )}
-                          {proyecto.nombre} <Contador valor={porProyecto.get(proyecto.id) ?? 0} />
-                        </Filtro>
-                      ))}
-                    </div>
+                    elegidas={organizacionesFiltradas}
+                    total={recientes.length}
+                    onSolo={(clave) => verOrganizaciones(clave === null ? [] : [clave])}
+                    onAlternar={(clave) => verOrganizaciones(alternar(organizacionesFiltradas, clave))}
+                  />
+                )}
+                <FilaDeFiltros aria-label="Más filtros" className={cn("gap-1 sm:pb-0.5", hayCatalogo && "sm:ml-auto")}>
+                  {areas.length > 0 && (
+                    <MenuDeAreas
+                      areas={areas}
+                      elegidas={areasFiltradas}
+                      cantidades={porArea}
+                      total={sinArchivar.length}
+                      claveSinArea={SIN_AREA}
+                      mias={misAreas}
+                      onElegir={elegirArea}
+                      onAdministrar={() => setVentana("areas")}
+                    />
                   )}
-              </>
-            )}
-            {perfiles.length > 0 && (
-              <div
-                className="flex flex-wrap items-center gap-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[scrollbar-width:none]"
-                role="group"
-                aria-label={organizacionDelFiltro ? `Filtrar por persona de ${organizacionDelFiltro.nombre}` : "Filtrar por persona"}
-              >
-                <Filtro activo={perfilesFiltrados.length === 0} onClick={() => filtrarPorPerfil(null)}>
-                  <Layers /> Todos
-                </Filtro>
-                {[
-                  // Viendo una o varias áreas: sus personas, y quien tenga algo de ellas aunque no esté.
-                  ...personasDelFiltro.filter(
-                    (perfil) =>
-                      estaEnAreas(perfil.id, areasFiltradas) || asignadosEnAlcance.has(perfil.id) || perfilesFiltrados.includes(perfil.id)
-                  ),
-                  null,
-                ].map((perfil) => {
-                  const clave = perfil?.id ?? NADIE
-                  return (
-                    <Filtro
-                      key={clave}
-                      marcable
-                      activo={perfilesFiltrados.includes(clave)}
-                      onClick={() => filtrarPorPerfil(clave)}
-                    >
-                      {perfil ? (
-                        <span className="size-2.5 rounded-full" style={{ backgroundColor: perfil.color }} />
-                      ) : (
-                        <CircleDashed className="text-muted-foreground" />
-                      )}
-                      {perfil?.nombre ?? "Sin asignar"} <Contador valor={asignadosEnAlcance.get(clave) ?? 0} />
+                  {(tiposEnUso.length > 0 || etiquetas.length > 0) && (
+                    <FiltroMarca
+                      valor={marcaFiltrada}
+                      onCambiar={setFiltroMarca}
+                      tipos={tiposEnUso}
+                      etiquetas={etiquetasOrdenadas}
+                      porTipo={porTipo}
+                      porEtiqueta={porEtiqueta}
+                      total={paraMarcas.length}
+                    />
+                  )}
+                  {(urgentesEnAlcance > 0 || soloUrgentes) && (
+                    <Filtro activo={soloUrgentes} onClick={() => setSoloUrgentes(!soloUrgentes)} className="text-destructive hover:text-destructive">
+                      <Siren /> Urgentes <Contador valor={urgentesEnAlcance} />
                     </Filtro>
-                  )
-                })}
-                {organizacionDelFiltro?.compartida && (
-                  <InvolucradosMenu
-                    organizacion={organizacionDelFiltro}
-                    perfiles={perfiles}
-                    onCambiar={(miembros) => cambiarInvolucrados(organizacionDelFiltro, miembros)}
-                    onNuevoPerfil={() => setVentana("perfiles")}
-                    align="start"
-                  >
-                    <Button variant="ghost" className="h-10 text-muted-foreground" aria-label={`Agregar o quitar personas de ${organizacionDelFiltro.nombre}`}>
-                      <UserPlus /> <span className="hidden sm:inline">Personas</span>
+                  )}
+                  {filtrando && (
+                    <Button variant="ghost" className="h-9 px-2.5 text-primary" onClick={limpiarFiltros}>
+                      Limpiar filtros
                     </Button>
-                  </InvolucradosMenu>
+                  )}
+                  {botonComprimir}
+                </FilaDeFiltros>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                {proyectosDelFiltro.length > 0 && (
+                  <FilaDeFiltros aria-label="Filtrar por proyecto">
+                    <Pildora activa={proyectosFiltrados.length === 0} onClick={() => filtrarPorProyecto(null)}>
+                      Todos
+                    </Pildora>
+                    {proyectosDelFiltro.map((proyecto) => (
+                      <Pildora key={proyecto.id} activa={proyectosFiltrados.includes(proyecto.id)} onClick={() => filtrarPorProyecto(proyecto.id)}>
+                        {proyectosFiltrados.includes(proyecto.id) && <Check />}
+                        {organizacionesFiltradas.length > 1 && (
+                          <span className="text-muted-foreground">{organizacionesPorId.get(proyecto.organizacion_id ?? "")?.nombre ?? "Sin organización"} ›</span>
+                        )}
+                        {proyecto.nombre} <span className="text-xs tabular-nums text-muted-foreground">{porProyecto.get(proyecto.id) ?? 0}</span>
+                      </Pildora>
+                    ))}
+                  </FilaDeFiltros>
+                )}
+                {perfiles.length > 0 && (
+                  <div className={cn("min-w-0 max-sm:w-full", proyectosDelFiltro.length > 0 && "sm:ml-auto")}>
+                    <AvataresDePersonas
+                      etiqueta={organizacionDelFiltro ? `Filtrar por persona de ${organizacionDelFiltro.nombre}` : "Filtrar por persona"}
+                      // Viendo una o varias áreas: sus personas, y quien tenga algo de ellas aunque no esté.
+                      personas={personasDelFiltro.filter(
+                        (perfil) => estaEnAreas(perfil.id, areasFiltradas) || asignadosEnAlcance.has(perfil.id) || perfilesFiltrados.includes(perfil.id)
+                      )}
+                      elegidas={perfilesFiltrados}
+                      cantidades={asignadosEnAlcance}
+                      claveNadie={NADIE}
+                      onAlternar={filtrarPorPerfil}
+                    >
+                      {organizacionDelFiltro?.compartida && (
+                        <InvolucradosMenu
+                          organizacion={organizacionDelFiltro}
+                          perfiles={perfiles}
+                          onCambiar={(miembros) => cambiarInvolucrados(organizacionDelFiltro, miembros)}
+                          onNuevoPerfil={() => setVentana("perfiles")}
+                          align="end"
+                        >
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-9 shrink-0 rounded-full text-muted-foreground"
+                            aria-label={`Agregar o quitar personas de ${organizacionDelFiltro.nombre}`}
+                            title={`Agregar o quitar personas de ${organizacionDelFiltro.nombre}`}
+                          >
+                            <UserPlus />
+                          </Button>
+                        </InvolucradosMenu>
+                      )}
+                    </AvataresDePersonas>
+                  </div>
                 )}
               </div>
-            )}
-            {(tiposEnUso.length > 0 || etiquetas.length > 0 || urgentesEnAlcance > 0 || soloUrgentes) && (
-              <div className="flex flex-wrap gap-2">
-                <FiltroMarca
-                  valor={marcaFiltrada}
-                  onCambiar={setFiltroMarca}
-                  tipos={tiposEnUso}
-                  etiquetas={etiquetasOrdenadas}
-                  porTipo={porTipo}
-                  porEtiqueta={porEtiqueta}
-                  total={paraMarcas.length}
-                />
-                {urgentesEnAlcance > 0 || soloUrgentes ? (
-                  <Filtro activo={soloUrgentes} onClick={() => setSoloUrgentes(!soloUrgentes)} className={cn(!soloUrgentes && "text-destructive")}>
-                    <Siren /> Urgentes <Contador valor={urgentesEnAlcance} />
-                  </Filtro>
-                ) : null}
-              </div>
-            )}
             </CollapsibleContent>
           </Collapsible>
         )}
@@ -2586,11 +2452,10 @@ export function Tablero({
                         >
                           <DropdownMenuItem
                             onSelect={() => {
-                              setDestino(columna.id)
-                              alCerrarMenu.current = () => campoTexto.current?.focus()
+                              alCerrarMenu.current = () => abrirCrear(columna.id)
                             }}
                           >
-                            <Plus /> Agregar pendiente aquí
+                            <Plus /> Crear pendiente aquí
                           </DropdownMenuItem>
                           {columna.id === "hecho" && (
                             <>
@@ -2731,7 +2596,8 @@ export function Tablero({
                                   ? "ring-2 ring-destructive/70 hover:ring-destructive"
                                   : colorBorde
                                     ? "ring-(--borde)/70 hover:ring-2 hover:ring-(--borde)"
-                                    : "ring-border hover:ring-primary/50"
+                                    : "ring-border hover:ring-primary/50",
+                                recienCreados.has(tarjeta.id) && "ring-3 ring-primary shadow-lg shadow-primary/25 hover:ring-primary"
                               )}
                             >
                               {(tarjeta.partes_total > 0 || partesPorPadre.has(tarjeta.id)) && (
@@ -3125,26 +2991,45 @@ export function Tablero({
             abierto={ventana === "ia"}
             onAbiertoChange={(siguiente) => {
               if (siguiente) return setVentana("ia")
-              setVentana(volverACrear.current ? "crear-ia" : null)
+              setVentana(volverACrear.current ? "crear" : null)
               volverACrear.current = false
             }}
             credenciales={credenciales}
             onGuardado={() => toast.success("IA configurada")}
             onSalir={onSalir}
           />
-          <CrearConIaDialog
-            abierto={ventana === "crear-ia"}
-            onAbiertoChange={(siguiente) => setVentana(siguiente ? "crear-ia" : null)}
+        </Suspense>
+      )}
+      {crearAbierto && (
+        <Suspense fallback={null}>
+          <NuevoPendienteDialog
+            abierto={ventana === "crear"}
+            onAbiertoChange={(siguiente) => {
+              setVentana(siguiente ? "crear" : null)
+              if (!siguiente) soltarSinOrganizacion()
+            }}
+            modo={modoDeCrear}
+            onModo={setModoDeCrear}
             credenciales={credenciales}
             catalogo={catalogo}
             perfiles={perfiles}
+            areas={areas}
             etiquetas={etiquetas}
-            proyectoPorDefecto={proyectoDelFormulario}
+            yoId={yoId}
+            proyectoId={proyectoDelFormulario}
+            onProyecto={(id) => setProyectoId(id ?? SIN_ORGANIZACION)}
+            responsableId={responsableDelFormulario === NADIE ? null : responsableDelFormulario}
+            onResponsable={(id) => setResponsable(id ?? NADIE)}
+            columna={destino}
+            onColumna={setDestino}
             areaPorDefecto={areaParaNuevos}
+            tipoPorDefecto={tipoDelFiltro}
+            etiquetasPorDefecto={etiquetasDelFiltro}
             onCrearProyecto={crearProyecto}
             onCrearEtiqueta={crearEtiqueta}
-            onCreados={agregarCreados}
-            onConfigurar={() => {
+            onCreado={alCrear}
+            onCreadosConIa={agregarCreados}
+            onConfigurarIa={() => {
               volverACrear.current = true
               setVentana("ia")
             }}

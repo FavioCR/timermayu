@@ -766,7 +766,7 @@ test('un agente actúa en nombre de otra persona solo con su permiso, y queda ma
   assert.equal(deYo.responsable, 'Favio');
 
   // Al crear sin proyecto o sin responsable se crea igual, pero se recomienda completarlo.
-  assert.match((await herramienta(bot.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Suelto', tipo: null })).datos.recomendacion, /sin proyecto ni responsable/);
+  assert.match((await herramienta(bot.auth, 'crear_pendiente', { proyecto: 'ninguno', titulo: 'Suelto', tipo: null })).datos.recomendacion, /sin organización ni responsable/);
   const abierto = (await api('POST', '/proyectos', { nombre: 'Abierto' })).datos.proyecto;
   assert.equal((await herramienta(bot.auth, 'crear_pendiente', { titulo: 'Completo', tipo: null, proyecto: abierto.nombre, responsable: 'Favio' })).datos.recomendacion, undefined);
 
@@ -1135,6 +1135,37 @@ test('con el MCP el buzón entero: citar, adjuntos, mensajes anteriores, borrar 
   const vuelta = await usar(diego, 'atender_sugerencia', { sugerencia: 'Pago con QR', accion: 'volver_pendiente', responsable: 'Junior' });
   assert.deepEqual([vuelta.pendiente.responsable, vuelta.sugerencia.estado, vuelta.sugerencia.se_volvio], ['Junior', 'cerrada', `#${vuelta.pendiente.numero}`]);
   assert.equal((await usar(diego, 'atender_sugerencia', { sugerencia: 'Pago con QR', accion: 'reabrir' })).sugerencia.estado, 'abierta');
+});
+
+test('«Sin proyecto»: lo de la empresa que no es de un proyecto en particular, sin sacar lo privado de su organización', async (t) => {
+  const { api, herramienta, conContrasena } = await startServer(t);
+  const diego = await conContrasena('Diego');
+  const favio = await conContrasena('Favio');
+  const usar = async (quien, nombre, args) => (await herramienta(quien.auth, nombre, args)).datos;
+  const comoDiego = { Authorization: diego.auth };
+  await api('POST', '/organizaciones', { nombre: 'practidev', compartida: false }, comoDiego);
+  const { datos: { organizacion: acme } } = await api('POST', '/organizaciones', { nombre: 'Acme' });
+  await api('POST', '/proyectos', { nombre: 'Web', organizacion_id: acme.id });
+  const suyos = (await usar(diego, 'ver_contexto', {})).organizaciones.find((o) => o.nombre === 'Acme').proyectos;
+  assert.deepEqual(suyos.map((p) => [p.nombre, Boolean(p.para)]), [['Web', false], ['Sin proyecto', true]]);
+
+  const crear = async (proyecto) => (await usar(diego, 'crear_pendiente', { titulo: 'X', tipo: null, proyecto })).creado;
+  for (const dicho of ['ninguno', 'Sin proyecto', 'Acme / Sin proyecto', 'Acme', 'Acme / ninguno']) assert.equal((await crear(dicho)).proyecto, 'Acme / Sin proyecto', dicho);
+  const fuera = await crear('sin organización');
+  assert.equal(fuera.proyecto, null);
+  const privado = await crear('practidev');
+  assert.equal(privado.proyecto, 'practidev / Sin proyecto');
+
+  // Quitarle el proyecto lo deja en su organización: lo privado no pasa a verlo todo el equipo.
+  assert.equal((await usar(diego, 'actualizar_pendiente', { pendiente: privado.numero, proyecto: 'ninguno' })).actualizado.proyecto, 'practidev / Sin proyecto');
+  assert.equal((await usar(favio, 'listar_pendientes', { proyecto: 'ninguno' })).pendientes.some((p) => p.numero === privado.numero), false);
+  const web = await crear('Web');
+  assert.equal((await usar(diego, 'actualizar_pendiente', { pendiente: web.numero, proyecto: 'ninguno' })).actualizado.proyecto, 'Acme / Sin proyecto');
+  // Y lo que estaba fuera se pasa a la empresa.
+  assert.equal((await usar(diego, 'actualizar_pendiente', { pendiente: fuera.numero, proyecto: 'Acme / Sin proyecto' })).actualizado.proyecto, 'Acme / Sin proyecto');
+  assert.equal((await usar(diego, 'listar_pendientes', { proyecto: 'sin organización' })).total, 0);
+  assert.equal((await usar(diego, 'listar_pendientes', { proyecto: 'Acme / Sin proyecto' })).total, 7);
+  assert.equal((await usar(diego, 'listar_pendientes', { proyecto: 'ninguno' })).total, 8);
 });
 
 // Una IA falsa con el formato de cada proveedor: `guion(pedido)` dice qué contesta a cada pedido, { llama: [nombre, args] } o { dice }.

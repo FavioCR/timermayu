@@ -439,7 +439,14 @@ const SELECT_CHECKLIST = `SELECT id, titulo, casillas, perfil_id, area_id, proye
 const SELECT_PERFIL = 'SELECT id, nombre, correo, telefono, color, tipo, password_hash IS NOT NULL AS tiene_contrasena, creado_en FROM perfiles';
 const SELECT_ORGANIZACION = `SELECT id, nombre, color, duenio_id, compartida, solo_involucrados, creado_en,
   (SELECT json_group_array(perfil_id) FROM organizacion_miembros m WHERE m.organizacion_id = organizaciones.id) AS miembros FROM organizaciones`;
-const SELECT_PROYECTO = 'SELECT id, nombre, organizacion_id, creado_en FROM proyectos';
+const SELECT_PROYECTO = 'SELECT id, nombre, organizacion_id, sin_proyecto, creado_en FROM proyectos';
+const proyectoFila = (row) => (row ? { ...row, sin_proyecto: Boolean(row.sin_proyecto) } : null);
+// El proyecto fijo de cada organización, para lo que es de ella pero de ningún proyecto en particular.
+const SIN_PROYECTO = 'Sin proyecto';
+function crearSinProyecto(db, organizacionId) {
+  db.prepare('INSERT INTO proyectos (id, nombre, organizacion_id, sin_proyecto, creado_en) VALUES (?, ?, ?, 1, ?)')
+    .run(randomUUID(), SIN_PROYECTO, organizacionId, new Date().toISOString());
+}
 
 // Una organización (con sus proyectos y los pendientes de esos proyectos) la ve su dueño y, si es compartida, todo el
 // equipo; si además es «solo involucrados», solo sus involucrados. Una privada solo la ve su dueño.
@@ -1150,6 +1157,17 @@ const MIGRACIONES = [
       );
       CREATE INDEX memoria_ia_conversacion ON memoria_ia (conversacion_id);
     `);
+  },
+  // Cada organización tiene un proyecto fijo, «Sin proyecto»: lo que es de la empresa pero de ningún proyecto en particular.
+  // No se renombra, no se mueve ni se borra. Si ya había uno con ese nombre, es ese.
+  (db) => {
+    db.exec(`
+      ALTER TABLE proyectos ADD COLUMN sin_proyecto INTEGER NOT NULL DEFAULT 0 CHECK (sin_proyecto IN (0, 1));
+      UPDATE proyectos SET sin_proyecto = 1, nombre = '${SIN_PROYECTO}' WHERE organizacion_id IS NOT NULL AND nombre = '${SIN_PROYECTO}';
+      CREATE UNIQUE INDEX proyectos_sin_proyecto ON proyectos (organizacion_id) WHERE sin_proyecto = 1;
+    `);
+    const faltan = db.prepare('SELECT id FROM organizaciones WHERE id NOT IN (SELECT organizacion_id FROM proyectos WHERE sin_proyecto = 1)').all();
+    for (const { id } of faltan) crearSinProyecto(db, id);
   },
 ];
 
@@ -2430,7 +2448,13 @@ function createRepo(db, dataDir, graciaImagenesMs) {
   const etiqueta = (id) => fila(db.prepare('SELECT id, nombre, color, creado_en FROM etiquetas WHERE id = ?').get(id));
   const perfil = (id) => perfilFila(db.prepare(`${SELECT_PERFIL} WHERE id = ?`).get(id));
   const organizacion = (yo, id) => organizacionFila(db.prepare(`${SELECT_ORGANIZACION} WHERE id = ? AND id IN (${ORGANIZACIONES_VISIBLES})`).get(id, yo));
-  const proyecto = (yo, id) => fila(db.prepare(`${SELECT_PROYECTO} WHERE id = ? AND id IN (${PROYECTOS_VISIBLES})`).get(id, yo));
+  const proyecto = (yo, id) => proyectoFila(db.prepare(`${SELECT_PROYECTO} WHERE id = ? AND id IN (${PROYECTOS_VISIBLES})`).get(id, yo));
+  const sinProyectoDe = (organizacionId) => proyectoFila(db.prepare(`${SELECT_PROYECTO} WHERE organizacion_id = ? AND sin_proyecto = 1`).get(organizacionId));
+  // Lo que se crea sin decir el proyecto: el «Sin proyecto» de la empresa del equipo (la más antigua que ven todos).
+  // Con null queda sin organización, a propósito.
+  const proyectoAlCrear = ({ proyecto_id: proyectoId }) => (proyectoId !== undefined ? proyectoId
+    : db.prepare(`SELECT pr.id FROM proyectos pr JOIN organizaciones o ON o.id = pr.organizacion_id
+        WHERE pr.sin_proyecto = 1 AND o.compartida = 1 AND o.solo_involucrados = 0 ORDER BY o.creado_en, o.rowid LIMIT 1`).get()?.id ?? null);
 
   // Si el pendiente está en una organización que no ve todo el equipo (privada o solo involucrados), su id; si no, null.
   const privadoDe = (pendienteId) => db.prepare(`SELECT o.id FROM pendientes p JOIN proyectos pr ON pr.id = p.proyecto_id
@@ -3122,7 +3146,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     });
   }
 
-  // Lo nuevo va arriba de todo; lo que recibe un responsable, al final de la cola de su columna (el orden es uno
+  // Lo nuevo va arriba de todo; lo que después se le asigna a alguien, al final de la cola de su columna (el orden es uno
   // solo para todo el tablero, así que después de todo queda último también en su columna).
   const arriba = () => db.prepare('SELECT COALESCE(MIN(posicion), 0) - 1 AS posicion FROM pendientes').get().posicion;
   const alFinal = () => db.prepare('SELECT COALESCE(MAX(posicion), 0) + 1 AS posicion FROM pendientes').get().posicion;
@@ -3238,7 +3262,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const ahora = new Date().toISOString();
       db.prepare(`INSERT INTO checklists (id, titulo, casillas, perfil_id, area_id, proyecto_id, revisores, dias, hora, activo, creado_por, creado_en, actualizado_en)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, changes.titulo, JSON.stringify(changes.casillas), changes.perfil_id ?? null, changes.area_id ?? null, changes.proyecto_id ?? null,
+        .run(id, changes.titulo, JSON.stringify(changes.casillas), changes.perfil_id ?? null, changes.area_id ?? null, proyectoAlCrear(changes),
           JSON.stringify(changes.revisores ?? []), (changes.dias ?? [1, 2, 3, 4, 5, 6, 7]).join(''), changes.hora ?? null, changes.activo === false ? 0 : 1,
           yo, ahora, ahora);
       return checklist(yo, id);
@@ -4131,11 +4155,14 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         parrafo([textoPlano(`A partir de una sugerencia${row.anonima ? ' anónima' : ''} del buzón: «${row.titulo}»`)]),
         ...mensajes.slice(0, 40).map((m) => ({ type: 'quote', content: [textoPlano(`${m.autor}: ${m.texto}`)] })),
       ];
+      const elSuyo = proyectoId !== undefined ? proyectoId
+        : [row.proyecto_id, row.organizacion_id && sinProyectoDe(row.organizacion_id)?.id].find((uno) => uno && proyecto(yo, uno));
+      const proyectoDeSugerencia = elSuyo === undefined ? {} : { proyecto_id: elSuyo };
       const creado = this.crearPendiente(quien, {
         texto: (texto ?? row.titulo).slice(0, MAX_TEXTO),
         perfil_id: perfilId,
-        // Si no se dice, el proyecto sobre el que era la sugerencia.
-        proyecto_id: proyectoId === undefined && row.proyecto_id && proyecto(yo, row.proyecto_id) ? row.proyecto_id : proyectoId ?? null,
+        // Si no se dice, el proyecto sobre el que era la sugerencia o, si era para toda una organización, su «Sin proyecto».
+        ...proyectoDeSugerencia,
         ...(row.area_id && { area_id: row.area_id }),
         descripcion: JSON.stringify(descripcion),
       });
@@ -5081,8 +5108,8 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       const now = new Date().toISOString();
       const id = randomUUID();
       return transaction(db, () => {
-        // Sin responsable, arriba de todo; ya asignado, al final de la cola, como al asignarlo después.
-        const posicion = changes.perfil_id ? alFinal() : arriba();
+        // Lo nuevo, arriba de todo, para que se vea; los de un checklist diario, al final de la cola de su responsable.
+        const posicion = changes.checklist_id && changes.perfil_id ? alFinal() : arriba();
         const estado = changes.estado ?? 'pendiente';
         const descripcion = changes.descripcion ?? null;
         const { resumen = null, num_imagenes: numImagenes = 0 } = descripcion ? resumirDescripcion(JSON.parse(descripcion)) : {};
@@ -5090,7 +5117,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         db.prepare(`INSERT INTO pendientes (id, texto, proyecto_id, area_id, estado, tipo, perfil_id, creado_por, posicion, creado_en, actualizado_en,
             hecho_en, descripcion, resumen, num_imagenes, checklist_id, fecha, urgente_en, urgente_por, recordar_en, padre_id, fecha_limite)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(id, changes.texto, changes.proyecto_id ?? null, areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
+          .run(id, changes.texto, proyectoAlCrear(changes), areaId, estado, changes.tipo ?? null, changes.perfil_id ?? null, yo, posicion, now, now,
             estado === 'hecho' ? now : null, descripcion, resumen, numImagenes, changes.checklist_id ?? null, changes.fecha ?? null,
             changes.urgente ? now : null, changes.urgente ? yo : null, changes.recordar_en ?? null, changes.padre_id ?? null,
             changes.fecha_limite ?? null);
@@ -6040,6 +6067,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, nombre, color ?? COLORES[total % COLORES.length], yo, esCompartida ? 1 : 0, restringida ? 1 : 0,
           new Date().toISOString()));
         ponerMiembros(id, involucrados);
+        crearSinProyecto(db, id);
         return organizacion(yo, id);
       });
     },
@@ -6089,7 +6117,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return true;
     },
 
-    listarProyectos: (yo) => db.prepare(`${SELECT_PROYECTO} WHERE id IN (${PROYECTOS_VISIBLES}) ORDER BY nombre, creado_en`).all(yo).map(fila),
+    // «Sin proyecto», al final.
+    listarProyectos: (yo) => db.prepare(`${SELECT_PROYECTO} WHERE id IN (${PROYECTOS_VISIBLES}) ORDER BY sin_proyecto, nombre, creado_en`).all(yo).map(proyectoFila),
+    sinProyectoDe,
 
     crearProyecto(yo, { nombre, organizacion_id: organizacionId = null }) {
       verificarOrganizacion(yo, organizacionId);
@@ -6100,7 +6130,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     },
 
     actualizarProyecto(yo, id, changes) {
-      if (!proyecto(yo, id)) return null;
+      const actual = proyecto(yo, id);
+      if (!actual) return null;
+      if (actual.sin_proyecto) throw httpError(409, 'proyecto_fijo');
       verificarOrganizacion(yo, changes.organizacion_id);
       const campos = Object.keys(changes);
       if (campos.length) {
@@ -6111,10 +6143,16 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     },
 
     borrarProyecto(yo, id) {
-      if (!proyecto(yo, id)) return false;
+      const actual = proyecto(yo, id);
+      if (!actual) return false;
+      if (actual.sin_proyecto) throw httpError(409, 'proyecto_fijo');
       if (db.prepare('SELECT 1 FROM pendientes WHERE proyecto_id = ?').get(id)) throw httpError(409, 'proyecto_con_pendientes');
-      db.prepare('DELETE FROM proyectos WHERE id = ?').run(id);
-      return true;
+      return transaction(db, () => {
+        // Sus checklists siguen en la misma organización.
+        if (actual.organizacion_id) db.prepare('UPDATE checklists SET proyecto_id = ? WHERE proyecto_id = ?').run(sinProyectoDe(actual.organizacion_id).id, id);
+        db.prepare('DELETE FROM proyectos WHERE id = ?').run(id);
+        return true;
+      });
     },
   };
 }
@@ -7387,7 +7425,8 @@ export function createApp(options = {}) {
 
       if (url.pathname === ORGANIZACIONES_PATH && req.method === 'GET') return json(res, 200, { organizaciones: repo.listarOrganizaciones(yo) });
       if (url.pathname === ORGANIZACIONES_PATH && req.method === 'POST') {
-        return json(res, 201, { organizacion: conGrupos(repo.crearOrganizacion(yo, parseOrganizacion(await readJson(req)))) });
+        const organizacion = conGrupos(repo.crearOrganizacion(yo, parseOrganizacion(await readJson(req))));
+        return json(res, 201, { organizacion, proyecto: repo.sinProyectoDe(organizacion.id) });
       }
       const organizacionId = url.pathname.match(ORGANIZACION_PATH)?.[1];
       if (organizacionId && req.method === 'PATCH') {

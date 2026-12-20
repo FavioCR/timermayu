@@ -223,7 +223,7 @@ export function Funcionalidades({
     )
   }
 
-  // Agrupadas por producto, en el orden del catálogo; lo que no tiene proyecto, al final.
+  // Agrupadas por producto, en el orden del catálogo; lo que no tiene organización, al final.
   const hoy = hoyEnElEquipo(datos.ahora)
   const grupos = [...new Set([...funcionalidades, ...sueltos].map((p) => p.proyecto_id))]
     .map((proyectoId) => ({
@@ -280,10 +280,10 @@ export function Funcionalidades({
   )
 }
 
-// [organización, proyecto], [proyecto] o ["Sin proyecto"].
+// [organización, proyecto], [proyecto] o ["Sin organización"].
 function nombresDe(catalogo: Catalogo, proyectoId: string | null) {
   const proyecto = catalogo.proyectos.find((p) => p.id === proyectoId)
-  if (!proyecto) return ["Sin proyecto"]
+  if (!proyecto) return ["Sin organización"]
   const organizacion = organizacionDe(catalogo, proyectoId)
   return organizacion ? [organizacion.nombre, proyecto.nombre] : [proyecto.nombre]
 }

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react"
-import { ArrowLeft, ImagePlus, LoaderCircle, Settings, Sparkles, X } from "lucide-react"
+import { ArrowLeft, LoaderCircle, Settings, Sparkles } from "lucide-react"
 import { cn } from "cn"
 
 import { EtiquetasSelector } from "@/components/etiquetas-selector"
+import { ImagenesAdjuntas, type ImagenAdjunta } from "@/components/imagenes-adjuntas"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { ProyectoCombobox } from "@/components/proyecto-combobox"
 import { TipoSelect } from "@/components/tipo-select"
 import { areaDePersona, tiposDelArea, todosLosTipos, useAreasDeTipos } from "@/lib/tipos"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { DialogFooter } from "@/components/ui/dialog"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -27,14 +28,11 @@ import {
   type Proyecto,
   type Sugerencia,
 } from "@/lib/api"
-import { traeArchivos } from "@/lib/archivos"
+import { imagenesDe, traeArchivos } from "@/lib/archivos"
 import { descripcionDeTexto } from "@/lib/formato"
 import { involucrados, organizacionDe, type Catalogo } from "@/lib/catalogo"
-import { imagenParaIA } from "@/lib/comprimir-imagen"
+import { imagenParaIA, paraDescripcion } from "@/lib/comprimir-imagen"
 import { COLUMNAS, NADIE } from "@/lib/estados"
-
-// Mientras se achica, la imagen todavía no tiene archivo ni vista previa.
-type ImagenAdjunta = { clave: number; nombre: string; archivo?: File; url?: string }
 
 // Cada propuesta lleva sus imágenes, que quedan en la descripción del pendiente.
 type Propuesta = Sugerencia & { clave: number; elegida: boolean; adjuntas: ImagenAdjunta[] }
@@ -47,9 +45,6 @@ const MAX_IMAGENES = 6
 const MAX_BYTES_IMAGENES = 7 * 1024 * 1024
 const MAX_IMAGENES_PENDIENTE = 10
 
-// En la descripción un GIF se queda como está (puede ser animado); lo demás se achica igual que para la IA.
-const paraDescripcion = (archivo: File) => (archivo.type === "image/gif" ? Promise.resolve(archivo) : imagenParaIA(archivo))
-
 const enBase64 = (archivo: File) =>
   new Promise<string>((resolve, reject) => {
     const lector = new FileReader()
@@ -61,98 +56,6 @@ const enBase64 = (archivo: File) =>
 // El detalle que propone la IA queda como la descripción del pendiente.
 const descripcionDe = descripcionDeTexto
 
-const imagenesDe = (event: { clipboardData: DataTransfer } | { dataTransfer: DataTransfer }) =>
-  [...("clipboardData" in event ? event.clipboardData : event.dataTransfer).files].filter((archivo) => archivo.type.startsWith("image/"))
-
-// Miniaturas con su X y el botón para agregar más; el campo de archivos va escondido.
-function ImagenesAdjuntas({
-  imagenes,
-  maximo,
-  etiqueta,
-  otra,
-  vacio,
-  chico = false,
-  onElegir,
-  onQuitar,
-}: {
-  imagenes: ImagenAdjunta[]
-  maximo: number
-  // Nombre de la lista ("Imágenes para la IA") y del botón para sumar otra.
-  etiqueta: string
-  otra: string
-  vacio: string
-  chico?: boolean
-  onElegir: (archivos: FileList) => void
-  onQuitar: (imagen: ImagenAdjunta) => void
-}) {
-  const entrada = useRef<HTMLInputElement>(null)
-  const tamano = chico ? "size-12" : "size-16"
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      {imagenes.length > 0 && (
-        <ul aria-label={etiqueta} className="m-0 flex list-none flex-wrap gap-2 p-0">
-          {imagenes.map((imagen) => (
-            <li key={imagen.clave} className={cn("relative overflow-hidden rounded-md border bg-muted", tamano)}>
-              {imagen.url ? (
-                <img src={imagen.url} alt={imagen.nombre} className="size-full object-cover" />
-              ) : (
-                <span className="flex size-full items-center justify-center text-muted-foreground" role="status" aria-label={`Preparando ${imagen.nombre}`}>
-                  <LoaderCircle className="size-4 animate-spin" />
-                </span>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-xs"
-                className="absolute top-0.5 right-0.5 size-5 rounded-full opacity-90 shadow-sm"
-                aria-label={`Quitar ${imagen.nombre}`}
-                onClick={() => onQuitar(imagen)}
-              >
-                <X />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {imagenes.length < maximo &&
-        (imagenes.length ? (
-          <Button
-            type="button"
-            variant="outline"
-            className={cn("border-dashed text-muted-foreground", tamano)}
-            aria-label={otra}
-            title={otra}
-            onClick={() => entrada.current?.click()}
-          >
-            <ImagePlus className="size-5" />
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            variant={chico ? "ghost" : "outline"}
-            size={chico ? "xs" : "sm"}
-            className={cn(chico && "text-muted-foreground")}
-            onClick={() => entrada.current?.click()}
-          >
-            <ImagePlus /> {vacio}
-          </Button>
-        ))}
-      <input
-        ref={entrada}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        aria-label={`Elegir ${etiqueta[0].toLowerCase()}${etiqueta.slice(1)}`}
-        onChange={(event) => {
-          if (event.target.files) onElegir(event.target.files)
-          event.target.value = ""
-        }}
-      />
-    </div>
-  )
-}
-
 type Props = {
   credenciales: string
   catalogo: Catalogo
@@ -161,6 +64,8 @@ type Props = {
   proyectoPorDefecto: string | null
   // El área del tablero que se está viendo: lo creado va ahí (undefined: la de su responsable o la de quien lo crea).
   areaPorDefecto?: string | null
+  // Lo que ya se había escrito a mano.
+  textoInicial?: string
   onCrearProyecto: (datos: { nombre: string; organizacion_id: string | null }) => Promise<Proyecto | null>
   onCrearEtiqueta: (nombre: string) => Promise<Etiqueta | null>
   onCreados: (pendientes: Pendiente[]) => void
@@ -169,13 +74,16 @@ type Props = {
   onSalir: () => void
 }
 
-function Contenido({
+// Crear pendientes a partir de un texto o de imágenes: la IA del equipo los propone y se revisan (título, tipo, responsable,
+// columna, proyecto, etiquetas y detalle) antes de crearlos. Es la pestaña «Con IA» de la ventana de crear.
+export function CrearConIa({
   credenciales,
   catalogo,
   perfiles,
   etiquetas,
   proyectoPorDefecto,
   areaPorDefecto,
+  textoInicial = "",
   onCrearProyecto,
   onCrearEtiqueta,
   onCreados,
@@ -184,7 +92,7 @@ function Contenido({
   onSalir,
 }: Props) {
   const [ajustes, setAjustes] = useState<AjustesIA | null>(null)
-  const [texto, setTexto] = useState("")
+  const [texto, setTexto] = useState(textoInicial)
   const [proyectoId, setProyectoId] = useState(proyectoPorDefecto)
   const [imagenes, setImagenes] = useState<ImagenAdjunta[]>([])
   // Dónde se está por soltar una imagen, para resaltarlo.
@@ -324,9 +232,8 @@ function Contenido({
   const preparandoAlguna = elegidas.some((p) => p.adjuntas.some((imagen) => !imagen.archivo))
   const listas = elegidas.length > 0 && elegidas.every((p) => p.texto.trim()) && !preparandoAlguna
 
-  // Sin responsable, cada uno entra arriba del tablero: se crean de abajo hacia arriba para que el primero quede primero.
-  // Con responsable, cada uno va al final de su cola: se crean en orden. Las imágenes se suben al pendiente ya creado
-  // y quedan debajo del detalle.
+  // Cada uno entra arriba del tablero: se crean de abajo hacia arriba para que el primero quede primero. Las imágenes se
+  // suben al pendiente ya creado y quedan debajo del detalle.
   // Dónde va a quedar: el área del tablero o, si no hay una elegida, la de su responsable (undefined: no se sabe aún).
   const areas = useAreasDeTipos()
   const areaDe = (propuesta: Propuesta) => (areaPorDefecto !== undefined ? areaPorDefecto : (areaDePersona(areas, propuesta.perfil_id) ?? undefined))
@@ -342,7 +249,7 @@ function Contenido({
     setError("")
     const creados = new Map<number, Pendiente>()
     let sinImagenes: string | null = null
-    const orden = [...elegidas.filter((p) => !p.perfil_id).reverse(), ...elegidas.filter((p) => p.perfil_id)]
+    const orden = [...elegidas].reverse()
     try {
       for (const propuesta of orden) {
         const detalle = propuesta.detalle?.trim() ?? ""
@@ -587,24 +494,5 @@ function Contenido({
         )}
       </DialogFooter>
     </div>
-  )
-}
-
-// Crear pendientes a partir de un texto o de imágenes: la IA del equipo los propone y se revisan (título, tipo, responsable,
-// columna, proyecto, etiquetas y detalle) antes de crearlos.
-export function CrearConIaDialog({ abierto, ...props }: Omit<Props, "onCerrar"> & { abierto: boolean; onAbiertoChange: (abierto: boolean) => void }) {
-  const { onAbiertoChange, ...resto } = props
-  return (
-    <Dialog open={abierto} onOpenChange={onAbiertoChange}>
-      <DialogContent className="flex max-h-[calc(100svh-2rem)] flex-col overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="size-5 text-primary" /> Crear con IA
-          </DialogTitle>
-          <DialogDescription>Pega un texto o una captura y la IA lo convierte en pendientes.</DialogDescription>
-        </DialogHeader>
-        {abierto && <Contenido {...resto} onCerrar={() => onAbiertoChange(false)} />}
-      </DialogContent>
-    </Dialog>
   )
 }

@@ -326,6 +326,68 @@ test('organizaciones con proyectos: nombres únicos dentro de cada una, mover, r
   assert.equal((await call('DELETE', `/proyectos/${instituto.id}`)).status, 200);
 });
 
+test('cada organización tiene su «Sin proyecto» fijo, y ahí cae lo que se crea sin decir el proyecto', async (t) => {
+  const { call, data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  // Sin organizaciones no hay dónde: queda sin proyecto.
+  assert.equal((await diego.data('POST', '', { texto: 'Antes' })).pendiente.proyecto_id, null);
+
+  // Una privada no es la empresa del equipo, aunque sea la primera.
+  const privada = await diego.data('POST', '/organizaciones', { nombre: 'practidev', compartida: false });
+  assert.deepEqual([privada.proyecto.nombre, privada.proyecto.organizacion_id, privada.proyecto.sin_proyecto], ['Sin proyecto', privada.organizacion.id, true]);
+  assert.equal((await diego.data('POST', '', { texto: 'Solo hay una privada' })).pendiente.proyecto_id, null);
+  const { organizacion: mayugo, proyecto: fijo } = await data('POST', '/organizaciones', { nombre: 'Mayugo' });
+  await data('POST', '/organizaciones', { nombre: 'Otra' });
+  const { proyecto: web } = await data('POST', '/proyectos', { nombre: 'Web', organizacion_id: mayugo.id });
+  assert.equal(web.sin_proyecto, false);
+  assert.deepEqual((await favio.data('GET', '/proyectos')).proyectos.filter((p) => p.organizacion_id === mayugo.id).map((p) => p.nombre), ['Web', 'Sin proyecto']);
+
+  // Sin decirlo va a la empresa (la compartida más antigua); con null, fuera de todas, y con uno, a ese.
+  const crear = async (quien, extra) => (await quien.data('POST', '', { texto: 'X', ...extra })).pendiente.proyecto_id;
+  assert.deepEqual([await crear(favio), await crear(diego, { proyecto_id: null }), await crear(diego, { proyecto_id: privada.proyecto.id })], [fijo.id, null, privada.proyecto.id]);
+  // Lo de la privada sigue siendo privado.
+  assert.equal((await favio.data('GET')).pendientes.some((p) => p.proyecto_id === privada.proyecto.id), false);
+
+  // No se renombra, no se mueve, no se borra ni se repite; tampoco quien manda.
+  for (const cambio of [{ nombre: 'General' }, { organizacion_id: null }]) assert.equal((await call('PATCH', `/proyectos/${fijo.id}`, cambio)).status, 409);
+  assert.deepEqual(await data('DELETE', `/proyectos/${fijo.id}`), { error: 'proyecto_fijo' });
+  assert.equal((await call('POST', '/proyectos', { nombre: 'sin proyecto', organizacion_id: mayugo.id })).status, 409);
+
+  // Un checklist sin proyecto también va ahí, y el de un proyecto que se borra sigue en su organización.
+  const lista = { titulo: 'Abrir', casillas: ['Luces'], dias: [1, 2, 3, 4, 5, 6, 7], activo: false };
+  assert.equal((await diego.data('POST', '/checklists', lista)).checklist.proyecto_id, fijo.id);
+  const { checklist } = await diego.data('POST', '/checklists', { ...lista, titulo: 'Cerrar', proyecto_id: web.id });
+  assert.equal((await call('DELETE', `/proyectos/${web.id}`)).status, 200);
+  assert.equal((await diego.data('GET', '/checklists')).checklists.find((c) => c.id === checklist.id).proyecto_id, fijo.id);
+
+  // Una sugerencia para toda una organización se vuelve un pendiente de ella.
+  const { conversacion } = await favio.data('POST', '/buzon', { tipo: 'sugerencia', titulo: 'Idea', texto: 'Una idea', organizacion_id: mayugo.id });
+  assert.equal((await diego.data('POST', `/buzon/${conversacion.id}/pendiente`, {})).pendiente.proyecto_id, fijo.id);
+
+  // Se va con su organización.
+  await diego.data('DELETE', `/${(await diego.data('GET')).pendientes.find((p) => p.proyecto_id === privada.proyecto.id).id}`);
+  assert.equal((await diego.call('DELETE', `/organizaciones/${privada.organizacion.id}`)).status, 200);
+});
+
+test('al actualizar, las organizaciones que ya estaban reciben su «Sin proyecto» y nada más cambia', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'timermayu-pendientes-test-'));
+  const db = openDb(dataDir);
+  const { user_version: version } = db.prepare('PRAGMA user_version').get();
+  // Como estaba antes de esta versión.
+  db.exec(`DROP INDEX proyectos_sin_proyecto; DELETE FROM proyectos; ALTER TABLE proyectos DROP COLUMN sin_proyecto; PRAGMA user_version = ${version - 1};
+    INSERT INTO organizaciones (id, nombre, color, compartida, creado_en) VALUES ('o1', 'Mayugo', '#000000', 1, '2026'), ('o2', 'Otra', '#000000', 1, '2026');
+    INSERT INTO proyectos (id, nombre, organizacion_id, creado_en) VALUES ('p1', 'Web', 'o1', '2026'), ('p2', 'sin proyecto', 'o2', '2026'), ('p3', 'Sin proyecto', NULL, '2026');
+    INSERT INTO pendientes (id, texto, estado, posicion, creado_en, actualizado_en) VALUES ('t1', 'Suelto', 'pendiente', 0, '2026', '2026');`);
+  db.close();
+  const nueva = openDb(dataDir);
+  const filas = nueva.prepare('SELECT organizacion_id AS o, nombre, sin_proyecto AS fijo FROM proyectos ORDER BY o, fijo').all().map((f) => Object.values(f));
+  assert.deepEqual(filas, [[null, 'Sin proyecto', 0], ['o1', 'Web', 0], ['o1', 'Sin proyecto', 1], ['o2', 'Sin proyecto', 1]]);
+  assert.equal(nueva.prepare("SELECT id FROM proyectos WHERE organizacion_id = 'o2'").get().id, 'p2');
+  assert.equal(nueva.prepare('SELECT proyecto_id FROM pendientes').get().proyecto_id, null);
+  nueva.close();
+});
+
 test('lo de una organización privada solo lo ve su dueño hasta que la comparte', async (t) => {
   const { base, call, data, entrarComo } = await startServer(t);
   const diego = await entrarComo('Diego');
@@ -1419,7 +1481,7 @@ test('IA: arma el pedido de cada proveedor y pasa los nombres que contesta a ids
     const pedido = proveedor.pedidos.at(-1);
     const sistema = pedido.cuerpo.system_instruction ?? pedido.cuerpo.instructions ?? pedido.cuerpo.messages?.[0].content;
     assert.match(sistema, /Personas: Favio, Diego, Junior/);
-    assert.match(sistema, /Mayugo › Otro \| Mayugo › Web/);
+    assert.match(sistema, /Mayugo › Otro \| Mayugo › Sin proyecto \| Mayugo › Web/);
     assert.match(sistema, /si no, "Mayugo › Otro"/);
     assert.match(sistema, /Etiquetas: Sprint 12/);
     assert.match(sistema, /Memoria del equipo .*elegir el responsable.*:\n- Junior sabe más de frontend$/);
@@ -2024,7 +2086,7 @@ test('IA: dice qué imágenes son de cada pendiente; con uno solo, se lleva toda
   assert.deepEqual((await data('POST', '/ia/sugerir', { texto: 'sin imágenes' })).sugerencias[0].imagenes, []);
 });
 
-test('al asignar un pendiente va al final de la cola de su columna; sin responsable, lo nuevo va arriba', async (t) => {
+test('lo nuevo va arriba, tenga o no responsable; al asignar un pendiente va al final de la cola de su columna', async (t) => {
   const { entrarComo } = await startServer(t);
   const diego = await entrarComo('Diego');
   const favio = await entrarComo('Favio');
@@ -2036,15 +2098,15 @@ test('al asignar un pendiente va al final de la cola de su columna; sin responsa
   const c = await crear('C');
   assert.deepEqual(await columna('pendiente'), ['C', 'B', 'A']);
 
-  // Creado ya con responsable: al final.
+  // Creado ya con responsable: arriba también.
   const d = await crear('D', { perfil_id: favio.perfil.id });
-  assert.deepEqual(await columna('pendiente'), ['C', 'B', 'A', 'D']);
+  assert.deepEqual(await columna('pendiente'), ['D', 'C', 'B', 'A']);
   // Asignar uno que estaba arriba lo manda al final; volver a mandar el mismo responsable o quitarlo no lo mueve.
   await diego.data('PATCH', `/${c.id}`, { perfil_id: favio.perfil.id });
-  assert.deepEqual(await columna('pendiente'), ['B', 'A', 'D', 'C']);
+  assert.deepEqual(await columna('pendiente'), ['D', 'B', 'A', 'C']);
   await diego.data('PATCH', `/${d.id}`, { perfil_id: favio.perfil.id, texto: 'D2' });
   await diego.data('PATCH', `/${a.id}`, { perfil_id: null });
-  assert.deepEqual(await columna('pendiente'), ['B', 'A', 'D2', 'C']);
+  assert.deepEqual(await columna('pendiente'), ['D2', 'B', 'A', 'C']);
   // Reasignar a otra persona también, y en la columna a la que va si cambia de estado a la vez.
   await diego.data('PATCH', `/${d.id}`, { perfil_id: diego.perfil.id });
   assert.deepEqual(await columna('pendiente'), ['B', 'A', 'C', 'D2']);
