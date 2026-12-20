@@ -2175,8 +2175,8 @@ export function Tablero({
               className={cn(!enTablero && "bg-background shadow-xs")}
               aria-pressed={!enTablero}
               onClick={() => {
-                // Estando ya en la vista, vuelve a la lista.
-                if (!enTablero) setFuncionalidad(null)
+                // Siempre empieza en la lista, también al volver desde el tablero.
+                setFuncionalidad(null)
                 setVista("funcionalidades")
               }}
             >
