@@ -1151,6 +1151,10 @@ test('«Sin proyecto»: lo de la empresa que no es de un proyecto en particular,
 
   const crear = async (proyecto) => (await usar(diego, 'crear_pendiente', { titulo: 'X', tipo: null, proyecto })).creado;
   for (const dicho of ['ninguno', 'Sin proyecto', 'Acme / Sin proyecto', 'Acme', 'Acme / ninguno']) assert.equal((await crear(dicho)).proyecto, 'Acme / Sin proyecto', dicho);
+  // Va uno solo: con dos, no crea nada y dice que se llame una vez por cada uno.
+  const antes = (await usar(diego, 'listar_pendientes', {})).total;
+  assert.match(await usar(diego, 'crear_pendiente', { titulo: 'X', tipo: null, proyecto: 'Web y Otro' }), /una vez por cada uno/);
+  assert.equal((await usar(diego, 'listar_pendientes', {})).total, antes);
   const fuera = await crear('sin organización');
   assert.equal(fuera.proyecto, null);
   const privado = await crear('practidev');

@@ -72,8 +72,10 @@ Al crear un pendiente o programar un checklist, indica siempre a qué organizaci
 y quién es el responsable. Si el usuario no lo dijo y no queda claro por la conversación, pregúntaselo antes de crearlo, en
 un solo mensaje y con las opciones de ver_contexto; no lo inventes. Sin responsable, créalo sin él.
 Cada organización tiene un proyecto fijo, "Sin proyecto" ("Mayugo / Sin proyecto"): ahí va lo que es de la empresa pero de
-ningún proyecto en particular, o de varios a la vez. Si el usuario no quiere indicar el proyecto, usa ese ("ninguno" lo hace
-solo). "sin organización" es otra cosa: lo que no es de ninguna de las empresas; úsalo solo si el usuario lo pide así.
+ningún proyecto en particular, o de todos en general. Si el usuario dice que va a dos o más proyectos, crea un pendiente en
+cada uno, con el nombre del proyecto en el título, y dile cuáles creaste; no lo pongas en "Sin proyecto". Si no quiere
+indicar el proyecto, usa "Sin proyecto" ("ninguno" lo hace solo). "sin organización" es otra cosa: lo que no es de ninguna
+de las empresas; úsalo solo si el usuario lo pide así.
 Chat y descripción son cosas distintas. La descripción dice QUÉ hay que hacer (contexto, requisitos, criterios); solo se
 cambia si el usuario pide cambiar lo que hay que hacer. Todo lo demás (comentarios, avances, respuestas, preguntas, pedidos,
 resultados de una revisión, notas) va como mensaje en el chat del pendiente con comentar_pendiente, nunca en la descripción.
@@ -306,7 +308,7 @@ const campos = {
   proyecto: { type: 'string', description: 'Nombre del proyecto, u "Organización / Proyecto" si hay varios con ese nombre. "ninguno" es el "Sin proyecto" de su organización; "sin organización", fuera de todas.' },
   proyectoObligatorio: {
     type: 'string',
-    description: 'Obligatorio: la organización y el proyecto, "Organización / Proyecto" (de ver_contexto). Si el usuario no lo dijo, pregúntaselo. "Organización / Sin proyecto" si es de la empresa pero de ningún proyecto en particular (o de varios); "sin organización" solo si pide dejarlo fuera de todas.',
+    description: 'Obligatorio: la organización y el proyecto, "Organización / Proyecto" (de ver_contexto). Si el usuario no lo dijo, pregúntaselo. "Organización / Sin proyecto" si es de la empresa pero de ningún proyecto en particular (o de todos en general); "sin organización" solo si pide dejarlo fuera de todas.',
   },
   area: { type: 'string', description: 'Nombre del área (las de ver_contexto: Desarrollo, Marketing, RRHH…); "ninguna" lo deja sin área.' },
   tipo: {
@@ -397,7 +399,7 @@ export const HERRAMIENTAS = [
     title: 'Crear un pendiente',
     description: 'Crea un pendiente. Si no se dice el tipo, la IA del equipo lo elige (si está configurada). '
       + 'El proyecto es obligatorio, con su organización ("Organización / Proyecto"): si no lo sabes, pregúntaselo al usuario antes de crearlo, sin inventarlo; '
-      + 'si prefiere no ponerlo, "ninguno". Indica también el responsable (sin responsable, queda arriba de Por hacer).',
+      + 'si prefiere no ponerlo, "ninguno". Cada pendiente es de un solo proyecto: si va a dos o más, llama una vez por cada uno, con el nombre del proyecto en el título. Indica también el responsable (sin responsable, queda arriba de Por hacer).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1138,7 +1140,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
     const organizacion = cat.organizaciones.filter((o) => [normal(o.nombre), `${normal(o.nombre)} / ninguno`].includes(buscado));
     const suyo = organizacion.length === 1 && cat.proyectos.find((p) => p.sin_proyecto && p.organizacion_id === organizacion[0].id);
     if (suyo) return suyo.id;
-    throw new ErrorDeHerramienta(`No hay un proyecto "${valor}". Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}.`);
+    throw new ErrorDeHerramienta(`No hay un proyecto "${valor}". Proyectos: ${cat.proyectos.map((p) => proyectoEtiqueta(cat, p.id)).join('; ') || 'ninguno'}. Va uno solo: si es para varios, llama una vez por cada uno.`);
   }
   function areaDe(cat, valor) {
     const buscado = normal(valor);
@@ -1524,7 +1526,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           nombre: o.nombre,
           compartida: o.compartida,
           ...(o.solo_involucrados && { solo_involucrados: true }),
-          proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre, ...(p.sin_proyecto && { para: 'Lo que es de esta organización pero de ningún proyecto en particular, o de varios.' }) })),
+          proyectos: cat.proyectos.filter((p) => p.organizacion_id === o.id).map((p) => ({ id: p.id, nombre: p.nombre, ...(p.sin_proyecto && { para: 'Lo que es de esta organización pero de ningún proyecto en particular, o de todos en general.' }) })),
         })),
         proyectos_sin_organizacion: cat.proyectos.filter((p) => !p.organizacion_id).map((p) => ({ id: p.id, nombre: p.nombre })),
         areas: cat.areas.map((a) => ({

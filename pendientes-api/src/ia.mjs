@@ -206,11 +206,11 @@ function limpiar(mensaje, clave) {
 export function instruccionesIA({ personas, proyectos, etiquetas, proyectoPorDefecto, memoria, extra, hoy, tipos = TIPOS_CONVENCIONALES, tiposPorArea = null }) {
   return [
     'Eres el asistente del tablero de pendientes de un equipo. Del texto que te pasan, saca las tareas concretas que alguien tiene que hacer y devuélvelas como pendientes.',
-    '- Un pendiente por tarea. No repitas tareas ni inventes las que el texto no pide. Si no hay ninguna, devuelve la lista vacía.',
+    '- Un pendiente por tarea; si el texto dice que una va a dos o más proyectos que nombra, uno en cada proyecto, con el nombre del proyecto en el título. Fuera de eso, no repitas tareas ni inventes las que el texto no pide. Si no hay ninguna, devuelve la lista vacía.',
     '- titulo: corto y accionable, empieza con un verbo, en el idioma del texto (máximo 120 caracteres).',
     '- detalle: lo que haga falta para entenderla (fechas, enlaces, criterios de aceptación), o null si el título basta.',
     '- responsable: solo si el texto lo dice, es evidente o la memoria del equipo dice quién se encarga de eso; escribe exactamente uno de los nombres de "Personas", o null.',
-    `- proyecto: escribe exactamente uno de los nombres de "Proyectos" si la tarea encaja ahí; si no, ${proyectoPorDefecto ? `"${proyectoPorDefecto}"` : 'null'}. El que termina en "Sin proyecto" es para lo que es de esa empresa pero de ningún proyecto en particular, o de varios a la vez.`,
+    `- proyecto: escribe exactamente uno de los nombres de "Proyectos" si la tarea encaja ahí; si no, ${proyectoPorDefecto ? `"${proyectoPorDefecto}"` : 'null'}. El que termina en "Sin proyecto" es para lo que es de esa empresa pero de ningún proyecto en particular, o de todos en general (no para una que va a dos o más proyectos que el texto nombra: esa va en cada uno).`,
     '- etiquetas: solo nombres exactos de "Etiquetas" que el texto mencione o que claramente apliquen (un sprint, por ejemplo); si ninguna, lista vacía.',
     tiposPorArea?.length
       ? `- tipo: cada área tiene los suyos; usa los del área de quien lo va a hacer (o de lo que trata): ${tiposPorArea
