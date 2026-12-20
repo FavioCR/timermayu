@@ -325,9 +325,10 @@ export function crearOAuth({ db, urlPublica, entrar }) {
 
     // { perfil_id, nombre } del token de acceso, o null si no vale (no existe, venció o el perfil ya no tiene contraseña).
     usuarioDeToken(token) {
-      const fila = db.prepare(`SELECT p.id AS perfil_id, p.nombre FROM oauth_tokens t JOIN perfiles p ON p.id = t.perfil_id
+      const fila = db.prepare(`SELECT p.id AS perfil_id, p.nombre, t.cliente_id, c.nombre AS app
+        FROM oauth_tokens t JOIN perfiles p ON p.id = t.perfil_id JOIN oauth_clientes c ON c.id = t.cliente_id
         WHERE t.hash = ? AND t.tipo = 'acceso' AND t.vence_en > ? AND p.password_hash IS NOT NULL`).get(sha256(token), new Date().toISOString());
-      return fila ? { perfil_id: fila.perfil_id, nombre: fila.nombre } : null;
+      return fila ? { perfil_id: fila.perfil_id, nombre: fila.nombre, app: { id: fila.cliente_id, nombre: fila.app ?? '' } } : null;
     },
   };
 }

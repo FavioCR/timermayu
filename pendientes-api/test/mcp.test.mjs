@@ -9,7 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { createApp, PERMITIDO_AL_DELEGADO } from '../src/server.mjs';
-import { descripcionATexto, textoADescripcion } from '../src/mcp.mjs';
+import { descripcionATexto, HERRAMIENTAS, textoADescripcion } from '../src/mcp.mjs';
+import { comoActualizar, huellaDe, NOVEDADES, VERSION_ACTUAL } from '../src/novedades-mcp.mjs';
 import { redireccionValida } from '../src/oauth.mjs';
 
 const password = 'test-password';
@@ -374,7 +375,7 @@ test('con el MCP se usan las áreas y se ven y publican anuncios', async (t) => 
 });
 
 test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PKCE, renovación y revocación', async (t) => {
-  const { base, api, conContrasena, mcp, herramienta } = await startServer(t);
+  const { base, dataDir, api, conContrasena, mcp, herramienta } = await startServer(t);
   const diego = await conContrasena('Diego');
   const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect';
   const post = (ruta, cuerpo, tipo = 'form') => fetch(`${base}/api/pendientes/oauth/${ruta}`, {
@@ -448,6 +449,13 @@ test('ChatGPT o Claude se conectan con OAuth: registro, acceso con el perfil, PK
   assert.notEqual(nuevos.access_token, tokens.access_token);
   assert.equal((await post('token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId })).status, 400);
   assert.equal((await herramienta(`Bearer ${nuevos.access_token}`, 'ver_contexto')).datos.yo.nombre, 'Diego');
+
+  // Si se quedó con las herramientas de antes, el aviso trae los pasos de esa app; renovar el acceso no la pone al día.
+  const db = new DatabaseSync(path.join(dataDir, 'pendientes.db'));
+  t.after(() => db.close());
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mcp_apps WHERE app = ?').get(clientId).n, 1);
+  db.exec('UPDATE mcp_apps SET version = 0');
+  assert.match((await herramienta(`Bearer ${nuevos.access_token}`, 'listar_pendientes')).contenido[1].text, /configuración de ChatGPT/);
 
   // Cambiar la contraseña desconecta la app.
   assert.equal((await api('PUT', `/perfiles/${diego.perfil.id}/contrasena`, { contrasena: 'otra-clave-nueva' }, { Authorization: diego.auth })).status, 200);
@@ -1431,4 +1439,66 @@ test('la memoria de la IA: la privada es de cada quien, la general la ven los de
   // Quien sale del grupo deja de ver lo que se aprendió ahí.
   await api('PATCH', `/buzon/${tres}`, { salir: true }, de(junior));
   assert.deepEqual((await memoria(junior)).general, []);
+});
+
+test('si cambian las herramientas del MCP o sus parámetros, hay que anotar la novedad', () => {
+  assert.equal(NOVEDADES.at(-1).huella, huellaDe(HERRAMIENTAS),
+    `Cambiaron las herramientas: agrega una entrada a NOVEDADES (src/novedades-mcp.mjs) con la versión ${VERSION_ACTUAL + 1} y la huella ${huellaDe(HERRAMIENTAS)}`);
+  NOVEDADES.forEach((n, i) => assert.ok(n.version === i + 1 && n.textos.length > 0));
+});
+
+test('una app del MCP con las herramientas de antes recibe el aviso una vez al día, hasta que las vuelve a cargar', async (t) => {
+  const { base, dataDir, conContrasena, mcp, herramienta } = await startServer(t);
+  const { auth: diego } = await conContrasena('Diego');
+  const { auth: favio } = await conContrasena('Favio');
+  const db = new DatabaseSync(path.join(dataDir, 'pendientes.db'));
+  t.after(() => db.close());
+  const avisoDe = (contenido) => contenido.find((parte) => /actualización del MCP/.test(parte.text ?? ''))?.text;
+  const usar = async (quien) => avisoDe((await herramienta(quien, 'listar_pendientes')).contenido);
+  const atrasar = () => db.exec('UPDATE mcp_apps SET version = 0, avisado_en = NULL');
+
+  // Recién vista: no se sabe qué cargó, no se avisa.
+  assert.equal(await usar(diego), undefined);
+  assert.equal(await usar(favio), undefined);
+  assert.deepEqual((await herramienta(diego, 'ver_contexto')).datos.mcp, { al_dia: true });
+
+  atrasar();
+  const { contenido } = await herramienta(diego, 'listar_pendientes');
+  assert.equal(contenido.length, 2);
+  assert.equal(JSON.parse(contenido[0].text).total, 0);
+  assert.ok(contenido[1].text.includes(NOVEDADES[0].textos[0]));
+  // Una vez al día por persona; ver_contexto lo dice siempre.
+  assert.equal(await usar(diego), undefined);
+  const { mcp: estado } = (await herramienta(diego, 'ver_contexto')).datos;
+  assert.equal(estado.al_dia, false);
+  assert.ok(estado.novedades.length > 0 && estado.como_actualizar);
+  assert.ok(await usar(favio));
+  db.prepare('UPDATE mcp_apps SET avisado_en = ?').run(new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString());
+  assert.ok(await usar(diego));
+
+  // También va con un error; y al pedir otra vez la lista, queda al día.
+  atrasar();
+  const conError = await herramienta(diego, 'ver_pendiente', { pendiente: '#999' });
+  assert.ok(conError.error && avisoDe(conError.contenido));
+  atrasar();
+  assert.equal((await mcp(diego, 'tools/list')).status, 200);
+  assert.equal(await usar(diego), undefined);
+  assert.ok(await usar(favio));
+
+  // Dos apps de la misma persona van por separado.
+  const desde = async (agente, method, params) => (await (await fetch(`${base}/api/pendientes/mcp`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: diego, 'User-Agent': agente },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  })).json()).result;
+  const listar = { name: 'listar_pendientes', arguments: {} };
+  await desde('claude-code/2.1 (cli)', 'tools/call', listar);
+  await desde('codex/1.0', 'tools/call', listar);
+  atrasar();
+  await desde('codex/1.0', 'tools/list');
+  assert.equal(avisoDe((await desde('codex/1.1', 'tools/call', listar)).content), undefined);
+  assert.match(avisoDe((await desde('claude-code/2.2 (cli)', 'tools/call', listar)).content), /\/mcp/);
+
+  assert.match(comoActualizar('ChatGPT'), /Refresh/);
+  assert.match(comoActualizar('Claude'), /Conectores/);
+  assert.match(comoActualizar(), /volver a conectar/);
 });

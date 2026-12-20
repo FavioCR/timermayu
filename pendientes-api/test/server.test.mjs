@@ -375,7 +375,7 @@ test('al actualizar, las organizaciones que ya estaban reciben su «Sin proyecto
   const db = openDb(dataDir);
   const { user_version: version } = db.prepare('PRAGMA user_version').get();
   // Como estaba antes de esta versión.
-  db.exec(`DROP INDEX proyectos_sin_proyecto; DELETE FROM proyectos; ALTER TABLE proyectos DROP COLUMN sin_proyecto; PRAGMA user_version = ${version - 2};
+  db.exec(`DROP INDEX proyectos_sin_proyecto; DELETE FROM proyectos; ALTER TABLE proyectos DROP COLUMN sin_proyecto; PRAGMA user_version = ${version - 3};
     INSERT INTO organizaciones (id, nombre, color, compartida, creado_en) VALUES ('o1', 'Mayugo', '#000000', 1, '2026'), ('o2', 'Otra', '#000000', 1, '2026');
     INSERT INTO proyectos (id, nombre, organizacion_id, creado_en) VALUES ('p1', 'Web', 'o1', '2026'), ('p2', 'sin proyecto', 'o2', '2026'), ('p3', 'Sin proyecto', NULL, '2026');
     INSERT INTO pendientes (id, texto, estado, posicion, creado_en, actualizado_en) VALUES ('t1', 'Suelto', 'pendiente', 0, '2026', '2026');`);
@@ -395,7 +395,7 @@ test('al actualizar se cierra una sola vez la sesión de las apps del MCP, sin p
   const { id: perfilId } = db.prepare('SELECT id FROM perfiles LIMIT 1').get();
   const sesion = (base) => base.prepare("INSERT INTO oauth_tokens (hash, tipo, cliente_id, perfil_id, vence_en, creado_en) VALUES ('h', 'renovacion', 'usada', ?, '2999', '2026')").run(perfilId);
   db.exec(`INSERT INTO oauth_clientes (id, nombre, redirect_uris, creado_en) VALUES ('usada', 'Claude', '[]', '2020'), ('vieja', 'Otra', '[]', '2020');
-    PRAGMA user_version = ${version - 1};`);
+    PRAGMA user_version = ${version - 2};`);
   sesion(db);
   db.close();
   const total = (base) => base.prepare('SELECT COUNT(*) AS n FROM oauth_tokens').get().n;

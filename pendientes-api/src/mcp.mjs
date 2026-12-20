@@ -19,6 +19,8 @@ export const INSTRUCCIONES = `Pendientes es el tablero de tareas del equipo. Cad
 estado (pendiente = "Por hacer", haciendo, hecho), un responsable, un proyecto (dentro de una organización), un tipo
 (feat, fix, refactor…), etiquetas y un chat. Al llegar a Hecho se les pide revisión a sus revisores, que lo aprueban o lo
 rebotan (vuelve a Haciendo con una nota de lo que falta).
+Actualizaciones: si un resultado trae un aviso de actualización del MCP, al terminar cuéntale al usuario qué hay de nuevo y
+cómo tenerlo en su app. Si pregunta si está al día, ver_contexto lo dice en "mcp".
 Observaciones: cuando alguien escribe en el chat de un pendiente que ya está en Hecho (casi siempre quien lo revisa,
 aunque lo apruebe), la IA del tablero lee el hilo y anota lo que pide como observación: abierta (falta hacerla), resuelta
 (el chat muestra que se hizo), derivada (ya tiene su propio pendiente) o descartada. Así no se pierden. listar_observaciones
@@ -349,7 +351,7 @@ export const HERRAMIENTAS = [
   {
     name: 'ver_contexto',
     title: 'Ver el equipo, proyectos y etiquetas',
-    description: 'Quién eres en Pendientes, los perfiles del equipo, las organizaciones con sus proyectos y las etiquetas. Úsalo para saber qué nombres usar en las demás herramientas.',
+    description: 'Quién eres en Pendientes, los perfiles del equipo, las organizaciones con sus proyectos, las etiquetas y si esta app tiene las herramientas al día (mcp). Úsalo para saber qué nombres usar en las demás herramientas.',
     inputSchema: { type: 'object', properties: {} },
     annotations: LECTURA,
   },
@@ -1079,7 +1081,7 @@ const herramientasPara = (esAgente) => (esAgente ? HERRAMIENTAS_DE_AGENTE : HERR
 // Para los errores: los tipos de cada área, para que el modelo corrija.
 const TIPOS_POR_AREA = Symbol('tiposPorArea');
 
-function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario, tipoDeArchivo, esAgente, apiEnNombreDe }) {
+function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subidas, usuario, tipoDeArchivo, esAgente, apiEnNombreDe, version }) {
   const enlace = (id) => `${urlTablero}?p=${id}`;
   let cache;
   async function catalogo() {
@@ -1544,6 +1546,7 @@ function crearHerramientas({ api, yo, urlTablero, urlPublica, traerExterno, subi
           version: memoria.version,
           ...(memoria.editado_por && { ultima_edicion: { de: memoria.editado_por, ...(memoria.via && { via: memoria.via }), en: memoria.actualizado_en } }),
         },
+        ...(version && { mcp: version.estado() }),
         tablero: urlTablero,
       };
     },
@@ -2379,18 +2382,24 @@ export async function atenderMensaje(mensaje, contexto) {
     case 'ping':
       return respuesta(id, {});
     case 'tools/list':
+      contexto.version?.cargo();
       return respuesta(id, { tools: herramientasPara(contexto.esAgente) });
     case 'tools/call': {
       const nombre = params?.name;
       const herramientas = crearHerramientas(contexto);
       if (!HERRAMIENTAS.some((h) => h.name === nombre)) return fallo(id, -32602, `Unknown tool: ${nombre}`);
       const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+      // Si la app se quedó con las herramientas de antes, el aviso va al final, aparte del resultado.
+      const conAviso = (content, isError) => {
+        const aviso = contexto.version?.aviso();
+        return respuesta(id, { content: aviso ? [...content, { type: 'text', text: aviso }] : content, isError });
+      };
       try {
         // Ignorar `como` aquí haría la acción a nombre del agente sin que nadie lo pidiera.
         if (args.como && !EN_NOMBRE_DE_OTRO.includes(nombre)) throw new ErrorDeHerramienta(`${nombre} no se puede usar en nombre de otra persona. No se hizo nada.`);
         const resultado = await herramientas[nombre](args);
-        if (resultado instanceof Contenido) return respuesta(id, { content: resultado.partes, isError: false });
-        return respuesta(id, { content: [{ type: 'text', text: JSON.stringify(resultado, null, 2) }], isError: false });
+        if (resultado instanceof Contenido) return conAviso(resultado.partes, false);
+        return conAviso([{ type: 'text', text: JSON.stringify(resultado, null, 2) }], false);
       } catch (error) {
         // Un error de la herramienta (un nombre que no existe, el API que dijo que no) se le cuenta al modelo para que
         // corrija; uno inesperado se anota y va genérico.
@@ -2399,7 +2408,7 @@ export async function atenderMensaje(mensaje, contexto) {
           : ERRORES_DE_ESPERA[error.codigo] ? ERRORES_DE_ESPERA[error.codigo]
           : error.codigo ? `El API de Pendientes respondió ${error.status}: ${error.codigo}`
             : (console.error(`MCP ${nombre}:`, error), 'Error interno al ejecutar la herramienta.');
-        return respuesta(id, { content: [{ type: 'text', text: texto }], isError: true });
+        return conAviso([{ type: 'text', text: texto }], true);
       }
     }
     default:

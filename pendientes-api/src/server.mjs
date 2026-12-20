@@ -37,6 +37,7 @@ import {
 import { armarResumen, crearCorreo } from './correo.mjs';
 import { crearSubidas, SUBIDA_PATH } from './adjuntos.mjs';
 import { HERRAMIENTAS, INSTRUCCIONES, atenderMensaje, descripcionATexto } from './mcp.mjs';
+import { versionDeApp } from './novedades-mcp.mjs';
 import { crearOAuth } from './oauth.mjs';
 
 // Alcanza para el orden completo del tablero (hasta 5000 pendientes de ~60 bytes cada uno).
@@ -1174,6 +1175,19 @@ const MIGRACIONES = [
   (db) => {
     db.prepare('UPDATE oauth_clientes SET creado_en = ? WHERE id IN (SELECT cliente_id FROM oauth_tokens)').run(new Date().toISOString());
     db.exec('DELETE FROM oauth_tokens');
+  },
+  // Qué versión de las herramientas del MCP cargó cada app de cada persona (novedades-mcp.mjs). `app` es el id de su
+  // registro OAuth o, si entra con usuario y contraseña, el nombre con el que se presenta.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS mcp_apps (
+        perfil_id TEXT NOT NULL REFERENCES perfiles(id) ON DELETE CASCADE,
+        app TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        avisado_en TEXT,
+        PRIMARY KEY (perfil_id, app)
+      );
+    `);
   },
 ];
 
@@ -6740,8 +6754,8 @@ export function createApp(options = {}) {
     }
     // Con OAuth (Bearer) o con las mismas credenciales que el tablero (Basic): sirve para Claude Code con un encabezado.
     const bearer = String(req.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/i)?.[1];
-    const usuario = bearer ? oauth.usuarioDeToken(bearer) : await autenticar(req);
-    if (!usuario || req.headers['x-interno'] !== undefined) {
+    const { app, ...usuario } = (bearer ? oauth.usuarioDeToken(bearer) : await autenticar(req)) ?? {};
+    if (!usuario.nombre || req.headers['x-interno'] !== undefined) {
       res.setHeader('WWW-Authenticate', `Bearer resource_metadata="${oauth.urlMetadatosRecurso}"`);
       return json(res, 401, { error: 'authentication_required' });
     }
@@ -6752,7 +6766,10 @@ export function createApp(options = {}) {
       if (error.statusCode) throw error;
       return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
-    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo,
+    // Con usuario y contraseña no hay registro de la app: se la reconoce por cómo se presenta («claude-code/2.1» → claude-code).
+    const seLlama = String(req.headers['user-agent'] ?? '').split('/')[0].trim().slice(0, 60) || 'directo';
+    const version = versionDeApp(db, usuario.perfil_id, app ?? { id: `directo:${seLlama}`, nombre: seLlama });
+    const contexto = { api: apiComo(usuario), yo: usuario.perfil_id, usuario, urlTablero, urlPublica, traerExterno, subidas, tipoDeArchivo, version,
       esAgente: repo.esAgente(usuario.perfil_id), apiEnNombreDe: (perfilId) => apiComo({ ...usuario, como: perfilId }) };
     const mensajes = Array.isArray(cuerpo) ? cuerpo : [cuerpo];
     const respuestas = (await Promise.all(mensajes.map((mensaje) => atenderMensaje(mensaje, contexto)))).filter(Boolean);
