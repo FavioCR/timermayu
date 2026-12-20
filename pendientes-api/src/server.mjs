@@ -1169,6 +1169,12 @@ const MIGRACIONES = [
     const faltan = db.prepare('SELECT id FROM organizaciones WHERE id NOT IN (SELECT organizacion_id FROM proyectos WHERE sin_proyecto = 1)').all();
     for (const { id } of faltan) crearSinProyecto(db, id);
   },
+  // Una sola vez: cierra la sesión de todas las apps conectadas por MCP, para que vuelvan a entrar y carguen las herramientas
+  // nuevas. Su registro se renueva: sin sesión, el de más de una semana se borraría y habría que agregar la app otra vez.
+  (db) => {
+    db.prepare('UPDATE oauth_clientes SET creado_en = ? WHERE id IN (SELECT cliente_id FROM oauth_tokens)').run(new Date().toISOString());
+    db.exec('DELETE FROM oauth_tokens');
+  },
 ];
 
 function json(res, status, body) {
