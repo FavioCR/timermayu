@@ -405,7 +405,19 @@ function Funcionalidad({
         </nav>
         <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
           <div className="flex min-w-0 flex-1 basis-72 flex-col gap-1">
-            <h2 className="m-0 text-xl font-bold tracking-tight break-words sm:text-2xl">{padre.texto}</h2>
+            <h2 className="m-0 text-xl font-bold tracking-tight break-words sm:text-2xl">
+              {/* Al pasar por encima avisa que abre su detalle; en pantallas táctiles el aviso se ve siempre. */}
+              <button
+                type="button"
+                onClick={() => onAbrir(padre.id)}
+                className="group/titulo cursor-pointer rounded-md text-left underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {padre.texto}
+                <span className="ml-2 inline-flex items-center gap-1 align-middle text-sm font-medium tracking-normal text-primary opacity-0 transition-opacity group-hover/titulo:opacity-100 group-focus-visible/titulo:opacity-100 [@media(hover:none)]:opacity-100">
+                  <ExternalLink className="size-3.5" /> Ver más detalles
+                </span>
+              </button>
+            </h2>
             <p className={cn("m-0 text-sm text-muted-foreground", estaVencido(padre, hoy) && "font-medium text-destructive")}>
               {padre.fecha_limite ? `Fecha objetivo · ${diaConAno(padre.fecha_limite)}` : "Sin fecha objetivo"}
               {estaVencido(padre, hoy) && " · Vencido"}
