@@ -147,6 +147,7 @@ import {
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Switch } from "@/components/ui/switch"
 import {
   api,
   crearCredenciales,
@@ -2184,24 +2185,13 @@ export function Tablero({
             </Button>
           </div>
           {enTablero && partesPorPadre.size > 0 && (
-            <div role="group" aria-label="Qué tarjetas mostrar" className="flex w-fit gap-1 rounded-lg bg-muted p-1 max-sm:order-last">
-              {[
-                { valor: true, nombre: "Por funcionalidad", ayuda: "Una tarjeta por funcionalidad, con sus partes adentro, y los pendientes sueltos" },
-                { valor: false, nombre: "Ver todo", ayuda: "Cada funcionalidad, cada parte y cada pendiente con su propia tarjeta" },
-              ].map(({ valor, nombre, ayuda }) => (
-                <Button
-                  key={nombre}
-                  size="sm"
-                  variant={agrupado === valor ? "secondary" : "ghost"}
-                  className={cn(agrupado === valor && "bg-background shadow-xs")}
-                  aria-pressed={agrupado === valor}
-                  title={ayuda}
-                  onClick={() => setAgrupado(valor)}
-                >
-                  {nombre}
-                </Button>
-              ))}
-            </div>
+            <label
+              className="flex h-10 w-fit cursor-pointer items-center gap-2.5 px-1 text-sm font-medium select-none max-sm:order-last"
+              title={agrupado ? "Una tarjeta por funcionalidad, con sus partes adentro. Apágalo para ver cada parte con su propia tarjeta" : "Cada parte tiene su propia tarjeta. Enciéndelo para juntarlas en la de su funcionalidad"}
+            >
+              <Switch checked={agrupado} onCheckedChange={setAgrupado} />
+              Agrupar por funcionalidad
+            </label>
           )}
           {enTablero && (
             <Button className="ml-auto h-10 px-4 max-sm:size-10 max-sm:px-0" aria-label="Crear pendiente" aria-keyshortcuts="C" title="Crear pendiente (C)" onClick={() => abrirCrear()}>
