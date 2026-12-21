@@ -30,6 +30,8 @@ import {
   pedirRecomendacion,
   pedirRedaccion,
   pedirTipo,
+  pedirTraspaso,
+  instruccionesTraspaso,
   PROVEEDORES_IA,
   TIPOS_CONVENCIONALES,
   conversar, instruccionesCharla,
@@ -108,6 +110,10 @@ const ESPERA_OBSERVACIONES_MS = 90_000;
 const ESPERA_AVISOS_IA_MS = 120_000;
 // Lo que espera la IA después de crear un pendiente para mirarlo (a que quien lo crea termine la descripción).
 const ESPERA_RECOMENDACION_MS = 120_000;
+// El traspaso a la parte que sigue espera un momento después de terminar una parte, por si quien la terminó deja una nota
+// en su chat; y lee como mucho estos mensajes de ese chat.
+const ESPERA_TRASPASO_MS = 60_000;
+const MAX_MENSAJES_TRASPASO = 40;
 const RECIENTES_AVISOS_IA_MS = 30 * 60_000;
 const MAX_MENSAJES_AVISOS_IA = 60;
 // Al arrancar, se leen los hilos que quedaron sin leer (por un reinicio) si su último mensaje es de estos días.
@@ -2058,6 +2064,10 @@ export function parseAjustesIA(input) {
     if (typeof input.avisos_automaticos !== 'boolean') throw httpError(422, 'avisos_automaticos_invalidos');
     changes.avisos_automaticos = input.avisos_automaticos;
   }
+  if ('traspasos_automaticos' in input) {
+    if (typeof input.traspasos_automaticos !== 'boolean') throw httpError(422, 'traspasos_automaticos_invalidos');
+    changes.traspasos_automaticos = input.traspasos_automaticos;
+  }
   if ('recomendaciones_automaticas' in input) {
     if (typeof input.recomendaciones_automaticas !== 'boolean') throw httpError(422, 'recomendaciones_automaticas_invalidas');
     changes.recomendaciones_automaticas = input.recomendaciones_automaticas;
@@ -2204,7 +2214,7 @@ export function parsePedidoModelos(input) {
 // Lo que se muestra de la IA: de cada clave, solo si hay una y sus últimos 4 caracteres.
 export function iaPublica({
   proveedor, instrucciones, tipo_automatico: tipoAutomatico, observaciones_automaticas: observaciones, avisos_automaticos: avisos,
-  recomendaciones_automaticas: recomendaciones, redaccion, modelos, claves,
+  recomendaciones_automaticas: recomendaciones, traspasos_automaticos: traspasos, redaccion, modelos, claves,
 }) {
   return {
     proveedor,
@@ -2213,6 +2223,7 @@ export function iaPublica({
     observaciones_automaticas: observaciones,
     avisos_automaticos: avisos,
     recomendaciones_automaticas: recomendaciones,
+    traspasos_automaticos: traspasos,
     lista: Boolean(proveedor && claves[proveedor]),
     redaccion: redaccion && { ...redaccion, lista: Boolean(claves[redaccion.proveedor]) },
     proveedores: Object.entries(PROVEEDORES_IA).map(([id, { nombre, modelo }]) => ({
@@ -2381,7 +2392,8 @@ function adoptarArchivosSueltos(db, dataDir) {
 
 // Todos los métodos que tocan pendientes, proyectos u organizaciones reciben `yo`: el id del perfil
 // que pregunta, o null si entró con la cuenta del equipo. Lo que no puede ver se trata como inexistente.
-function createRepo(db, dataDir, graciaImagenesMs) {
+// `alTocarle(traspaso)`: cuando termina una parte de un trabajo y a otra parte ya le toca (para que la IA escriba el traspaso).
+function createRepo(db, dataDir, graciaImagenesMs, { alTocarle = () => {} } = {}) {
   const pendiente = (yo, id) => pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ? AND ${PENDIENTE_VISIBLE}`).get(id, yo));
 
   // Las observaciones con quién las pidió: de cada mensaje de origen, su autor, cuándo y su texto (de los que siguen ahí).
@@ -2527,6 +2539,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     for (const perfilId of new Set(quien.via ? [...avisar, quien.perfil_id] : avisar)) {
       if (perfilId && perfilId !== elQueLoHizo && (!privado || veElPendiente(perfilId, item.id))) avisarA.run(randomUUID(), id, ahora, perfilId);
     }
+    return id;
   }
 
   // Si la descripción nueva menciona a alguien que antes no estaba, se le avisa (una entrada propia en el historial);
@@ -2732,14 +2745,19 @@ function createRepo(db, dataDir, graciaImagenesMs) {
     const esperan = db.prepare('SELECT pendiente_id AS id FROM esperas WHERE espera_a_id = ?');
     return new Set(ids.flatMap((id) => esperan.all(id).map((row) => row.id)));
   }
-  // A los que ya no esperan a nadie les toca: se le avisa a su responsable. `terminado`: lo último que esperaban, que solo
-  // se nombra en el historial de quien lo puede saber.
+  // A los que ya no esperan a nadie les toca: se le avisa a su responsable (si no tiene, al responsable del trabajo del
+  // que es parte y a quien lo creó, para que lo asignen). `terminado`: lo último que esperaban, que solo se nombra en el
+  // historial de quien lo puede saber. Si es una parte de un trabajo, la IA le escribe después el traspaso (alTocarle).
   function avisarQueLesToca(quien, candidatos, terminado) {
     for (const id of candidatos) {
       const item = pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id));
       if (!item || item.estado === 'hecho' || enEspera(item)) continue;
-      const datos = terminado && seCuentaEn(terminado.id, id) ? { numero: terminado.numero, texto: terminado.texto } : {};
-      registrar(quien, item, 'ya_te_toca', datos, [item.perfil_id]);
+      const seNombra = Boolean(terminado && seCuentaEn(terminado.id, id));
+      const datos = seNombra ? { numero: terminado.numero, texto: terminado.texto } : {};
+      const padre = item.padre_id && db.prepare('SELECT perfil_id, creado_por FROM pendientes WHERE id = ?').get(item.padre_id);
+      const avisar = item.perfil_id ? [item.perfil_id] : padre ? [padre.perfil_id, padre.creado_por] : [];
+      const actividadId = registrar(quien, item, 'ya_te_toca', { ...datos, ...(!item.perfil_id && padre && { sin_responsable: true }) }, avisar);
+      if (item.padre_id && seNombra) alTocarle({ siguiente_id: id, terminado_id: terminado.id, actividad_id: actividadId, avisados: avisar });
     }
   }
 
@@ -4345,6 +4363,9 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         avisos_automaticos: ajustes.avisos_automaticos ?? true,
         // Al crear un pendiente, la IA mira cómo está planteado y, solo si hace falta, recomienda en su chat cómo abordarlo.
         recomendaciones_automaticas: ajustes.recomendaciones_automaticas ?? true,
+        // Cuando alguien termina una parte de un trabajo y a la siguiente le toca, la IA le deja a su responsable un mensaje
+        // de traspaso en el chat de esa parte, con lo que dejó la anterior.
+        traspasos_automaticos: ajustes.traspasos_automaticos ?? true,
         // "Escribir con IA" puede usar otra IA (por ejemplo, un modelo más rápido); null = la de arriba.
         redaccion: ajustes.redaccion ?? null,
         modelos: ajustes.modelos ?? {},
@@ -4367,6 +4388,11 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return Boolean(proveedor && claves[proveedor] && automaticos);
     },
 
+    traspasosAutomaticos() {
+      const { proveedor, claves, traspasos_automaticos: automaticos } = this.ajustesIA();
+      return Boolean(proveedor && claves[proveedor] && automaticos);
+    },
+
     recomendacionesAutomaticas() {
       const { proveedor, claves, recomendaciones_automaticas: automaticas } = this.ajustesIA();
       return Boolean(proveedor && claves[proveedor] && automaticas);
@@ -4382,6 +4408,7 @@ function createRepo(db, dataDir, graciaImagenesMs) {
         observaciones_automaticas: 'observaciones_automaticas' in changes ? changes.observaciones_automaticas : actual.observaciones_automaticas,
         avisos_automaticos: 'avisos_automaticos' in changes ? changes.avisos_automaticos : actual.avisos_automaticos,
         recomendaciones_automaticas: 'recomendaciones_automaticas' in changes ? changes.recomendaciones_automaticas : actual.recomendaciones_automaticas,
+        traspasos_automaticos: 'traspasos_automaticos' in changes ? changes.traspasos_automaticos : actual.traspasos_automaticos,
         redaccion: 'redaccion' in changes ? changes.redaccion : actual.redaccion,
         modelos: juntar(actual.modelos, changes.modelos),
         claves: juntar(actual.claves, changes.claves),
@@ -4670,6 +4697,101 @@ function createRepo(db, dataDir, graciaImagenesMs) {
           }, conAvisos.map((a) => a.perfil_id));
         }
         return aMirar.length;
+      });
+    },
+
+    // El traspaso: alguien terminó una parte de un trabajo y a la siguiente ya le toca (su responsable ya tiene el aviso
+    // «ya te toca»). La IA lee el trabajo con sus partes, la parte terminada (descripción, casillas y chat) y la que sigue, y
+    // deja en el chat de la que sigue un mensaje para su responsable con lo que dejó la anterior; el aviso pasa a mostrar
+    // ese mensaje. Si la IA falla, queda un mensaje simple. Devuelve el mensaje, o null si ya no hace falta: la que sigue ya
+    // está hecha o vuelve a esperar, la terminada se volvió a abrir, o ya tiene su traspaso.
+    async escribirTraspaso({ siguiente_id: siguienteId, terminado_id: terminadoId, actividad_id: actividadId }, bases) {
+      const deId = (id) => pendienteFila(db.prepare(`SELECT ${COLUMNAS_PENDIENTE} FROM pendientes WHERE id = ?`).get(id));
+      const sigueHaciendoFalta = () => {
+        const siguiente = deId(siguienteId);
+        const terminado = deId(terminadoId);
+        const aviso = db.prepare("SELECT autor, datos FROM actividad WHERE id = ? AND tipo = 'ya_te_toca'").get(actividadId);
+        const datos = aviso?.datos ? JSON.parse(aviso.datos) : null;
+        if (!siguiente || !terminado || !aviso || datos?.comentario_id || siguiente.estado === 'hecho' || enEspera(siguiente)) return null;
+        if (terminado.estado !== 'hecho' || !seCuentaEn(terminadoId, siguienteId)) return null;
+        return { siguiente, terminado, aviso, datos: datos ?? {} };
+      };
+      const vigente = sigueHaciendoFalta();
+      if (!vigente) return null;
+      const { siguiente, terminado, aviso } = vigente;
+      const nombreDe = (perfilId) => (perfilId ? db.prepare('SELECT nombre FROM perfiles WHERE id = ?').get(perfilId)?.nombre ?? null : null);
+      const padre = siguiente.padre_id && seCuentaEn(siguiente.padre_id, siguienteId) ? deId(siguiente.padre_id) : null;
+      const destinatario = nombreDe(siguiente.perfil_id);
+      const deRespaldo = () => {
+        const a = destinatario ?? nombreDe(padre?.perfil_id) ?? nombreDe(padre?.creado_por);
+        const toca = destinatario ? 'ya te toca' : `#${siguiente.numero} ya se puede empezar y no tiene responsable`;
+        return `${a ? `@${a} ` : ''}${toca}: ${aviso.autor} terminó #${terminado.numero} «${terminado.texto}», lo último que esperaba esta parte.`;
+      };
+      let mensaje = null;
+      const { proveedor, modelos, claves, instrucciones } = this.ajustesIA();
+      if (proveedor && claves[proveedor]) {
+        const nombresDeEstado = { pendiente: 'Por hacer', haciendo: 'Haciendo', hecho: 'Hecho' };
+        const fecha = (iso) => new Date(iso).toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' });
+        const casillas = (item) => (item.casillas.length ? ['Casillas:', ...item.casillas.map((c) => `- [${c.hecho_en ? 'x' : ' '}] ${c.texto}`)] : []);
+        const descripcion = (item, maximo) => {
+          const texto = descripcionATexto(db.prepare('SELECT descripcion FROM pendientes WHERE id = ?').get(item.id)?.descripcion);
+          return ['Descripción:', texto ? texto.slice(0, maximo) : '(sin descripción)'];
+        };
+        const chat = db.prepare(`${SELECT_COMENTARIO} WHERE pendiente_id = ? ORDER BY creado_en, rowid`).all(terminadoId).slice(-MAX_MENSAJES_TRASPASO);
+        const archivos = db.prepare('SELECT nombre FROM archivos WHERE pendiente_id = ? AND borrador = 0 ORDER BY creado_en, rowid').all(terminadoId)
+          .map((a) => a.nombre);
+        const texto = [
+          ...(padre
+            ? [`Trabajo: #${padre.numero} «${padre.texto}» (${nombresDeEstado[padre.estado]})`,
+              `Responsable del trabajo: ${nombreDe(padre.perfil_id) ?? '(nadie)'}; lo creó: ${nombreDe(padre.creado_por) ?? '(nadie)'}`,
+              ...descripcion(padre, 3000)]
+            : []),
+          ...conTitulo(partesParaIA(siguiente)),
+          '',
+          `PARTE TERMINADA: #${terminado.numero} «${terminado.texto}»`,
+          `Responsable: ${nombreDe(terminado.perfil_id) ?? '(nadie)'}; la pasó a Hecho: ${aviso.autor}`,
+          ...descripcion(terminado, MAX_DESCRIPCION_OBSERVACIONES),
+          ...casillas(terminado),
+          ...(archivos.length ? [`Archivos: ${archivos.slice(-20).join(', ')}`] : []),
+          'Su chat, en orden:',
+          ...(chat.length ? chat.map((c) => `${fecha(c.creado_en)} · ${c.autor}: ${c.texto.slice(0, MAX_MENSAJE_OBSERVACIONES) || '(sin texto)'}`) : ['(sin mensajes)']),
+          '',
+          `PARTE QUE SIGUE (tu mensaje va en su chat): #${siguiente.numero} «${siguiente.texto}»`,
+          `Responsable: ${destinatario ?? '(nadie)'}`,
+          ...(siguiente.fecha_limite ? [`Fecha límite: ${siguiente.fecha_limite}`] : []),
+          ...descripcion(siguiente, 3000),
+          ...casillas(siguiente),
+        ].join('\n');
+        try {
+          mensaje = await pedirTraspaso({
+            proveedor,
+            modelo: modelos[proveedor] ?? PROVEEDORES_IA[proveedor].modelo,
+            clave: claves[proveedor],
+            base: bases[proveedor],
+            sistema: instruccionesTraspaso({
+              personas: db.prepare("SELECT nombre FROM perfiles WHERE tipo = 'persona' ORDER BY creado_en, rowid").all().map((p) => p.nombre),
+              memoria: this.memoriaParaIA(),
+              extra: instrucciones,
+              hoy: new Date().toLocaleDateString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+            }),
+            texto,
+            maximo: MAX_COMENTARIO,
+          });
+        } catch (error) {
+          console.warn(`La IA no pudo escribir el traspaso a ${siguienteId}: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
+        }
+      }
+      mensaje ??= deRespaldo();
+      return transaction(db, () => {
+        // Mientras la IA escribía pudo cambiar algo.
+        const ahora = sigueHaciendoFalta();
+        if (!ahora) return null;
+        const comentarioId = randomUUID();
+        db.prepare(`INSERT INTO comentarios (id, pendiente_id, perfil_id, autor, via, texto, respuesta_a, creado_en)
+          VALUES (?, ?, NULL, 'IA', NULL, ?, NULL, ?)`).run(comentarioId, siguienteId, mensaje, new Date().toISOString());
+        db.prepare('UPDATE actividad SET datos = ? WHERE id = ?')
+          .run(JSON.stringify({ ...ahora.datos, comentario_id: comentarioId, extracto: mensaje.slice(0, MAX_EXTRACTO) }), actividadId);
+        return mensaje;
       });
     },
 
@@ -6240,7 +6362,7 @@ export function createApp(options = {}) {
   const authUser = options.authUser || process.env.AUTH_USER || 'pendientes';
   const authPassword = options.authPassword ?? process.env.AUTH_PASSWORD ?? '';
   const db = openDb(dataDir);
-  const repo = createRepo(db, dataDir, options.graciaImagenesMs ?? GRACIA_IMAGENES_MS);
+  const repo = createRepo(db, dataDir, options.graciaImagenesMs ?? GRACIA_IMAGENES_MS, { alTocarle: (traspaso) => programarTraspaso(traspaso) });
   repo.sincronizarGrupos();
   // Las pruebas sirven las imágenes "de otra página" desde la propia máquina; en producción nunca se piden ahí.
   const imagenesDeRedesInternas = options.imagenesDeRedesInternas ?? process.env.IMAGENES_DE_REDES_INTERNAS === '1';
@@ -6534,6 +6656,23 @@ export function createApp(options = {}) {
         console.warn(`La IA no pudo mirar cómo abordar ${id}: ${error.message}${error.detalle ? ` (${error.detalle})` : ''}`);
       }
     }, esperaRecomendacionMs);
+    temporizador.unref?.();
+  }
+
+  // Traspasos: un rato después de que alguien termina una parte de un trabajo, la IA le escribe a quien le toca la siguiente
+  // (por si quien terminó deja una nota en su chat antes). Vive en memoria: si un reinicio lo corta, queda el aviso «ya te
+  // toca», que llega al instante.
+  function programarTraspaso(traspaso) {
+    if (!repo.traspasosAutomaticos()) return;
+    const temporizador = setTimeout(async () => {
+      try {
+        if (await repo.escribirTraspaso(traspaso, basesIA)) {
+          avisarCambio([{ tipo: 'comentarios', pendiente_id: traspaso.siguiente_id }, { tipo: 'pendientes', pendiente_id: traspaso.siguiente_id }]);
+        }
+      } catch (error) {
+        console.warn(`No se pudo escribir el traspaso a ${traspaso.siguiente_id}: ${error.message}`);
+      }
+    }, options.esperaTraspasoMs ?? ESPERA_TRASPASO_MS);
     temporizador.unref?.();
   }
 

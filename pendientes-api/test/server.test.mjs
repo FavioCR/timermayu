@@ -4255,6 +4255,81 @@ test('en orden: las partes quedan una detrás de otra y se les puede quitar; lo 
   assert.equal((await lugares()).Uno, null);
 });
 
+test('traspasos: al terminar una parte, la IA le escribe a quien le toca la siguiente con lo que dejó la anterior', async (t) => {
+  const respuestas = [];
+  const proveedor = await startProveedor(t, async () => {
+    const siguiente = respuestas.shift();
+    if (siguiente === 'falla') return { status: 500, json: { error: { message: 'caída' } } };
+    return { json: { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ mensaje: siguiente }) }] }] } };
+  });
+  const espera = (ms) => new Promise((listo) => setTimeout(listo, ms));
+  const esperarPedidos = async (cuantos) => {
+    for (let i = 0; i < 300 && proveedor.pedidos.length < cuantos; i++) await espera(10);
+    assert.equal(proveedor.pedidos.length, cuantos);
+    await espera(80);
+  };
+  const textoDe = (pedido) => (typeof pedido.cuerpo.input === 'string' ? pedido.cuerpo.input : pedido.cuerpo.input[0].text);
+  const { data, entrarComo } = await startServer(t, { basesIA: { gemini: proveedor.url }, esperaTraspasoMs: 30 });
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const junior = await entrarComo('Junior');
+  const crear = async (texto, extra = {}) => (await diego.data('POST', '', { texto, tipo: null, ...extra })).pendiente;
+  const padre = await crear('Checkout de Vendeizi', { perfil_id: diego.perfil.id });
+  const api = await crear('API de pagos', { padre_id: padre.id, perfil_id: favio.perfil.id });
+  const pantalla = await crear('Pantalla de pago', { padre_id: padre.id, perfil_id: junior.perfil.id });
+  const pruebas = await crear('Pruebas con el banco', { padre_id: padre.id });
+  await diego.data('PUT', `/${padre.id}/en-orden`, { partes: [api.id, pantalla.id, pruebas.id] });
+  await favio.data('POST', `/${api.id}/comentarios`, { texto: 'Quedó en /v2/pagos; falta el reintento cuando el banco no responde' });
+  const chatDe = async (quien, id) => (await quien.data('GET', `/${id}/comentarios`)).comentarios;
+  const tocaA = async (quien, id) => (await quien.data('GET', '/notificaciones')).notificaciones
+    .filter((n) => n.actividad.tipo === 'ya_te_toca' && n.actividad.pendiente_id === id);
+
+  // La IA, sin los otros automáticos: así solo habla el traspaso.
+  await data('PUT', '/ia', { proveedor: 'gemini', claves: { gemini: 'AIza-falsa-traspasos' }, tipo_automatico: false,
+    recomendaciones_automaticas: false, avisos_automaticos: false, observaciones_automaticas: false });
+
+  // Favio termina la API: a Junior le llega el aviso al instante y, un momento después, la IA le escribe en el chat de su
+  // parte con lo que dejó Favio (lee el trabajo, la parte terminada con su chat y la que sigue).
+  respuestas.push('@Junior ya te toca: Favio terminó la API (#x), quedó en /v2/pagos. Ojo, falta el reintento.');
+  await favio.data('PATCH', `/${api.id}`, { estado: 'hecho' });
+  assert.equal((await tocaA(junior, pantalla.id)).length, 1);
+  await esperarPedidos(1);
+  const pedido = textoDe(proveedor.pedidos[0]);
+  assert.match(proveedor.pedidos[0].cuerpo.system_instruction, /mensaje de traspaso/);
+  assert.match(pedido, new RegExp(`Trabajo: #${padre.numero} «Checkout de Vendeizi»`));
+  assert.match(pedido, new RegExp(`PARTE TERMINADA: #${api.numero} «API de pagos»`));
+  assert.match(pedido, /la pasó a Hecho: Favio/);
+  assert.match(pedido, /Favio: Quedó en \/v2\/pagos/);
+  assert.match(pedido, new RegExp(`PARTE QUE SIGUE \\(tu mensaje va en su chat\\): #${pantalla.numero} «Pantalla de pago»\nResponsable: Junior`));
+  const [traspaso] = await chatDe(junior, pantalla.id);
+  assert.deepEqual([traspaso.autor, traspaso.perfil_id], ['IA', null]);
+  assert.match(traspaso.texto, /^@Junior ya te toca/);
+  const [aviso] = await tocaA(junior, pantalla.id);
+  assert.equal(aviso.actividad.datos.comentario_id, traspaso.id);
+  assert.match(aviso.actividad.datos.extracto, /^@Junior ya te toca/);
+  assert.equal(aviso.actividad.datos.numero, api.numero);
+
+  // La parte que sigue no tiene responsable: el aviso le llega al responsable del trabajo y, si la IA falla, queda un
+  // mensaje simple que lo nombra.
+  respuestas.push('falla');
+  await junior.data('PATCH', `/${pantalla.id}`, { estado: 'hecho' });
+  const [sinNadie] = await tocaA(diego, pruebas.id);
+  assert.equal(sinNadie.actividad.datos.sin_responsable, true);
+  await esperarPedidos(2);
+  const [respaldo] = await chatDe(diego, pruebas.id);
+  assert.equal(respaldo.texto,
+    `@Diego #${pruebas.numero} ya se puede empezar y no tiene responsable: Junior terminó #${pantalla.numero} «Pantalla de pago», lo último que esperaba esta parte.`);
+
+  // Si la vuelven a abrir antes de que la IA escriba, ya no hace falta; y apagado, no escribe.
+  await junior.data('PATCH', `/${pantalla.id}`, { estado: 'haciendo' });
+  await data('PUT', '/ia', { traspasos_automaticos: false });
+  assert.equal((await data('GET', '/ia')).ia.traspasos_automaticos, false);
+  await junior.data('PATCH', `/${pantalla.id}`, { estado: 'hecho' });
+  await espera(150);
+  assert.equal(proveedor.pedidos.length, 2);
+  assert.equal((await chatDe(diego, pruebas.id)).length, 1);
+});
+
 test('esperas: de lo que es de una organización privada no se dice el número ni el título', async (t) => {
   const { entrarComo } = await startServer(t);
   const diego = await entrarComo('Diego');

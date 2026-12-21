@@ -83,6 +83,11 @@ export function describir(actividad, yo) {
     case 'partes_terminadas':
       return `terminó la última parte de ${titulo}: ${datos.total === 1 ? 'su parte está hecha' : `las ${datos.total} partes están hechas`} y ya se puede cerrar`;
     case 'ya_te_toca':
+      // Sin responsable, le llega a quien lleva el trabajo para que lo asigne.
+      if (datos.sin_responsable) {
+        return datos.numero ? `terminó #${datos.numero} «${datos.texto}»: ya se puede empezar ${titulo}, y no tiene responsable`
+          : `ya se puede empezar ${titulo}, y no tiene responsable`;
+      }
       return datos.numero ? `terminó #${datos.numero} «${datos.texto}»: ya te toca ${titulo}` : `ya te toca ${titulo}: no espera a nadie más`;
     case 'espera': {
       const lista = (numeros = []) => unir(numeros.map((numero) => `#${numero}`)) || 'otro pendiente';

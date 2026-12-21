@@ -319,6 +319,7 @@ function Formulario({
   const [observacionesAutomaticas, setObservacionesAutomaticas] = useState(ajustes.observaciones_automaticas)
   const [avisosAutomaticos, setAvisosAutomaticos] = useState(ajustes.avisos_automaticos)
   const [recomendacionesAutomaticas, setRecomendacionesAutomaticas] = useState(ajustes.recomendaciones_automaticas)
+  const [traspasosAutomaticos, setTraspasosAutomaticos] = useState(ajustes.traspasos_automaticos)
   // "Escribir con IA" (/ia) puede usar otra IA, por ejemplo un modelo más rápido. Empieza con lo guardado o, si no hay,
   // con el modelo de cada proveedor.
   const [otraRedaccion, setOtraRedaccion] = useState(ajustes.redaccion !== null)
@@ -373,6 +374,7 @@ function Formulario({
       observaciones_automaticas: observacionesAutomaticas,
       avisos_automaticos: avisosAutomaticos,
       recomendaciones_automaticas: recomendacionesAutomaticas,
+      traspasos_automaticos: traspasosAutomaticos,
       redaccion: otraRedaccion ? { proveedor: proveedorRedaccion, modelo: modeloRedaccion.trim() } : null,
       modelos: {},
       claves: {},
@@ -468,6 +470,18 @@ function Formulario({
           </FieldContent>
         </Field>
 
+        <Field orientation="horizontal">
+          <Switch id="ia-traspasos" checked={traspasosAutomaticos} onCheckedChange={setTraspasosAutomaticos} />
+          <FieldContent>
+            <FieldLabel htmlFor="ia-traspasos">Pasar la posta en las partes de un trabajo</FieldLabel>
+            <FieldDescription>
+              Cuando alguien termina una parte y a la siguiente ya le toca, a su responsable le llega el aviso al momento y, un minuto después, la
+              IA le escribe en el chat de su parte lo que dejó la anterior (decisiones, enlaces, lo que quedó pendiente) y por dónde empezar. Si la
+              parte no tiene responsable, se lo dice a quien lleva el trabajo.
+            </FieldDescription>
+          </FieldContent>
+        </Field>
+
         <Field>
           <FieldLabel htmlFor="ia-instrucciones">
             Indicaciones para la IA <span className="font-normal text-muted-foreground">(opcional)</span>
@@ -542,7 +556,8 @@ function Formulario({
         pendientes{tipoAutomatico ? "; para elegir el tipo, el título y el proyecto de lo que se cree sin tipo" : ""}
         {observacionesAutomaticas ? "; para anotar observaciones, todo un pendiente en Hecho: su descripción, su chat y las imágenes del chat" : ""}
         {avisosAutomaticos ? "; para avisar de un mensaje suelto, todo el pendiente en Haciendo, su chat y la memoria del equipo" : ""}
-        {recomendacionesAutomaticas ? "; para recomendar cómo abordar uno nuevo, todo el pendiente con sus imágenes, los checklists y la memoria del equipo" : ""}. Lo que escribas con /ia, con el
+        {recomendacionesAutomaticas ? "; para recomendar cómo abordar uno nuevo, todo el pendiente con sus imágenes, los checklists y la memoria del equipo" : ""}
+        {traspasosAutomaticos ? "; para pasar la posta, el trabajo con sus partes y la parte terminada con su chat" : ""}. Lo que escribas con /ia, con el
         título, la descripción y los últimos mensajes del pendiente, va a {redactaCon.nombre}. Las claves quedan en el servidor del tablero y nunca
         se vuelven a mostrar.
       </p>

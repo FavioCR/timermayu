@@ -91,6 +91,17 @@ export const ESQUEMA_REDACCION = {
 // Las observaciones de un pendiente en Hecho: lo que alguien pidió o señaló en el chat después de que se terminó. La IA
 // devuelve el cuadro completo cada vez (las que ya existían también), así puede decir cuáles se resolvieron en el hilo y
 // cuáles repiten una que ya estaba. Mensajes, observaciones y pendientes van con alias cortos (m3, o2, #241).
+// El traspaso: cuando alguien termina una parte de un trabajo y a la siguiente ya le toca, el mensaje que la IA deja en el
+// chat de la siguiente para su responsable.
+export const ESQUEMA_TRASPASO = {
+  type: 'object',
+  properties: {
+    mensaje: { type: 'string', description: 'El mensaje para el chat de la parte que sigue, listo para publicar.' },
+  },
+  required: ['mensaje'],
+  additionalProperties: false,
+};
+
 export const ESTADOS_OBSERVACION_IA = ['abierta', 'resuelta', 'en_pendiente'];
 export const ESQUEMA_OBSERVACIONES = {
   type: 'object',
@@ -300,6 +311,22 @@ export function instruccionesRecomendacion({ personas, proyectos, memoria, extra
     `Hoy es ${hoy}.`,
     `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     `Proyectos: ${proyectos.length ? proyectos.join(', ') : '(ninguno)'}`,
+    ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta):', memoria] : []),
+    ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
+  ].join('\n');
+}
+
+export function instruccionesTraspaso({ personas, memoria, extra, hoy }) {
+  return [
+    'Eres el asistente del tablero de pendientes de un equipo. Un trabajo grande (una funcionalidad) está dividido en partes, cada una con su responsable, y una parte espera a otras. Alguien acaba de terminar una parte y a la siguiente ya le toca. Te pasan el trabajo con todas sus partes, la parte terminada (descripción, casillas y chat) y la que sigue.',
+    'Escribe el mensaje de traspaso que quedará en el chat de la parte que sigue, para que su responsable empiece sin tener que preguntar:',
+    '- Empieza con @ y el nombre exacto de su responsable (de la lista de personas): así le llega el aviso. Si la parte que sigue no tiene responsable, dilo y escribe a @ el responsable del trabajo (o a quien lo creó) para que la asigne.',
+    '- Di quién terminó qué (con el número, #12) y lo que dejó que importa para seguir: decisiones, enlaces, datos, archivos, pendientes o problemas que mencionó. Solo lo que esté en lo que te pasan: no inventes nada.',
+    '- Si queda claro por dónde empezar la parte que sigue, dilo en una línea. Si la parte terminada dejó algo a medias o una duda abierta, avísalo.',
+    '- Breve: de 2 a 5 líneas, en el idioma del trabajo, en tono de compañero y en texto plano sin Markdown (puedes listar con guiones). Sin saludos largos ni despedidas.',
+    '- No nombres con @ a nadie más que al destinatario (una @ manda un aviso).',
+    `Hoy es ${hoy}.`,
+    `Personas: ${personas.length ? personas.join(', ') : '(ninguna)'}`,
     ...(memoria ? ['Memoria del equipo (notas que el equipo escribió para que las tengas en cuenta):', memoria] : []),
     ...(extra ? ['Indicaciones del equipo (síguelas si no contradicen lo anterior):', extra] : []),
   ].join('\n');
@@ -581,6 +608,12 @@ export function leerRecomendacion(texto) {
   return { hace_falta: true, mensaje: mensaje.trim().slice(0, 3000), acciones: lista.slice(0, MAX_ACCIONES_RECOMENDADAS) };
 }
 
+export function leerTraspaso(texto, maximo) {
+  const { mensaje } = leerJson(texto) ?? {};
+  if (typeof mensaje !== 'string' || !mensaje.trim()) throw iaError(502, 'ia_respuesta_invalida');
+  return mensaje.trim().slice(0, maximo);
+}
+
 export function leerRedaccion(texto, maximo) {
   const { texto: redactado } = leerJson(texto) ?? {};
   if (typeof redactado !== 'string' || !redactado.trim()) throw iaError(502, 'ia_respuesta_invalida');
@@ -633,6 +666,11 @@ export async function pedirRecomendacion(opciones) {
     if (error.message !== 'ia_sin_imagenes' || !opciones.imagenes?.length) throw error;
     return leerRecomendacion(await consultar({ ...pedido, imagenes: [] }));
   }
+}
+
+// El mensaje de traspaso a la parte que sigue (ver ESQUEMA_TRASPASO), hasta `maximo` caracteres.
+export async function pedirTraspaso({ maximo, ...opciones }) {
+  return leerTraspaso(await consultar({ ...opciones, esquema: ESQUEMA_TRASPASO, nombre: 'traspaso' }), maximo);
 }
 
 // Los modelos de OpenAI que no aceptan cuánto razonar: se recuerdan para no volver a preguntar.

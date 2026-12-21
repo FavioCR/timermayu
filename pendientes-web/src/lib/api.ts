@@ -143,6 +143,8 @@ export type AjustesIA = {
   // Si la IA avisa a quien debe saber de un mensaje suelto (sin @) en un pendiente en Haciendo.
   avisos_automaticos: boolean
   recomendaciones_automaticas: boolean
+  // Al terminar una parte de un trabajo, la IA le escribe a quien le toca la siguiente con lo que dejó la anterior.
+  traspasos_automaticos: boolean
   // Hay proveedor elegido y tiene clave.
   lista: boolean
   // La IA de "Escribir con IA" (/ia) si es otra que la de arriba; `lista` dice si su proveedor tiene clave.
@@ -165,6 +167,7 @@ export type CambiosIA = {
   observaciones_automaticas?: boolean
   avisos_automaticos?: boolean
   recomendaciones_automaticas?: boolean
+  traspasos_automaticos?: boolean
   redaccion?: { proveedor: ProveedorIA; modelo: string } | null
   modelos?: Partial<Record<ProveedorIA, string | null>>
   claves?: Partial<Record<ProveedorIA, string | null>>
@@ -448,6 +451,8 @@ export type DatosActividad = {
   titulo?: string
   numero?: number
   derivado_id?: string
+  // «Ya te toca» de una parte sin responsable: le llega a quien lleva el trabajo.
+  sin_responsable?: boolean
 }
 
 // Una entrada del historial. Guarda nombres (no solo ids) para leerse aunque el perfil o el proyecto ya no existan.

@@ -63,8 +63,10 @@ export function describir(actividad: Actividad, { conTitulo = true, yo = null }:
     }
     case "ya_te_toca": {
       const listo = datos.numero ? `terminó #${datos.numero}, lo último que esperaba` : "ya no espera a nadie"
-      if (!datos.numero) return conTitulo ? `${titulo} ${listo}: ya se puede empezar` : `${listo}: ya se puede empezar`
-      return conTitulo ? `${listo} ${titulo}: ya se puede empezar` : `${listo}: ya se puede empezar`
+      // Si no tiene responsable, el aviso le llega a quien lleva el trabajo, para que lo asigne.
+      const empezar = datos.sin_responsable ? "ya se puede empezar y no tiene responsable" : "ya se puede empezar"
+      if (!datos.numero) return conTitulo ? `${titulo} ${listo}: ${empezar}` : `${listo}: ${empezar}`
+      return conTitulo ? `${listo} ${titulo}: ${empezar}` : `${listo}: ${empezar}`
     }
     case "espera": {
       const numeros = (lista: (string | number)[] = []) => unirNombres(lista.map((numero) => `#${numero}`)) || "otro pendiente"
