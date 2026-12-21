@@ -71,6 +71,7 @@ import { ActividadSheet } from "@/components/actividad-sheet"
 import { AparienciaDialog } from "@/components/apariencia-dialog"
 import { Aprobacion } from "@/components/aprobacion"
 import { ARCHIVADOS_POR_VEZ, ArchivadosAlPie, SeparadorDeArchivados } from "@/components/archivados-al-pie"
+import { BuscadorPendientes } from "@/components/buscador-pendientes"
 import { ChatPendiente } from "@/components/chat-pendiente"
 import { Reproductor } from "@/components/reproductor"
 import { Cursores } from "@/components/cursores"
@@ -347,6 +348,7 @@ type Ventana =
   | "anuncios"
   | "checklists"
   | "buzon"
+  | "buscar"
 
 // Tocar un botón dentro de la tarjeta no debe empezar a arrastrarla.
 const detener = (event: SyntheticEvent) => event.stopPropagation()
@@ -1238,6 +1240,21 @@ export function Tablero({
     return () => window.removeEventListener("keydown", tecla)
   }, [puedeCrearConTecla])
 
+  // ⌘K (o Ctrl+K) abre el buscador de pendientes; otra vez, lo cierra. No encima de otra ventana, ni en el editor de una
+  // descripción, donde ⌘K pone un enlace.
+  useEffect(() => {
+    if (cargando) return
+    const tecla = (event: globalThis.KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.repeat) return
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest("[contenteditable]:not([contenteditable=false])"))) return
+      if (ventana !== null && ventana !== "buscar") return
+      event.preventDefault()
+      setVentana(ventana === "buscar" ? null : "buscar")
+    }
+    window.addEventListener("keydown", tecla)
+    return () => window.removeEventListener("keydown", tecla)
+  }, [cargando, ventana])
+
   // Pone lo nuevo arriba del tablero (como el servidor) y lo resalta. Llama a `alVerse` con si quedó a la vista.
   function ponerNuevos(nuevos: (Pendiente & { eligiendoTipo?: boolean })[], alVerse: (aLaVista: boolean) => void = () => {}) {
     const ids = new Set(nuevos.map((nuevo) => nuevo.id))
@@ -2044,6 +2061,15 @@ export function Tablero({
                 onAbrir={abrirPendiente}
               />
             )}
+            <Button
+              variant="ghost"
+              className="px-2.5"
+              onClick={() => setVentana("buscar")}
+              aria-label="Buscar pendientes"
+              title="Buscar pendientes (⌘K)"
+            >
+              <Search /> <span className="hidden 2xl:inline">Buscar</span>
+            </Button>
             <Button
               variant="ghost"
               className="relative px-2.5"
@@ -3043,6 +3069,17 @@ export function Tablero({
           />
         </Suspense>
       )}
+      <BuscadorPendientes
+        abierto={ventana === "buscar"}
+        onAbiertoChange={(siguiente) => setVentana(siguiente ? "buscar" : null)}
+        credenciales={credenciales}
+        organizacionInicial={organizacionFiltrada}
+        organizaciones={catalogo.organizaciones}
+        hayProyectosSueltos={catalogo.proyectos.some((proyecto) => !proyecto.organizacion_id)}
+        proyectosPorId={proyectosPorId}
+        perfilesPorId={perfilesPorId}
+        onAbrir={abrirPendiente}
+      />
       <HechosAnteriores
         abierto={hechosAbiertos}
         onAbiertoChange={setHechosAbiertos}

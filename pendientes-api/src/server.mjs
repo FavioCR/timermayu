@@ -267,6 +267,9 @@ const MCP_PATH = '/api/pendientes/mcp';
 const NOTAS_PATH = '/api/pendientes/notas';
 const TODOS_LOS_ARCHIVOS_PATH = '/api/pendientes/archivos';
 const NOTAS_BUSCAR_PATH = '/api/pendientes/notas/buscar';
+// El buscador: todos los pendientes que uno ve (de una organización, si se elige), por su título, número, descripción
+// y chat.
+const BUSCAR_PATH = '/api/pendientes/buscar';
 const CURSOS_PATH = '/api/pendientes/notas/cursos';
 const ITEM_PATH = new RegExp(`^/api/pendientes/${UUID}$`);
 const PERFIL_PATH = new RegExp(`^/api/pendientes/perfiles/${UUID}$`);
@@ -355,7 +358,7 @@ export const PERMITIDO_AL_DELEGADO = [
 // Lo que se guarda el resultado de un trabajo de la IA que nadie vino a buscar.
 const VIDA_TRABAJO_IA_MS = 10 * 60_000;
 const RUTAS_FIJAS = [API_PATH, ORDER_PATH, YO_PATH, APARIENCIA_PATH, AVISOS_POR_CORREO_PATH, PRESENCIA_PATH, SEGUIMIENTO_PATH, EQUIPO_PATH, PERFILES_PATH, DELEGACIONES_PATH, ORGANIZACIONES_PATH, PROYECTOS_PATH, ACTIVIDAD_PATH, NOTIFICACIONES_PATH, LEIDAS_PATH,
-  IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
+  IA_PATH, IA_MODELOS_PATH, IA_SUGERIR_PATH, IA_REDACTAR_PATH, ETIQUETAS_PATH, EVENTOS_PATH, NOTAS_PATH, NOTAS_BUSCAR_PATH, BUSCAR_PATH, CURSOS_PATH, TODOS_LOS_ARCHIVOS_PATH,
   TRAER_IMAGEN_PATH, TODAS_LAS_OBSERVACIONES_PATH, MEMORIA_PATH, MEMORIA_IA_PATH, AREAS_PATH, ANUNCIOS_PATH, ANUNCIOS_LEIDOS_PATH, CHECKLISTS_PATH, BUZON_PATH];
 const RUTAS_CON_ID = [ITEM_PATH, PERFIL_PATH, CONTRASENA_PATH, DELEGACION_PATH, ORGANIZACION_PATH, PROYECTO_PATH, SUBIR_IMAGEN_PATH, IMAGEN_PATH,
   ACTIVIDAD_ITEM_PATH, COMENTARIOS_PATH, COMENTARIO_PATH, AVISOS_IA_PATH, RECOMENDACION_PATH, ACCION_RECOMENDADA_PATH, ARCHIVOS_PATH, ARCHIVO_PATH, TRASPASO_PATH, EVIDENCIA_PATH, APROBACION_PATH, REBOTE_PATH, REVISION_PATH, REVISADO_PATH, EN_ORDEN_PATH, ETIQUETA_PATH,
@@ -2175,6 +2178,9 @@ export function parseNota(input, { partial = false } = {}) {
 
 // Sin tildes ni mayúsculas, para buscar en las notas.
 const normalizar = (texto) => texto.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+// Los resultados que devuelve el buscador de pendientes (los mejores primero).
+const MAX_RESULTADOS_BUSCADOR = 50;
 
 // Un pedazo del texto alrededor de donde aparece lo buscado.
 export function extractoDe(texto, palabra, largo = 160) {
@@ -5849,6 +5855,58 @@ function createRepo(db, dataDir, graciaImagenesMs) {
       return true;
     },
 
+    // El buscador de pendientes: los que uno ve, de una organización (`organizacionId`: su id, 'sin' para los que no
+    // tienen o null para todas). Cada palabra tiene que estar en el pendiente (título, número, descripción o chat), sin
+    // importar mayúsculas ni tildes; #12 es el número 12 entero. Van primero los que lo tienen en el título y, entre
+    // iguales, los abiertos y los que se movieron hace menos. Cada uno dice dónde se encontró, con un pedazo del texto.
+    buscarPendientes(yo, consulta, organizacionId = null) {
+      const palabras = normalizar(consulta).split(/\s+/).filter(Boolean);
+      if (palabras.length === 0) return { resultados: [], total: 0 };
+      if (organizacionId && organizacionId !== 'sin' && !organizacion(yo, organizacionId)) throw httpError(422, 'organizacion_invalida');
+      const deLaOrganizacion = organizacionId === 'sin'
+        ? 'AND (p.proyecto_id IS NULL OR p.proyecto_id IN (SELECT id FROM proyectos WHERE organizacion_id IS NULL))'
+        : organizacionId ? 'AND p.proyecto_id IN (SELECT id FROM proyectos WHERE organizacion_id = ?)' : '';
+      const parametros = organizacionId && organizacionId !== 'sin' ? [yo, organizacionId] : [yo];
+      const filas = db.prepare(`SELECT p.id, p.numero, p.texto, p.descripcion, p.estado, p.proyecto_id, p.perfil_id, p.padre_id,
+          p.actualizado_en, p.hecho_en FROM pendientes p WHERE p.id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE}) ${deLaOrganizacion}`)
+        .all(...parametros);
+      if (filas.length === 0) return { resultados: [], total: 0 };
+      const chats = new Map();
+      for (const mensaje of db.prepare(`SELECT c.pendiente_id, c.autor, c.texto FROM comentarios c JOIN pendientes p ON p.id = c.pendiente_id
+          WHERE p.id IN (SELECT id FROM pendientes WHERE ${PENDIENTE_VISIBLE}) ${deLaOrganizacion} ORDER BY c.creado_en DESC, c.rowid DESC`).all(...parametros)) {
+        if (!chats.has(mensaje.pendiente_id)) chats.set(mensaje.pendiente_id, []);
+        chats.get(mensaje.pendiente_id).push(mensaje);
+      }
+      const esNumero = (palabra) => /^#\d+$/.test(palabra);
+      const tiene = (texto, palabra) => (esNumero(palabra) ? false : normalizar(texto ?? '').includes(palabra));
+      const resultados = [];
+      for (const fila of filas) {
+        const descripcion = descripcionATexto(fila.descripcion);
+        const mensajes = chats.get(fila.id) ?? [];
+        const campos = [fila.texto, descripcion, ...mensajes.map((m) => m.texto)];
+        const esta = (palabra) => (esNumero(palabra) ? Number(palabra.slice(1)) === fila.numero : campos.some((campo) => tiene(campo, palabra)));
+        if (!palabras.every(esta)) continue;
+        const buscadas = palabras.filter((palabra) => !esNumero(palabra));
+        const enTitulo = buscadas.filter((palabra) => tiene(fila.texto, palabra)).length;
+        // Dónde se encontró: el primer lugar (después del título) que tiene una palabra que el título no tiene.
+        const faltan = buscadas.filter((palabra) => !tiene(fila.texto, palabra));
+        let donde = 'titulo';
+        let extracto = null;
+        if (faltan.length) {
+          const palabra = faltan[0];
+          if (tiene(descripcion, palabra)) [donde, extracto] = ['descripcion', extractoDe(descripcion.replace(/\s+/g, ' '), palabra)];
+          else {
+            const mensaje = mensajes.find((m) => tiene(m.texto, palabra));
+            [donde, extracto] = ['chat', `${mensaje.autor}: ${extractoDe(mensaje.texto.replace(/\s+/g, ' '), palabra)}`];
+          }
+        }
+        const { descripcion: _, ...datos } = fila;
+        resultados.push({ ...datos, donde, extracto, puntos: buscadas.length ? enTitulo / buscadas.length : 1 });
+      }
+      resultados.sort((a, b) => b.puntos - a.puntos || (a.estado === 'hecho') - (b.estado === 'hecho') || b.actualizado_en.localeCompare(a.actualizado_en));
+      return { resultados: resultados.slice(0, MAX_RESULTADOS_BUSCADOR).map(({ puntos, ...resultado }) => resultado), total: resultados.length };
+    },
+
     // Busca todas las palabras (sin tildes) en el título y el texto de las notas, y en el nombre de los recursos.
     buscarEnNotas(yo, consulta) {
       const palabras = normalizar(consulta).split(/\s+/).filter(Boolean);
@@ -7243,6 +7301,11 @@ export function createApp(options = {}) {
         return json(res, 200, { memoria: repo.agregarAMemoria(usuario, parseAgregadoAMemoria(await readJson(req))) });
       }
 
+      if (url.pathname === BUSCAR_PATH && req.method === 'GET') {
+        const organizacion = url.searchParams.get('organizacion') || null;
+        if (organizacion && organizacion !== 'sin' && !/^[0-9a-f-]{36}$/i.test(organizacion)) throw httpError(422, 'organizacion_invalida');
+        return json(res, 200, repo.buscarPendientes(yo, (url.searchParams.get('q') ?? '').slice(0, 200), organizacion));
+      }
       if (url.pathname === ACTIVIDAD_PATH && req.method === 'GET') {
         const antes = url.searchParams.get('antes');
         if (antes !== null && !/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(antes)) throw httpError(422, 'antes_invalido');

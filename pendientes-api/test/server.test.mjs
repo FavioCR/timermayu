@@ -559,6 +559,64 @@ test('una organización de solo involucrados la ven sus involucrados y su dueño
   assert.equal((await favio.call('DELETE', `/perfiles/${favio.perfil.id}`)).status, 200);
 });
 
+test('buscador: todos los pendientes que uno ve, de una organización, por título, número, descripción y chat', async (t) => {
+  const { call, data, entrarComo } = await startServer(t);
+  const diego = await entrarComo('Diego');
+  const favio = await entrarComo('Favio');
+  const buscar = async (quien, q, organizacion) => quien.data('GET',
+    `/buscar?q=${encodeURIComponent(q)}${organizacion ? `&organizacion=${organizacion}` : ''}`);
+  const titulos = async (...args) => (await buscar(...args)).resultados.map((r) => r.texto);
+
+  const { organizacion: mayugo } = await data('POST', '/organizaciones', { nombre: 'Mayugo' });
+  const { organizacion: otra } = await data('POST', '/organizaciones', { nombre: 'Otra' });
+  const { proyecto: vendeizi } = await data('POST', '/proyectos', { nombre: 'Vendeizi', organizacion_id: mayugo.id });
+  const { proyecto: lejos } = await data('POST', '/proyectos', { nombre: 'Lejos', organizacion_id: otra.id });
+  const { pendiente: pagos } = await data('POST', '', { texto: 'Arreglar los pagos', proyecto_id: vendeizi.id });
+  const { pendiente: login } = await data('POST', '', { texto: 'Pantalla de login', proyecto_id: vendeizi.id });
+  await data('PATCH', `/${login.id}`, {
+    descripcion: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: 'Falla la conexión con el banco al pagar' }], children: [] }]),
+  });
+  const { pendiente: correo } = await data('POST', '', { texto: 'Correo de bienvenida', proyecto_id: vendeizi.id });
+  await diego.data('POST', `/${correo.id}/comentarios`, { texto: 'Ojo: el botón de PAGOS no se ve en el celular' });
+  await data('PATCH', `/${correo.id}`, { estado: 'hecho' });
+  await data('POST', '', { texto: 'Pagos de la otra empresa', proyecto_id: lejos.id });
+  await data('POST', '', { texto: 'Pagos sueltos', proyecto_id: null });
+
+  // Sin tildes ni mayúsculas, en todo el pendiente; primero lo que lo dice en el título, y lo hecho también aparece.
+  const todos = await buscar(diego, 'pagos');
+  assert.equal(todos.total, 4);
+  assert.deepEqual(todos.resultados.map((r) => r.texto).slice(-1), ['Correo de bienvenida']);
+  const enChat = todos.resultados.find((r) => r.id === correo.id);
+  assert.deepEqual([enChat.donde, enChat.estado], ['chat', 'hecho']);
+  assert.match(enChat.extracto, /^Diego: .*PAGOS/);
+  const enDescripcion = (await buscar(diego, 'conexion banco')).resultados;
+  assert.deepEqual(enDescripcion.map((r) => [r.texto, r.donde]), [['Pantalla de login', 'descripcion']]);
+  assert.match(enDescripcion[0].extracto, /conexión con el banco/);
+  assert.equal((await buscar(diego, 'arreglar pagos')).resultados[0].donde, 'titulo');
+  // Todas las palabras: «pagos celular» solo está en el chat del correo.
+  assert.deepEqual(await titulos(diego, 'pagos celular'), ['Correo de bienvenida']);
+  // Un número se busca entero.
+  assert.deepEqual(await titulos(diego, `#${pagos.numero}`), ['Arreglar los pagos']);
+
+  // Solo los de la organización elegida, o los que no tienen ninguna.
+  assert.deepEqual((await titulos(diego, 'pagos', mayugo.id)).sort(), ['Arreglar los pagos', 'Correo de bienvenida']);
+  assert.deepEqual(await titulos(diego, 'pagos', otra.id), ['Pagos de la otra empresa']);
+  assert.deepEqual(await titulos(diego, 'pagos', 'sin'), ['Pagos sueltos']);
+  assert.equal((await diego.call('GET', `/buscar?q=pagos&organizacion=${crypto.randomUUID()}`)).status, 422);
+  assert.equal((await diego.call('GET', '/buscar?q=pagos&organizacion=cualquiera')).status, 422);
+  assert.deepEqual(await buscar(diego, '   '), { resultados: [], total: 0 });
+
+  // Lo de una organización que uno no ve no aparece, ni buscándola por su id.
+  const { organizacion: secreta } = await diego.data('POST', '/organizaciones', { nombre: 'Secreta', solo_involucrados: true });
+  const { proyecto: oculto } = await diego.data('POST', '/proyectos', { nombre: 'Oculto', organizacion_id: secreta.id });
+  await diego.data('POST', '', { texto: 'Pagos secretos', proyecto_id: oculto.id });
+  assert.equal((await buscar(diego, 'secretos')).total, 1);
+  assert.equal((await buscar(favio, 'secretos')).total, 0);
+  assert.equal((await buscar({ data }, 'secretos')).total, 0);
+  assert.equal((await favio.call('GET', `/buscar?q=pagos&organizacion=${secreta.id}`)).status, 422);
+  assert.equal((await call('GET', '/buscar?q=pagos')).status, 200);
+});
+
 test('las altas simultáneas no se pierden y lo nuevo queda arriba', async (t) => {
   const { data } = await startServer(t);
   await Promise.all(Array.from({ length: 20 }, (_, i) => data('POST', '', { texto: `Pendiente ${i}` })));

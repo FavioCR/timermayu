@@ -330,6 +330,12 @@ export type NotaDeIA = { id: string; conversacion_id: string; texto: string; cre
 
 export type MemoriaDeIA = { privada: NotaDeIA[]; general: NotaDeIA[] }
 
+// Un pendiente que encontró el buscador: dónde se encontró (si no fue en el título, con un pedazo de ese texto).
+export type ResultadoDeBusqueda = Pick<Pendiente, "id" | "numero" | "texto" | "estado" | "proyecto_id" | "perfil_id" | "padre_id" | "actualizado_en" | "hecho_en"> & {
+  donde: "titulo" | "descripcion" | "chat"
+  extracto: string | null
+}
+
 export type Proyecto = {
   id: string
   nombre: string
@@ -1083,6 +1089,13 @@ export const api = {
     pedir<{ evidencia: Evidencia }>(credenciales, "GET", `/${id}/evidencia`).then((data) => data.evidencia),
   listar: (credenciales: string) =>
     pedir<{ pendientes: Pendiente[] }>(credenciales, "GET").then((data) => data.pendientes),
+  // `organizacion`: su id, "sin" (lo que no tiene organización) o null (todas).
+  buscar: (credenciales: string, texto: string, organizacion: string | null) =>
+    pedir<{ resultados: ResultadoDeBusqueda[]; total: number }>(
+      credenciales,
+      "GET",
+      `/buscar?q=${encodeURIComponent(texto)}${organizacion ? `&organizacion=${encodeURIComponent(organizacion)}` : ""}`
+    ),
   crear: (
     credenciales: string,
     datos: {
