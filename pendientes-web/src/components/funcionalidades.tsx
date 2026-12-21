@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors } from "@dnd-kit/core"
-import { ArrowLeft, CalendarClock, ChevronRight, ExternalLink, EyeOff, GripVertical, Hourglass, ListTree, MessageSquare, Sparkles } from "lucide-react"
+import { ArrowLeft, CalendarClock, ChevronRight, ExternalLink, GripVertical, Hourglass, ListTree, MessageSquare, Sparkles } from "lucide-react"
 
 import { AsistentePartes } from "@/components/asistente-partes"
 import { ZonaHacerParte } from "@/components/hacer-parte"
@@ -9,6 +9,7 @@ import { PasoAPaso } from "@/components/paso-a-paso"
 import { PerfilAvatar } from "@/components/perfil-avatar"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { diaConAno, diaCorto } from "@/lib/actividad"
 import type { Pendiente, Perfil } from "@/lib/api"
 import { organizacionDe, type Catalogo } from "@/lib/catalogo"
@@ -17,8 +18,9 @@ import { padreDeZona, puedeSerParte, soloZonas } from "@/lib/hacer-parte"
 import { avanceDe, estaVencido, hoyEnElEquipo, loQueEspera, nombrarEsperas, ordenarPartes, vanPasoAPaso, type Avance } from "@/lib/partes"
 import { cn } from "@/lib/utils"
 
-// Se recuerda en este navegador si se ocultó el asistente.
-const CLAVE_ASISTENTE = "pendientes:funcionalidades-sin-asistente"
+// Se recuerda en este navegador qué pestaña se dejó abierta: el asistente o la discusión.
+const CLAVE_PESTANA = "pendientes:funcionalidades-pestana"
+type Pestana = "asistente" | "discusion"
 
 // Cuántos sueltos de cada proyecto se ven sin desplegar.
 const SUELTOS_A_LA_VISTA = 5
@@ -373,7 +375,7 @@ function Funcionalidad({
   discusion: ReactNode
 }) {
   const [filtro, setFiltro] = useState<Filtro>("todos")
-  const [sinAsistente, setSinAsistente] = useState(() => localStorage.getItem(CLAVE_ASISTENTE) === "1")
+  const [pestana, setPestana] = useState<Pestana>(() => (localStorage.getItem(CLAVE_PESTANA) === "discusion" ? "discusion" : "asistente"))
   const avance = avanceDe(padre, partes)
   const hoy = hoyEnElEquipo(ahora)
   const nombre = nombresDe(catalogo, padre.proyecto_id)
@@ -382,9 +384,10 @@ function Funcionalidad({
   // Con un filtro no se ven todas: no se sabría dónde van las demás.
   const acomodable = filtro === "todos" && partes.length > 1
 
-  function alternarAsistente() {
-    setSinAsistente(!sinAsistente)
-    localStorage.setItem(CLAVE_ASISTENTE, sinAsistente ? "0" : "1")
+  function elegirPestana(valor: string) {
+    const elegida: Pestana = valor === "discusion" ? "discusion" : "asistente"
+    setPestana(elegida)
+    localStorage.setItem(CLAVE_PESTANA, elegida)
   }
 
   return (
@@ -411,9 +414,6 @@ function Funcionalidad({
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={() => onAbrir(padre.id)} title="Su detalle: agregar partes, ponerlas en orden, chat y archivos">
               <ExternalLink /> Abrir #{padre.numero}
-            </Button>
-            <Button variant="outline" size="sm" onClick={alternarAsistente} aria-expanded={!sinAsistente}>
-              {sinAsistente ? <Sparkles /> : <EyeOff />} {sinAsistente ? "Mostrar asistente" : "Ocultar asistente"}
             </Button>
           </div>
         </div>
@@ -456,14 +456,27 @@ function Funcionalidad({
           )}
         </section>
 
-        {/* En el celular el asistente va antes del avance y la discusión después; en pantalla grande, los dos a la derecha. */}
-        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-5">
-          {!sinAsistente && (
-            // En el celular va primero: es el resumen de lo que sigue.
-            <aside aria-label="Asistente" className="order-first flex min-w-0 flex-col gap-2 lg:order-none">
+        {/* En el celular va primero: el asistente es el resumen de lo que sigue. */}
+        <section
+          aria-label="Asistente y discusión"
+          className="order-first flex min-w-0 flex-col overflow-hidden rounded-xl border border-t-2 border-t-primary bg-card lg:order-none"
+        >
+          <Tabs value={pestana} onValueChange={elegirPestana} className="flex min-h-0 flex-col gap-0">
+            <div className="flex items-center border-b px-4 py-2.5">
+              <TabsList>
+                <TabsTrigger value="asistente" className="px-3">
+                  <Sparkles /> Asistente
+                </TabsTrigger>
+                <TabsTrigger value="discusion" className="px-3">
+                  <MessageSquare /> Discusión
+                  {padre.num_comentarios > 0 && <span className="text-xs text-muted-foreground tabular-nums">{padre.num_comentarios}</span>}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            <TabsContent value="asistente" className="flex flex-col gap-3 p-4">
               <AsistentePartes
-                nombre="Asistente"
-                className="rounded-xl border border-t-2 border-t-primary bg-card p-4"
+                sinEncabezado
+                className="rounded-none border-t-0 bg-transparent p-0"
                 padre={padre}
                 partes={partes}
                 perfilesPorId={perfilesPorId}
@@ -471,22 +484,17 @@ function Funcionalidad({
                 onAbrir={onAbrir}
                 onCerrarPadre={onCerrarPadre}
               />
-              <p className="m-0 px-1 text-xs text-muted-foreground">Sale de los datos del tablero en este momento; no usa IA ni cambia nada.</p>
-            </aside>
-          )}
-          <section aria-label="Discusión" className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card lg:h-[36rem]">
-            <div className="flex flex-col gap-0.5 border-b px-4 py-3">
-              <h3 className="m-0 flex items-center gap-2 text-base font-semibold">
-                <MessageSquare className="size-4 text-primary" /> Discusión
-                {padre.num_comentarios > 0 && <span className="text-sm font-normal text-muted-foreground tabular-nums">{padre.num_comentarios}</span>}
-              </h3>
-              <p className="m-0 text-xs text-muted-foreground">
+              <p className="m-0 text-xs text-muted-foreground">Sale de los datos del tablero en este momento; no usa IA ni cambia nada.</p>
+            </TabsContent>
+            {/* Queda montada aunque no se vea: no pierde lo que se estaba escribiendo ni hasta dónde se leyó. */}
+            <TabsContent value="discusion" forceMount className="flex min-h-0 flex-col data-[state=inactive]:hidden lg:h-[34rem]">
+              <p className="m-0 border-b px-4 py-2 text-xs text-muted-foreground">
                 El chat de #{padre.numero}, para lo que toca a toda la funcionalidad. Cada parte sigue con el suyo.
               </p>
-            </div>
-            {discusion}
-          </section>
-        </div>
+              {discusion}
+            </TabsContent>
+          </Tabs>
+        </section>
       </div>
     </div>
   )

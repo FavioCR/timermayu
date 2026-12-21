@@ -56,6 +56,7 @@ export function AsistentePartes({
   onAbrir,
   onCerrarPadre,
   onOcultar,
+  sinEncabezado = false,
   className,
 }: {
   nombre?: string
@@ -66,6 +67,8 @@ export function AsistentePartes({
   onAbrir: (id: string) => void
   onCerrarPadre: () => void
   onOcultar?: () => void
+  // Cuando ya lo nombra otra cosa (la pestaña en Funcionalidades).
+  sinEncabezado?: boolean
   className?: string
 }) {
   const [pregunta, setPregunta] = useState<Pregunta>("traba")
@@ -195,7 +198,7 @@ export function AsistentePartes({
 
   return (
     <div className={cn("flex flex-col gap-3 rounded-lg border-t-2 border-t-primary bg-muted/40 p-3", className)}>
-      <div className="flex items-center gap-2">
+      <div className={cn("flex items-center gap-2", sinEncabezado && "hidden")}>
         <Sparkles className="size-4 text-primary" />
         <span className="text-sm font-semibold">{nombre}</span>
         {onOcultar && (
