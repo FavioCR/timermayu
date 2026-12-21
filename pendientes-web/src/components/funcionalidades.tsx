@@ -1,6 +1,6 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors } from "@dnd-kit/core"
-import { ArrowLeft, CalendarClock, ChevronRight, ExternalLink, EyeOff, GripVertical, Hourglass, ListTree, Sparkles } from "lucide-react"
+import { ArrowLeft, CalendarClock, ChevronRight, ExternalLink, EyeOff, GripVertical, Hourglass, ListTree, MessageSquare, Sparkles } from "lucide-react"
 
 import { AsistentePartes } from "@/components/asistente-partes"
 import { ZonaHacerParte } from "@/components/hacer-parte"
@@ -96,6 +96,14 @@ function BotonDeFila({ pendiente, perfilesPorId, hoy, onAbrir }: DatosDeFila) {
           {esperas.length > 0 && ` · espera a ${nombrarEsperas(esperas)}`}
         </span>
       </span>
+      {pendiente.num_comentarios > 0 && (
+        <span
+          className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums"
+          title={pendiente.num_comentarios === 1 ? "1 mensaje en su chat" : `${pendiente.num_comentarios} mensajes en su chat`}
+        >
+          <MessageSquare className="size-3.5" /> {pendiente.num_comentarios}
+        </span>
+      )}
       <Pildora parte={pendiente} />
     </button>
   )
@@ -173,6 +181,7 @@ export function Funcionalidades({
   onCerrarPadre,
   onHacerParte,
   onOrdenar,
+  discusion,
   ...datos
 }: Datos & {
   // Las que pasan los filtros del tablero.
@@ -189,6 +198,8 @@ export function Funcionalidades({
   onHacerParte: (id: string, padreId: string) => void
   // Acomodar sus partes; con esperas, cada una espera a la anterior.
   onOrdenar: (padreId: string, ids: string[], esperas: boolean) => void
+  // El chat de la funcionalidad, para hablar de lo que toca a todas sus partes.
+  discusion: (padre: Pendiente) => ReactNode
 }) {
   const [arrastrado, setArrastrado] = useState<Pendiente | null>(null)
   const sensores = useSensors(
@@ -205,6 +216,7 @@ export function Funcionalidades({
         onAbrir={onAbrir}
         onCerrarPadre={() => onCerrarPadre(abierta.id)}
         onOrdenar={(ids, esperas) => onOrdenar(abierta.id, ids, esperas)}
+        discusion={discusion(abierta)}
         {...datos}
       />
     )
@@ -350,6 +362,7 @@ function Funcionalidad({
   onAbrir,
   onCerrarPadre,
   onOrdenar,
+  discusion,
 }: Datos & {
   padre: Pendiente
   partes: Pendiente[]
@@ -357,6 +370,7 @@ function Funcionalidad({
   onAbrir: (id: string) => void
   onCerrarPadre: () => void
   onOrdenar: (ids: string[], esperas: boolean) => void
+  discusion: ReactNode
 }) {
   const [filtro, setFiltro] = useState<Filtro>("todos")
   const [sinAsistente, setSinAsistente] = useState(() => localStorage.getItem(CLAVE_ASISTENTE) === "1")
@@ -405,7 +419,7 @@ function Funcionalidad({
         </div>
       </div>
 
-      <div className={cn("grid items-start gap-5", !sinAsistente && "lg:grid-cols-[1.35fr_1fr]")}>
+      <div className="grid items-start gap-5 lg:grid-cols-[1.35fr_1fr]">
         <section aria-label="Avance del equipo" className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5">
           <div className="flex items-baseline justify-between gap-3">
             <h3 className="m-0 text-base font-semibold">Avance del equipo</h3>
@@ -442,22 +456,37 @@ function Funcionalidad({
           )}
         </section>
 
-        {!sinAsistente && (
-          // En el celular va primero: es el resumen de lo que sigue.
-          <aside aria-label="Asistente" className="order-first flex min-w-0 flex-col gap-2 lg:order-none">
-            <AsistentePartes
-              nombre="Asistente"
-              className="rounded-xl border border-t-2 border-t-primary bg-card p-4"
-              padre={padre}
-              partes={partes}
-              perfilesPorId={perfilesPorId}
-              ahora={ahora}
-              onAbrir={onAbrir}
-              onCerrarPadre={onCerrarPadre}
-            />
-            <p className="m-0 px-1 text-xs text-muted-foreground">Sale de los datos del tablero en este momento; no usa IA ni cambia nada.</p>
-          </aside>
-        )}
+        {/* En el celular el asistente va antes del avance y la discusión después; en pantalla grande, los dos a la derecha. */}
+        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-5">
+          {!sinAsistente && (
+            // En el celular va primero: es el resumen de lo que sigue.
+            <aside aria-label="Asistente" className="order-first flex min-w-0 flex-col gap-2 lg:order-none">
+              <AsistentePartes
+                nombre="Asistente"
+                className="rounded-xl border border-t-2 border-t-primary bg-card p-4"
+                padre={padre}
+                partes={partes}
+                perfilesPorId={perfilesPorId}
+                ahora={ahora}
+                onAbrir={onAbrir}
+                onCerrarPadre={onCerrarPadre}
+              />
+              <p className="m-0 px-1 text-xs text-muted-foreground">Sale de los datos del tablero en este momento; no usa IA ni cambia nada.</p>
+            </aside>
+          )}
+          <section aria-label="Discusión" className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card lg:h-[36rem]">
+            <div className="flex flex-col gap-0.5 border-b px-4 py-3">
+              <h3 className="m-0 flex items-center gap-2 text-base font-semibold">
+                <MessageSquare className="size-4 text-primary" /> Discusión
+                {padre.num_comentarios > 0 && <span className="text-sm font-normal text-muted-foreground tabular-nums">{padre.num_comentarios}</span>}
+              </h3>
+              <p className="m-0 text-xs text-muted-foreground">
+                El chat de #{padre.numero}, para lo que toca a toda la funcionalidad. Cada parte sigue con el suyo.
+              </p>
+            </div>
+            {discusion}
+          </section>
+        </div>
       </div>
     </div>
   )

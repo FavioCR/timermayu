@@ -71,6 +71,7 @@ import { ActividadSheet } from "@/components/actividad-sheet"
 import { AparienciaDialog } from "@/components/apariencia-dialog"
 import { Aprobacion } from "@/components/aprobacion"
 import { ARCHIVADOS_POR_VEZ, ArchivadosAlPie, SeparadorDeArchivados } from "@/components/archivados-al-pie"
+import { ChatPendiente } from "@/components/chat-pendiente"
 import { Reproductor } from "@/components/reproductor"
 import { Cursores } from "@/components/cursores"
 import { DetallePendiente } from "@/components/detalle-pendiente"
@@ -2384,6 +2385,21 @@ export function Tablero({
             onCerrarPadre={(id) => cambiarPendiente(id, { estado: "hecho" })}
             onHacerParte={hacerParte}
             onOrdenar={ordenarPartesDe}
+            discusion={(padre) => (
+              <ChatPendiente
+                credenciales={credenciales}
+                pendienteId={padre.id}
+                usuario={usuario}
+                perfilesPorId={perfilesPorId}
+                onCantidad={(cantidad) => cambiarCantidadComentarios(padre.id, cantidad)}
+                onSalir={onSalir}
+                numComentarios={padre.num_comentarios}
+                referencias={{ porNumero: pendientesPorNumero, perfilesPorId, catalogo, onAbrir: abrirReferencia }}
+                onDerivar={usuario?.perfil_id ? () => setDerivando(padre) : undefined}
+                onCreado={(nuevo) => alCrearDesdeObservacion(nuevo, padre, "recomendacion")}
+                onActualizado={(actualizado) => setTarjetas((actuales) => actuales.map((t) => (t.id === actualizado.id ? aTarjeta(actualizado) : t)))}
+              />
+            )}
           />
         ) : (
           // Cada columna mide al menos 20rem: si no caben las tres, el tablero se desliza de lado. En el celular, una
