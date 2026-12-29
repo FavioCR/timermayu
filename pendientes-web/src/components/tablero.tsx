@@ -971,11 +971,6 @@ export function Tablero({
   )
 
   const miPerfil = usuario?.perfil_id ? perfilesPorId.get(usuario.perfil_id) : null
-  // Lo que quien entró tiene en Por hacer, en todo el tablero: sin filtros, en el orden de la columna.
-  const misPorHacer = useMemo(
-    () => (usuario?.perfil_id ? tarjetas.filter((tarjeta) => tarjeta.column === "pendiente" && tarjeta.perfil_id === usuario.perfil_id) : []),
-    [tarjetas, usuario?.perfil_id]
-  )
   usePresencia(credenciales, Boolean(usuario?.perfil_id))
 
   // Anuncios: los que son para uno y no leyó, y arriba del tablero los fijados para todos, para sus áreas o para la que ve.
@@ -2035,7 +2030,8 @@ export function Tablero({
               <MisPendientes
                 abierto={ventana === "mis-pendientes"}
                 onAbiertoChange={(siguiente) => setVentana(siguiente ? "mis-pendientes" : null)}
-                pendientes={misPorHacer}
+                tarjetas={tarjetas}
+                yo={usuario.perfil_id}
                 proyectosPorId={proyectosPorId}
                 organizacionesPorId={organizacionesPorId}
                 onAbrir={abrirPendiente}
