@@ -3,7 +3,7 @@ import { BadgeCheck, CopyPlus, Forward, Lightbulb, Paperclip, Reply, ScanEye, Se
 import { toast } from "sonner"
 import { cn } from "cn"
 
-import { ChipArchivo, esImagenVisible, MiniaturaArchivo } from "@/components/archivos"
+import { ChipArchivo, esImagenVisible, MiniaturaArchivo, TarjetaArchivo } from "@/components/archivos"
 import { VisorImagenes } from "@/components/visor-imagenes"
 import { PedirRevision } from "@/components/pedir-revision"
 import { PerfilAvatar } from "@/components/perfil-avatar"
@@ -799,7 +799,7 @@ export function ChatPendiente({
                               onAbrir={() => setAgrandada(imagenesDelChat.findIndex((imagen) => imagen.id === archivo.id))}
                             />
                           ) : (
-                            <ChipArchivo key={archivo.id} archivo={archivo} onAbrir={() => abrirArchivo(credenciales, archivo).catch(fallar)} />
+                            <TarjetaArchivo key={archivo.id} archivo={archivo} onAbrir={() => abrirArchivo(credenciales, archivo).catch(fallar)} />
                           )
                         )}
                       </div>

@@ -26,7 +26,7 @@ export function claseDeArchivo(nombre: string, tipo: string): ClaseDeArchivo {
 export const PREFIJO_URL_ARCHIVO = "/api/pendientes/archivos/"
 export const urlDeArchivo = (id: string) => `${PREFIJO_URL_ARCHIVO}${id}`
 
-const seMuestra = (tipo: string) => tipo === "application/pdf" || tipo.startsWith("image/")
+export const seMuestra = (tipo: string) => tipo === "application/pdf" || tipo.startsWith("image/")
 // Lo que el reproductor del tablero puede pasar.
 export const esMedio = (tipo: string) => tipo.startsWith("video/") || tipo.startsWith("audio/")
 

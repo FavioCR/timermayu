@@ -7,10 +7,14 @@ import {
   FileSpreadsheet,
   FileText,
   FileVideoCamera,
+  Download,
+  ExternalLink,
   Library,
   Link2,
   LoaderCircle,
   Paperclip,
+  Play,
+  Presentation,
   X,
 } from "lucide-react"
 import { cn } from "cn"
@@ -20,7 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { api, conReintentos, esNoAutorizado, MAX_ARCHIVO_BYTES, mensajeDeError, type Archivo, type ArchivoEncontrado, type Usuario } from "@/lib/api"
-import { abrirArchivo, claseDeArchivo, esMedio, tamanoLegible, traeArchivos, urlDeArchivo, type ClaseDeArchivo } from "@/lib/archivos"
+import { abrirArchivo, claseDeArchivo, esMedio, seMuestra, tamanoLegible, traeArchivos, urlDeArchivo, type ClaseDeArchivo } from "@/lib/archivos"
 
 export const ICONOS: Record<ClaseDeArchivo, typeof File> = {
   imagen: FileImage,
@@ -30,6 +34,83 @@ export const ICONOS: Record<ClaseDeArchivo, typeof File> = {
   planilla: FileSpreadsheet,
   comprimido: FileArchive,
   otro: File,
+}
+
+// Cómo se ve cada tipo de archivo en el chat: su ícono, su color, la sigla que va en el ícono y qué es.
+type Aspecto = { Icono: typeof File; tono: string; sigla: string; que: string }
+const TONOS = {
+  rojo: "bg-red-500/10 text-red-600 dark:bg-red-500/15 dark:text-red-400",
+  azul: "bg-blue-500/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400",
+  verde: "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400",
+  naranja: "bg-orange-500/10 text-orange-600 dark:bg-orange-500/15 dark:text-orange-400",
+  ambar: "bg-amber-500/10 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400",
+  violeta: "bg-violet-500/10 text-violet-600 dark:bg-violet-500/15 dark:text-violet-400",
+  rosa: "bg-pink-500/10 text-pink-600 dark:bg-pink-500/15 dark:text-pink-400",
+  celeste: "bg-sky-500/10 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400",
+  gris: "bg-muted text-muted-foreground",
+}
+
+function aspectoDeArchivo(nombre: string, tipo: string): Aspecto {
+  const partes = nombre.split(".")
+  const extension = partes.length > 1 ? partes.pop()!.toLowerCase() : ""
+  const sigla = extension.length > 0 && extension.length <= 4 ? extension.toUpperCase() : ""
+  if (tipo === "application/pdf" || extension === "pdf") return { Icono: FileText, tono: TONOS.rojo, sigla: "PDF", que: "Documento PDF" }
+  if (["doc", "docx", "odt", "rtf", "pages"].includes(extension)) return { Icono: FileText, tono: TONOS.azul, sigla, que: "Documento de texto" }
+  if (["xls", "xlsx", "ods", "csv", "numbers"].includes(extension)) return { Icono: FileSpreadsheet, tono: TONOS.verde, sigla, que: "Hoja de cálculo" }
+  if (["ppt", "pptx", "odp", "key"].includes(extension)) return { Icono: Presentation, tono: TONOS.naranja, sigla, que: "Presentación" }
+  switch (claseDeArchivo(nombre, tipo)) {
+    case "comprimido":
+      return { Icono: FileArchive, tono: TONOS.ambar, sigla, que: "Comprimido" }
+    case "video":
+      return { Icono: FileVideoCamera, tono: TONOS.violeta, sigla, que: "Video" }
+    case "audio":
+      return { Icono: FileMusic, tono: TONOS.rosa, sigla, que: "Audio" }
+    case "imagen":
+      return { Icono: FileImage, tono: TONOS.celeste, sigla, que: "Imagen" }
+    case "documento":
+      return { Icono: FileText, tono: TONOS.gris, sigla, que: "Texto" }
+    default:
+      return { Icono: File, tono: TONOS.gris, sigla, que: "Archivo" }
+  }
+}
+
+// Un archivo adjunto en un mensaje: tarjeta con su tipo bien visible, nombre y tamaño; al tocarla se abre (PDF), se
+// reproduce (audio y video) o se descarga (lo demás), y el ícono de la derecha dice cuál de las tres.
+export function TarjetaArchivo({
+  archivo,
+  onAbrir,
+  className,
+}: {
+  archivo: Pick<Archivo, "nombre" | "tipo" | "tamano">
+  onAbrir: () => void
+  className?: string
+}) {
+  const { Icono, tono, sigla, que } = aspectoDeArchivo(archivo.nombre, archivo.tipo)
+  const accion = esMedio(archivo.tipo) ? "Reproducir" : seMuestra(archivo.tipo) ? "Abrir" : "Descargar"
+  const Accion = accion === "Reproducir" ? Play : accion === "Abrir" ? ExternalLink : Download
+  return (
+    <button
+      type="button"
+      onClick={onAbrir}
+      title={`${accion} ${archivo.nombre}`}
+      className={cn(
+        "group/archivo flex w-72 max-w-full min-w-0 items-center gap-3 rounded-xl border bg-card p-2 pr-3 text-left text-card-foreground shadow-xs outline-none transition-colors hover:border-primary/40 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
+        className
+      )}
+    >
+      <span className={cn("flex size-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg", tono)} aria-hidden>
+        <Icono className="size-5" />
+        {sigla && <span className="text-[9px] leading-none font-bold tracking-wide">{sigla}</span>}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="line-clamp-2 text-sm leading-snug font-medium break-all">{archivo.nombre}</span>
+        <span className="text-xs text-muted-foreground">
+          {que} · {tamanoLegible(archivo.tamano)}
+        </span>
+      </span>
+      <Accion className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/archivo:text-primary" aria-label={accion} />
+    </button>
+  )
 }
 
 // Las imágenes que el navegador muestra sin riesgo; las demás (SVG incluido) quedan como archivo.
@@ -102,9 +183,9 @@ export function ChipArchivo({
   onQuitar?: () => void
   className?: string
 }) {
-  const Icono = ICONOS[claseDeArchivo(archivo.nombre, archivo.tipo)]
+  const { Icono, tono } = aspectoDeArchivo(archivo.nombre, archivo.tipo)
   return (
-    <span className={cn("inline-flex max-w-full min-w-0 items-center gap-1 rounded-lg border bg-card py-1 pr-1 pl-2 text-xs text-card-foreground", className)}>
+    <span className={cn("inline-flex max-w-full min-w-0 items-center gap-1 rounded-lg border bg-card py-1 pr-1 pl-1.5 text-xs text-card-foreground", className)}>
       <button
         type="button"
         disabled={!onAbrir}
@@ -115,7 +196,9 @@ export function ChipArchivo({
         {subiendo ? (
           <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-label="Subiendo" />
         ) : (
-          <Icono className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className={cn("flex size-5 shrink-0 items-center justify-center rounded", tono)} aria-hidden>
+            <Icono className="size-3.5" />
+          </span>
         )}
         <span className="truncate font-medium">{archivo.nombre}</span>
         {(archivo.tamano !== undefined || nota) && (
